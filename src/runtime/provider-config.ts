@@ -1,0 +1,286 @@
+import type { ProviderConfig } from "../ports/provider-config.js";
+
+/** Provider 配置解析选项。 */
+export interface ProviderConfigOptions {
+  /** 显式指定 Provider 标识。 */
+  readonly provider?: string;
+  /** 显式指定模型名称。 */
+  readonly model?: string;
+  /** 显式指定认证密钥。 */
+  readonly apiKey?: string;
+  /** 显式指定 API 地址。 */
+  readonly baseUrl?: string;
+  /** 显式指定超时时间。 */
+  readonly timeoutMs?: number;
+  /** 显式指定失败后的最大重试次数。 */
+  readonly maxRetries?: number;
+  /** 显式指定重试基础等待时间。 */
+  readonly retryDelayMs?: number;
+  /** 显式指定时间窗口内的最大请求数；0 表示不限制。 */
+  readonly rateLimitMaxRequests?: number;
+  /** 显式指定限流时间窗口。 */
+  readonly rateLimitWindowMs?: number;
+  /** 读取配置的环境变量；未提供时使用当前进程环境变量。 */
+  readonly env?: NodeJS.ProcessEnv;
+}
+
+/** Provider 配置校验失败时抛出的错误。 */
+export class ProviderConfigValidationError extends Error {
+  /** 发生错误的配置字段。 */
+  readonly field: string;
+
+  /** 创建 Provider 配置校验错误。 */
+  constructor(field: string, message: string) {
+    super(message);
+    this.name = "ProviderConfigValidationError";
+    this.field = field;
+  }
+}
+
+/** 默认 Provider 请求超时时间。 */
+const DEFAULT_PROVIDER_TIMEOUT_MS = 30_000;
+/** 默认最多重试次数，不包含第一次请求。 */
+const DEFAULT_PROVIDER_MAX_RETRIES = 2;
+/** 默认重试基础等待时间。 */
+const DEFAULT_PROVIDER_RETRY_DELAY_MS = 250;
+/** 默认不启用 Provider 限流。 */
+const DEFAULT_RATE_LIMIT_MAX_REQUESTS = 0;
+/** 默认限流窗口，单位为毫秒。 */
+const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
+
+/** 将空字符串和空白字符串视为未设置。 */
+function nonEmpty(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/**
+ * 校验并复制 Provider 配置。
+ *
+ * 这个函数只做模型无关的边界校验，不判断具体 Provider 是否已注册，
+ * 也不把 API Key 写入任何文件。返回冻结的新对象，避免调用方在 Runtime
+ * 启动后修改配置或把原始配置对象当作持久化数据使用。
+ */
+export function validateProviderConfig(value: ProviderConfig): ProviderConfig {
+  if (!isRecord(value)) {
+    throw new ProviderConfigValidationError(
+      "providerConfig",
+      "Provider 配置必须是对象",
+    );
+  }
+
+  const provider = readRequiredString(value.provider, "provider");
+
+  if (!/^[a-z][a-z0-9._-]*$/.test(provider)) {
+    throw new ProviderConfigValidationError(
+      "provider",
+      "Provider 标识只能包含小写字母、数字、点、下划线和连字符，且必须以小写字母开头",
+    );
+  }
+
+  const model = readOptionalString(value.model, "model");
+  const apiKey = readOptionalString(value.apiKey, "apiKey");
+  const baseUrl = readOptionalString(value.baseUrl, "baseUrl");
+
+  if (baseUrl !== undefined) {
+    validateBaseUrl(baseUrl);
+  }
+
+  const timeoutMs = resolvePositiveInteger(
+    value.timeoutMs,
+    "timeoutMs",
+    "Provider 超时时间必须是正整数毫秒",
+  );
+  const maxRetries = resolveNonNegativeInteger(
+    value.maxRetries,
+    DEFAULT_PROVIDER_MAX_RETRIES,
+    "maxRetries",
+  );
+  const retryDelayMs = resolveNonNegativeInteger(
+    value.retryDelayMs,
+    DEFAULT_PROVIDER_RETRY_DELAY_MS,
+    "retryDelayMs",
+  );
+  const rateLimitMaxRequests = resolveNonNegativeInteger(
+    value.rateLimitMaxRequests,
+    DEFAULT_RATE_LIMIT_MAX_REQUESTS,
+    "rateLimitMaxRequests",
+  );
+  const rateLimitWindowMs = resolvePositiveInteger(
+    value.rateLimitWindowMs,
+    "rateLimitWindowMs",
+    "Provider 限流窗口必须是正整数毫秒",
+    DEFAULT_RATE_LIMIT_WINDOW_MS,
+  );
+
+  return Object.freeze({
+    provider,
+    ...(model === undefined ? {} : { model }),
+    // API Key 只存在于返回的进程内配置对象中；持久化适配器不会接收它。
+    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(baseUrl === undefined ? {} : { baseUrl }),
+    timeoutMs,
+    maxRetries,
+    retryDelayMs,
+    rateLimitMaxRequests,
+    rateLimitWindowMs,
+  });
+}
+
+/**
+ * 从显式选项和环境变量解析 Provider 配置。
+ *
+ * 显式选项优先于环境变量；API 密钥只保留在内存配置中，不能写入
+ * 会话、记忆或运行日志文件。
+ */
+export function loadProviderConfig(
+  options: ProviderConfigOptions = {},
+): ProviderConfig {
+  const env = options.env ?? process.env;
+  const provider = nonEmpty(options.provider) ?? nonEmpty(env.KOTANA_PROVIDER) ?? "fake";
+  const model = nonEmpty(options.model) ?? nonEmpty(env.KOTANA_MODEL);
+  const apiKey = nonEmpty(options.apiKey) ?? nonEmpty(env.KOTANA_API_KEY);
+  const baseUrl = nonEmpty(options.baseUrl) ?? nonEmpty(env.KOTANA_BASE_URL);
+  const timeoutMs = options.timeoutMs ?? nonEmpty(env.KOTANA_PROVIDER_TIMEOUT_MS);
+  const maxRetries = options.maxRetries ?? nonEmpty(env.KOTANA_PROVIDER_MAX_RETRIES);
+  const retryDelayMs = options.retryDelayMs ?? nonEmpty(env.KOTANA_PROVIDER_RETRY_DELAY_MS);
+  const rateLimitMaxRequests =
+    options.rateLimitMaxRequests ??
+    nonEmpty(env.KOTANA_PROVIDER_RATE_LIMIT_MAX_REQUESTS);
+  const rateLimitWindowMs =
+    options.rateLimitWindowMs ??
+    nonEmpty(env.KOTANA_PROVIDER_RATE_LIMIT_WINDOW_MS);
+
+  return validateProviderConfig({
+    provider,
+    ...(model === undefined ? {} : { model }),
+    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(baseUrl === undefined ? {} : { baseUrl }),
+    timeoutMs: resolvePositiveInteger(
+      timeoutMs,
+      "timeoutMs",
+      "Provider 超时时间必须是正整数毫秒",
+      DEFAULT_PROVIDER_TIMEOUT_MS,
+    ),
+    maxRetries: resolveNonNegativeInteger(
+      maxRetries,
+      DEFAULT_PROVIDER_MAX_RETRIES,
+      "maxRetries",
+    ),
+    retryDelayMs: resolveNonNegativeInteger(
+      retryDelayMs,
+      DEFAULT_PROVIDER_RETRY_DELAY_MS,
+      "retryDelayMs",
+    ),
+    rateLimitMaxRequests: resolveNonNegativeInteger(
+      rateLimitMaxRequests,
+      DEFAULT_RATE_LIMIT_MAX_REQUESTS,
+      "rateLimitMaxRequests",
+    ),
+    rateLimitWindowMs: resolvePositiveInteger(
+      rateLimitWindowMs,
+      "rateLimitWindowMs",
+      "Provider 限流窗口必须是正整数毫秒",
+      DEFAULT_RATE_LIMIT_WINDOW_MS,
+    ),
+  });
+}
+
+/** 解析正整数配置。 */
+function resolvePositiveInteger(
+  value: number | string | undefined,
+  field: string,
+  message: string,
+  defaultValue?: number,
+): number {
+  if (value === undefined) {
+    if (defaultValue !== undefined) {
+      return defaultValue;
+    }
+
+    throw new ProviderConfigValidationError(field, message);
+  }
+
+  const parsed = typeof value === "number" ? value : Number(value.trim());
+
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new ProviderConfigValidationError(field, message);
+  }
+
+  return parsed;
+}
+
+/** 解析允许为零的非负整数配置。 */
+function resolveNonNegativeInteger(
+  value: number | string | undefined,
+  defaultValue: number,
+  field: string,
+): number {
+  if (value === undefined) {
+    return defaultValue;
+  }
+
+  const parsed = typeof value === "number" ? value : Number(value.trim());
+
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new ProviderConfigValidationError(
+      field,
+      `Provider 配置的 ${field} 必须是非负整数`,
+    );
+  }
+
+  return parsed;
+}
+
+/** 读取必填字符串配置并去除首尾空白。 */
+function readRequiredString(value: unknown, field: string): string {
+  if (typeof value !== "string") {
+    throw new ProviderConfigValidationError(field, `Provider 配置的 ${field} 必须是字符串`);
+  }
+
+  const normalized = value.trim();
+
+  if (!normalized) {
+    throw new ProviderConfigValidationError(field, `Provider 配置的 ${field} 不能为空`);
+  }
+
+  return normalized;
+}
+
+/** 读取可选字符串配置；显式空白值视为配置错误而不是静默丢弃。 */
+function readOptionalString(
+  value: unknown,
+  field: string,
+): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  return readRequiredString(value, field);
+}
+
+/** 校验自定义 Provider 地址，避免把明显无效的地址传入适配器。 */
+function validateBaseUrl(baseUrl: string): void {
+  let url: URL;
+
+  try {
+    url = new URL(baseUrl);
+  } catch (error) {
+    throw new ProviderConfigValidationError(
+      "baseUrl",
+      "Provider baseUrl 必须是有效的绝对 URL",
+    );
+  }
+
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new ProviderConfigValidationError(
+      "baseUrl",
+      "Provider baseUrl 只支持 http 或 https 协议",
+    );
+  }
+}
+
+/** 判断未知值是否为普通对象。 */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
