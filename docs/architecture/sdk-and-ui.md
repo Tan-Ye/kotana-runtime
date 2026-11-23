@@ -1,0 +1,65 @@
+# Kotana SDK 与 UI
+
+## 结构
+
+```text
+web/（React 前端，运行在 Tauri WebView）
+        ↓
+KotanaStore（web/src/lib/store.ts）
+        ↓
+KotanaClient
+        ↓
+KotanaTransport
+        ↓
+RuntimeFacade
+        ↓
+RuntimeService / SessionService / MemoryService / ModeTaskService
+```
+
+- `src/application/runtime-facade.ts`：Runtime 对外稳定门面，不暴露内部组装细节。
+- `src/sdk/`：模型无关的 SDK 类型、客户端、取消句柄和本地传输。
+- `web/src/lib/store.ts`：界面唯一状态源，基于 `useSyncExternalStore`。
+- `web/src/lib/runtime.ts`：把 Tauri `invoke` / `listen` 适配成 `TauriKotanaTransport`。
+- `web/src/lib/ipc.ts`：检测 `window.__TAURI_INTERNALS__.invoke`，普通浏览器里显示说明页。
+
+## SDK 使用
+
+```ts
+import { createLocalKotanaClient } from "kotana-runtime";
+
+const client = createLocalKotanaClient();
+const handle = client.startChat({ content: "你好" });
+
+for await (const event of handle.events) {
+  if (event.type === "text.delta") process.stdout.write(event.text);
+  if (event.type === "completed") console.log(event.result.session.id);
+}
+handle.dispose();
+```
+
+UI 不需要依赖 Runtime 内部的 `RuntimeService`。如果未来改成桌面 IPC 或 HTTP，
+只需实现 `KotanaTransport`，UI 和 SDK Client 的调用方式不变。
+
+## 桌面 UI 启动
+
+`web/src/main.tsx` 先检查 `hasTauriIpc()`：普通浏览器里渲染 `MissingIpc` 说明页；
+Tauri WebView 里用 `createRuntimeBridge()` 建 `KotanaStore`，再渲染 `<App />`。
+
+```ts
+const store = new KotanaStore(createRuntimeBridge());
+void store.init();
+```
+
+UI 已覆盖：
+
+- 会话创建、切换、关闭和流式聊天
+- 流式取消、工具活动和错误提示
+- 休闲/工作模式切换
+- 任务创建、开始、暂停和恢复
+- 本地记忆搜索和创建
+- Provider 设置输入；API Key 只在内存中使用
+- 模型命令人工审批
+
+命令审批由 `web/src/components/approval.tsx` 渲染、`KotanaStore.decideApproval()` 提交
+`kotana_command_decide`。Runtime 在等待审批期间不会执行命令，UI 点击批准或拒绝后才会继续，
+因此 UI 不会绕过 Runtime 的权限边界。

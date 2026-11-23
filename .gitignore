@@ -1,0 +1,26 @@
+# 依赖与构建产物
+node_modules/
+dist/
+coverage/
+.pnpm-store/
+
+# 本地运行数据，绝不入库
+.kotana-dev/
+.kotana-sdk-test/
+.env
+.env.*
+!.env.example
+
+# 日志
+*.log
+
+# Tauri / Vite 生成目录
+src-tauri/target/
+src-tauri/gen/
+src-tauri/resources/
+ui-dist/
+web-dist/
+
+# 外部桌宠：本地下载解压，随安装包分发，入库会让仓库变成几百 MB
+/dsh-pet/
+/dsh-pet-0.4.9-win-x64/
