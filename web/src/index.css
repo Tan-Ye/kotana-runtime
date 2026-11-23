@@ -1,0 +1,287 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * 纸张与墨：单一强调色 + 中性纸面。
+ * 所有颜色都集中在这里，组件只引用语义 token，不要在组件里写死色值。
+ */
+:root {
+  --radius: 0.5rem;
+
+  --background: #f6f4ef;
+  --foreground: #17181a;
+  --card: #fffefb;
+  --card-foreground: #17181a;
+  --popover: #fffefb;
+  --popover-foreground: #17181a;
+  --primary: #0d5c56;
+  --primary-foreground: #f4faf8;
+  --secondary: #ece9e1;
+  --secondary-foreground: #17181a;
+  --muted: #ece9e1;
+  --muted-foreground: #6d6a63;
+  --accent: #e7efec;
+  --accent-foreground: #0d5c56;
+  --destructive: #a6372f;
+  --destructive-foreground: #fdf7f6;
+  --border: #e1dcd1;
+  --input: #d8d2c5;
+  --ring: #0d5c56;
+}
+
+.dark {
+  --background: #121413;
+  --foreground: #e9e7e1;
+  --card: #181b1a;
+  --card-foreground: #e9e7e1;
+  --popover: #1b1f1d;
+  --popover-foreground: #e9e7e1;
+  --primary: #78c8bc;
+  --primary-foreground: #0b201d;
+  --secondary: #212524;
+  --secondary-foreground: #e9e7e1;
+  --muted: #212524;
+  --muted-foreground: #9b9a93;
+  --accent: #24302d;
+  --accent-foreground: #a8ded5;
+  --destructive: #d06a5f;
+  --destructive-foreground: #1a0f0d;
+  --border: #2c312f;
+  --input: #343a37;
+  --ring: #78c8bc;
+}
+
+/* 工作模式把纸面调冷一点，强调「这是在工作」。 */
+:root[data-mode="work"] {
+  --background: #f2f3f0;
+  --card: #fbfcfa;
+  --secondary: #e7eae4;
+  --muted: #e7eae4;
+  --border: #dde1d8;
+}
+
+.dark[data-mode="work"] {
+  --background: #111413;
+  --card: #171a19;
+  --secondary: #1f2422;
+  --muted: #1f2422;
+}
+
+/*
+ * 人格主题：形象与强调色跟随当前模型。
+ * 默认是 Kotana 自己的墨绿，DeepSeek 换成它的官方蓝 #4D6BFE（暗色 #6799FE）。
+ */
+:root {
+  --whale-body: #0d5c56;
+  --whale-tail: #0a4a45;
+  --whale-fin: #0a4a45;
+  --whale-belly: #cfe3dd;
+  --whale-blush: #7fb3a8;
+  --whale-smile: #eaf5f1;
+}
+
+.dark {
+  --whale-body: #78c8bc;
+  --whale-tail: #5aa79c;
+  --whale-fin: #5aa79c;
+  --whale-belly: #2c4b47;
+  --whale-blush: #4d8078;
+  --whale-smile: #0f2724;
+}
+
+:root[data-persona="deepseek"] {
+  --background: #f5f7ff;
+  --card: #ffffff;
+  --secondary: #eaeefb;
+  --muted: #eaeefb;
+  --border: #dee4f5;
+  --primary: #4d6bfe;
+  --primary-foreground: #f6f8ff;
+  --ring: #4d6bfe;
+  --accent: #e8edff;
+  --accent-foreground: #2a3fb8;
+  --input: #d9dff2;
+
+  --whale-body: #4d6bfe;
+  --whale-tail: #3b53d9;
+  --whale-fin: #3b53d9;
+  --whale-belly: #c3d0ff;
+  --whale-blush: #8ea4ff;
+  --whale-smile: #eef2ff;
+}
+
+:root[data-persona="deepseek"][data-mode="work"] {
+  --background: #eef1fb;
+  --card: #f8faff;
+  --secondary: #e2e7f7;
+  --muted: #e2e7f7;
+  --border: #d6ddf0;
+}
+
+.dark[data-persona="deepseek"] {
+  --background: #0e1220;
+  --card: #141a2b;
+  --secondary: #1b2236;
+  --muted: #1b2236;
+  --border: #283049;
+  --primary: #6799fe;
+  --primary-foreground: #08122b;
+  --ring: #6799fe;
+  --accent: #1b2745;
+  --accent-foreground: #a9bfff;
+  --input: #29334f;
+
+  --whale-body: #6799fe;
+  --whale-tail: #4a63d6;
+  --whale-fin: #4a63d6;
+  --whale-belly: #2b3f7a;
+  --whale-blush: #4f69c9;
+  --whale-smile: #0b1633;
+}
+
+.dark[data-persona="deepseek"][data-mode="work"] {
+  --background: #0b0f1b;
+  --card: #111726;
+  --secondary: #171e30;
+  --muted: #171e30;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --font-sans:
+    "Inter", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system,
+    "Segoe UI", sans-serif;
+  --font-mono:
+    "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo,
+    monospace;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--primary) 22%, transparent);
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: color-mix(in oklab, var(--foreground) 18%, transparent);
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: content-box;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in oklab, var(--foreground) 30%, transparent);
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  :focus-visible {
+    outline: 2px solid color-mix(in oklab, var(--ring) 55%, transparent);
+    outline-offset: 2px;
+  }
+
+  [hidden] {
+    display: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+
+
+/* ---------- 矢量鲸鱼兜底形象 ---------- */
+/* 没有立绘的 Provider 用这个 SVG，保留眨眼与摆尾，尺寸小也不刺眼。 */
+.kn-whale-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: kn-whale-blink 5.6s ease-in-out infinite;
+}
+
+.kn-whale-tail {
+  transform-box: fill-box;
+  transform-origin: 0% 50%;
+  animation: kn-whale-tail 3.4s ease-in-out infinite;
+}
+
+@keyframes kn-whale-blink {
+  0%,
+  92%,
+  100% {
+    transform: scaleY(1);
+  }
+  95% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes kn-whale-tail {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(-9deg);
+  }
+}

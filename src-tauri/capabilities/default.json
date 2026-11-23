@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Kotana 默认桌面窗口权限（只有主窗口；桌宠是独立进程，不受 Tauri 权限约束）",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
