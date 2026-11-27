@@ -1,6 +1,5 @@
 import type { Memory, CreateMemoryInput, UpdateMemoryInput } from "../domain/memory.js";
 import type { Message } from "../domain/message.js";
-import type { McpServerConfig } from "../domain/mcp.js";
 import type { Mode } from "../domain/mode.js";
 import {
   createRuntimeCommand,
@@ -42,7 +41,6 @@ import type {
   RuntimeStreamEvent,
 } from "./runtime-service.js";
 import type { MemoryService } from "./memory-service.js";
-import type { McpService, McpServerStatusView } from "./mcp-service.js";
 import type { ModeTaskService } from "./mode-task-service.js";
 import type { SessionService } from "./session-service.js";
 import type { SkillService } from "./skill-service.js";
@@ -122,8 +120,6 @@ export interface RuntimeFacadeOptions {
   readonly skillRegistry: SkillRegistry;
   /** 技能增删服务；提供时允许从 SDK 管理本地技能文件。 */
   readonly skillService?: SkillService;
-  /** MCP 接入服务；提供时允许从 SDK 查看、启停和配置 MCP 服务器。 */
-  readonly mcpService?: McpService;
   /** 桌宠伴侣服务；提供时允许从 SDK 启停桌宠、塞台词和工作状态。 */
   readonly petCompanionService?: PetCompanionService;
   /** 桌宠配置的读写；没接时设置面板里的桌宠表单一律报错。 */
@@ -359,56 +355,6 @@ export class RuntimeFacade {
     }
 
     return service.remove(name);
-  }
-
-  /** 异步启动 MCP 连接；不阻塞宿主启动。 */
-  startMcp(): Promise<void> {
-    return this.options.mcpService?.start() ?? Promise.resolve();
-  }
-
-  /** 断开全部 MCP 连接；退出时调用。 */
-  stopMcp(): Promise<void> {
-    return this.options.mcpService?.stop() ?? Promise.resolve();
-  }
-
-  /** 列出 MCP 服务器状态；未接入时返回空列表。 */
-  listMcpServers(): readonly McpServerStatusView[] {
-    return this.options.mcpService?.list() ?? [];
-  }
-
-  /** 读取 MCP 原始配置；配置文件损坏时抛错而不是静默返回空。 */
-  getMcpConfig(): readonly McpServerConfig[] {
-    return this.options.mcpService?.getConfig() ?? [];
-  }
-
-  /** 覆盖保存 MCP 配置，并按新配置重连。 */
-  async saveMcpConfig(
-    servers: readonly McpServerConfig[],
-  ): Promise<readonly McpServerStatusView[]> {
-    return this.requireMcpService().saveConfig(servers);
-  }
-
-  /** 重启一个 MCP 服务器。 */
-  async restartMcpServer(serverId: string): Promise<readonly McpServerStatusView[]> {
-    return this.requireMcpService().restart(serverId);
-  }
-
-  /** 启用或停用一个 MCP 服务器。 */
-  async setMcpServerEnabled(
-    serverId: string,
-    enabled: boolean,
-  ): Promise<readonly McpServerStatusView[]> {
-    return this.requireMcpService().setEnabled(serverId, enabled);
-  }
-
-  /** 取出 MCP 服务，未接线时给出明确错误。 */
-  private requireMcpService(): McpService {
-    const service = this.options.mcpService;
-    if (!service) {
-      throw new Error("当前 Runtime 未启用 MCP 接入");
-    }
-
-    return service;
   }
 
   /** 读取桌宠状态；未配置桌宠时 configured 为 false。 */

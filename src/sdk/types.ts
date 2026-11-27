@@ -1,5 +1,4 @@
 import type { CreateMemoryInput, Memory, MemoryStatus, UpdateMemoryInput } from "../domain/memory.js";
-import type { McpServerConfig } from "../domain/mcp.js";
 import type { Mode } from "../domain/mode.js";
 import type { CreateRuntimeCommandInput, RuntimeCommand } from "../domain/runtime-command.js";
 import type { RunLogEvent } from "../domain/run-log.js";
@@ -19,7 +18,6 @@ import type { PetUpdateInfo, PetUpdateResult } from "../ports/pet-updater.js";
 import type { PetSettings } from "../ports/pet-settings.js";
 import type { ToolExecutionResult } from "../ports/tool-dispatcher.js";
 import type { RuntimeCommandExecutionResult } from "../application/runtime-command-service.js";
-import type { McpServerStatusView } from "../application/mcp-service.js";
 import type { StewardReport, StewardTaskInput } from "../application/steward-service.js";
 import type { ProviderConfigView, SkillView, ToolView } from "../application/runtime-facade.js";
 
@@ -163,20 +161,6 @@ export interface KotanaTransport {
   createSkill(input: CreateSkillInput): Promise<SkillView>;
   /** 删除本地技能；返回是否实际删除。 */
   removeSkill(name: string): Promise<boolean>;
-  /** 列出 MCP 服务器状态。 */
-  listMcpServers(): Promise<readonly McpServerStatusView[]>;
-  /** 读取 MCP 原始配置。 */
-  getMcpConfig(): Promise<readonly McpServerConfig[]>;
-  /** 覆盖保存 MCP 配置并重连。 */
-  saveMcpConfig(servers: readonly McpServerConfig[]): Promise<readonly McpServerStatusView[]>;
-  /** 重启一个 MCP 服务器。 */
-  restartMcpServer(serverId: string): Promise<readonly McpServerStatusView[]>;
-  /** 启用或停用一个 MCP 服务器。 */
-  setMcpServerEnabled(serverId: string, enabled: boolean): Promise<readonly McpServerStatusView[]>;
-  /** 可选的 MCP 启动能力；桌面宿主用它异步拉起连接。 */
-  startMcp?(): Promise<void>;
-  /** 可选的 MCP 关闭能力；桌面宿主退出时调用。 */
-  stopMcp?(): Promise<void>;
   /** 读取桌宠伴侣状态。 */
   getPetStatus(): Promise<PetCompanionStatus>;
   /** 启动桌宠伴侣；未配置程序路径时会抛错。 */

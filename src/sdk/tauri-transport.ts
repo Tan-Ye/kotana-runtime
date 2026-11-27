@@ -1,5 +1,4 @@
 import type { CreateMemoryInput, Memory, MemoryStatus, UpdateMemoryInput } from "../domain/memory.js";
-import type { McpServerConfig } from "../domain/mcp.js";
 import type { Mode } from "../domain/mode.js";
 import { createRuntimeCommand, type CreateRuntimeCommandInput, type RuntimeCommand } from "../domain/runtime-command.js";
 import type { RunLogEvent } from "../domain/run-log.js";
@@ -9,7 +8,6 @@ import type { CreateSkillInput } from "../domain/skill.js";
 import type { CreateTaskInput, Task } from "../domain/task.js";
 import type { RunLogFilter } from "../ports/run-logger.js";
 import type { RuntimeCommandExecutionResult } from "../application/runtime-command-service.js";
-import type { McpServerStatusView } from "../application/mcp-service.js";
 import type { StewardReport, StewardTaskInput } from "../application/steward-service.js";
 import type { ProviderConfigView, SkillView, ToolView } from "../application/runtime-facade.js";
 import type {
@@ -246,31 +244,6 @@ export class TauriKotanaTransport implements KotanaTransport {
     }
 
     return removed;
-  }
-
-  /** 读取 MCP 服务器状态。 */
-  listMcpServers(): Promise<readonly McpServerStatusView[]> {
-    return this.request("mcp.list");
-  }
-
-  /** 读取 MCP 原始配置。 */
-  getMcpConfig(): Promise<readonly McpServerConfig[]> {
-    return this.request("mcp.config");
-  }
-
-  /** 覆盖保存 MCP 配置。 */
-  saveMcpConfig(servers: readonly McpServerConfig[]): Promise<readonly McpServerStatusView[]> {
-    return this.request("mcp.saveConfig", { servers });
-  }
-
-  /** 重启一个 MCP 服务器。 */
-  restartMcpServer(serverId: string): Promise<readonly McpServerStatusView[]> {
-    return this.request("mcp.restart", { serverId });
-  }
-
-  /** 启用或停用一个 MCP 服务器。 */
-  setMcpServerEnabled(serverId: string, enabled: boolean): Promise<readonly McpServerStatusView[]> {
-    return this.request("mcp.setEnabled", { serverId, enabled });
   }
 
   /** 读取桌宠状态。 */

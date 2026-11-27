@@ -4,12 +4,7 @@ import type {
   SkillView,
   ToolView,
 } from "../../../src/application/runtime-facade.js";
-import type { McpServerStatusView } from "../../../src/application/mcp-service.js";
 import type { Memory } from "../../../src/domain/memory.js";
-import {
-  parseMcpServerConfigInput,
-  type McpServerConfig,
-} from "../../../src/domain/mcp.js";
 import type { Mode } from "../../../src/domain/mode.js";
 import type { RunLogEvent } from "../../../src/domain/run-log.js";
 import { isCompanionSession, type Session } from "../../../src/domain/session.js";
@@ -34,7 +29,6 @@ export type SettingsSection =
   | "tasks"
   | "memory"
   | "skills"
-  | "mcp"
   | "logs"
   | "pet"
   | "settings";
@@ -59,9 +53,6 @@ export interface KotanaSnapshot {
   readonly memories: readonly Memory[];
   readonly skills: readonly SkillView[];
   readonly tools: readonly ToolView[];
-  readonly mcpServers: readonly McpServerStatusView[];
-  readonly mcpConfigText: string;
-  readonly mcpBusy: boolean;
   readonly logs: readonly RunLogEvent[];
   readonly logsLoading: boolean;
   readonly pet: PetCompanionStatus | null;
@@ -117,9 +108,6 @@ export class KotanaStore {
       memories: [],
       skills: [],
       tools: [],
-      mcpServers: [],
-      mcpConfigText: "",
-      mcpBusy: false,
       logs: [],
       logsLoading: false,
       pet: null,
@@ -187,7 +175,6 @@ export class KotanaStore {
       });
       await this.refresh();
       void this.refreshPet();
-      void this.refreshMcp();
       const first = this.snapshot.sessions[0];
       if (first) await this.selectSession(first.id);
       this.set({ ready: true });
@@ -212,7 +199,6 @@ export class KotanaStore {
       });
       applyPersona(resolvePersona(metadata.provider?.provider));
       await this.refresh();
-      void this.refreshMcp();
     } catch (error) {
       this.set({ error: describeError(error) });
     }
@@ -445,9 +431,6 @@ export class KotanaStore {
     if (section === "pet") {
       void this.loadPetSettings();
     }
-    if (section === "mcp") {
-      void this.loadMcpConfig();
-    }
   }
 
   closeSettings(): void {
@@ -458,9 +441,6 @@ export class KotanaStore {
     this.set({ settingsSection: section });
     if (section === "logs") {
       void this.refreshLogs();
-    }
-    if (section === "mcp") {
-      void this.loadMcpConfig();
     }
   }
 
@@ -701,8 +681,6 @@ export class KotanaStore {
       const provider = await this.bridge.client.updateProviderConfig(input);
       this.set({ provider, notice: "模型设置已更新。" });
       applyPersona(resolvePersona(provider.provider));
-      // Runtime 重建会重连 MCP，稍后再刷新状态。
-      void this.refreshMcp();
     } catch (error) {
       this.set({ error: describeError(error) });
     }
@@ -741,141 +719,6 @@ export class KotanaStore {
       });
     } catch (error) {
       this.set({ error: describeError(error) });
-    }
-  }
-
-  /** 读取 MCP 服务器状态；启动后与操作完成后都会刷新。 */
-  async refreshMcp(): Promise<void> {
-    try {
-      const mcpServers = await this.bridge.client.listMcpServers();
-      this.set({ mcpServers });
-    } catch (error) {
-      this.set({ error: describeError(error) });
-    }
-  }
-
-  /** 读取 MCP 原始配置，并格式化到编辑框。 */
-  async loadMcpConfig(): Promise<void> {
-    if (this.snapshot.mcpBusy) return;
-    this.set({ mcpBusy: true, error: null });
-    try {
-      const [mcpServers, config] = await Promise.all([
-        this.bridge.client.listMcpServers(),
-        this.bridge.client.getMcpConfig(),
-      ]);
-      this.set({
-        mcpServers,
-        mcpConfigText: formatMcpConfigText(config),
-        mcpBusy: false,
-      });
-    } catch (error) {
-      this.set({ mcpBusy: false, error: describeError(error) });
-    }
-  }
-
-  /** 保存编辑框里的 JSON 配置；成功返回 true。 */
-  async saveMcpConfigText(text: string): Promise<boolean> {
-    let parsed: unknown = [];
-
-    // 空编辑框表示清空配置，不要求用户先写一个 `[]`。
-    if (text.trim()) {
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        this.set({ error: "MCP 配置不是有效 JSON。" });
-        return false;
-      }
-    }
-
-    let servers: readonly McpServerConfig[];
-
-    try {
-      servers = parseMcpServerConfigInput(parsed);
-    } catch (error) {
-      this.set({ error: describeError(error) });
-      return false;
-    }
-
-    if (this.snapshot.mcpBusy) return false;
-    this.set({ mcpBusy: true, error: null });
-
-    try {
-      const mcpServers = await this.bridge.client.saveMcpConfig(servers);
-      const config = await this.bridge.client.getMcpConfig();
-      const enabled = mcpServers.filter((server) => server.enabled);
-      const failed = enabled.filter((server) => server.state === "failed");
-
-      this.set({
-        mcpServers,
-        mcpConfigText: formatMcpConfigText(config),
-        mcpBusy: false,
-        // 保存成功不等于连接成功，提示必须以服务器最终状态为准。
-        notice:
-          failed.length > 0
-            ? `MCP 配置已保存，但 ${failed.length} 个服务器连接失败。`
-            : enabled.length > 0
-              ? `MCP 配置已保存，${enabled.length} 个服务器已连接。`
-              : "MCP 配置已保存。",
-        error:
-          failed.length > 0
-            ? failed
-                .map((server) => `${server.id}：${server.message ?? "连接失败"}`)
-                .join("；")
-            : null,
-      });
-      return failed.length === 0;
-    } catch (error) {
-      this.set({ mcpBusy: false, error: describeError(error) });
-      return false;
-    }
-  }
-
-  /** 重启一个 MCP 服务器。 */
-  async restartMcpServer(serverId: string): Promise<void> {
-    if (this.snapshot.mcpBusy) return;
-    this.set({ mcpBusy: true, error: null });
-    try {
-      const mcpServers = await this.bridge.client.restartMcpServer(serverId);
-      const server = mcpServers.find((item) => item.id === serverId);
-      const failed = server?.state === "failed";
-
-      this.set({
-        mcpServers,
-        mcpBusy: false,
-        notice: failed
-          ? `MCP 服务器「${serverId}」重启失败。`
-          : `MCP 服务器「${serverId}」已重启。`,
-        error: failed ? (server?.message ?? "连接失败") : null,
-      });
-    } catch (error) {
-      this.set({ mcpBusy: false, error: describeError(error) });
-    }
-  }
-
-  /** 启用或停用一个 MCP 服务器。 */
-  async setMcpServerEnabled(serverId: string, enabled: boolean): Promise<void> {
-    if (this.snapshot.mcpBusy) return;
-    this.set({ mcpBusy: true, error: null });
-    try {
-      const mcpServers = await this.bridge.client.setMcpServerEnabled(
-        serverId,
-        enabled,
-      );
-      const server = mcpServers.find((item) => item.id === serverId);
-      const failed = enabled && server?.state === "failed";
-
-      this.set({
-        mcpServers,
-        mcpBusy: false,
-        notice: failed
-          ? `MCP 服务器「${serverId}」启用失败。`
-          : enabled
-            ? `MCP 服务器「${serverId}」已启用。`
-            : `MCP 服务器「${serverId}」已停用。`,
-        error: failed ? (server?.message ?? "连接失败") : null,
-      });
-    } catch (error) {
-      this.set({ mcpBusy: false, error: describeError(error) });
     }
   }
 
@@ -947,10 +790,6 @@ function applyMode(mode: Mode): void {
   document.documentElement.dataset.mode = mode;
 }
 
-/** 把 MCP 配置填进编辑框；空配置保持空白，让占位示例可见。 */
-function formatMcpConfigText(servers: readonly McpServerConfig[]): string {
-  return servers.length > 0 ? JSON.stringify(servers, null, 2) : "";
-}
 
 /** 把异常转成可以展示的一句话。 */
 function describeError(error: unknown): string {

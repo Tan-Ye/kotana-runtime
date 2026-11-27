@@ -1,5 +1,4 @@
 import type { CreateMemoryInput, Memory, MemoryStatus, UpdateMemoryInput } from "../domain/memory.js";
-import type { McpServerConfig } from "../domain/mcp.js";
 import type { Mode } from "../domain/mode.js";
 import type { CreateRuntimeCommandInput, RuntimeCommand } from "../domain/runtime-command.js";
 import type { RuntimeState } from "../domain/runtime-state.js";
@@ -192,36 +191,6 @@ export class KotanaClient {
 
   removeSkill(name: string) {
     return this.transport.removeSkill(name);
-  }
-
-  listMcpServers() {
-    return this.transport.listMcpServers();
-  }
-
-  getMcpConfig() {
-    return this.transport.getMcpConfig();
-  }
-
-  saveMcpConfig(servers: readonly McpServerConfig[]) {
-    return this.transport.saveMcpConfig(servers);
-  }
-
-  restartMcpServer(serverId: string) {
-    return this.transport.restartMcpServer(serverId);
-  }
-
-  setMcpServerEnabled(serverId: string, enabled: boolean) {
-    return this.transport.setMcpServerEnabled(serverId, enabled);
-  }
-
-  /** 让 Transport 异步启动 MCP；不支持时静默跳过。 */
-  async startMcp(): Promise<void> {
-    await this.transport.startMcp?.();
-  }
-
-  /** 让 Transport 关闭 MCP；不支持时静默跳过。 */
-  async stopMcp(): Promise<void> {
-    await this.transport.stopMcp?.();
   }
 
   getPetStatus(): Promise<PetCompanionStatus> {

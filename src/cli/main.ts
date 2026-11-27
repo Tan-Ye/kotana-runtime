@@ -26,8 +26,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     commandApprover: approver,
     ...(options.workDir === undefined ? {} : { stewardWorkDir: options.workDir }),
   });
-  // MCP 连接异步拉起；单个服务器慢或失败不影响 CLI 进入交互。
-  void runtime.mcpService.start();
   let sessionId = options.sessionId;
 
   try {
@@ -80,7 +78,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       }
     }
   } finally {
-    await runtime.mcpService.stop().catch(() => undefined);
     readline.close();
   }
 }
