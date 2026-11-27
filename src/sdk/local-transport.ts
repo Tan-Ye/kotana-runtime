@@ -13,7 +13,6 @@ import type { CreateMemoryInput, MemoryStatus, UpdateMemoryInput } from "../doma
 import type { CreateRuntimeCommandInput, RuntimeCommand } from "../domain/runtime-command.js";
 import type { Mode } from "../domain/mode.js";
 import type { CreateSessionInput } from "../domain/session.js";
-import type { CreateSkillInput } from "../domain/skill.js";
 import type { CreateTaskInput } from "../domain/task.js";
 import type { RunLogFilter } from "../ports/run-logger.js";
 import type {
@@ -148,22 +147,6 @@ export class LocalKotanaTransport implements KotanaTransport {
 
   queryLogs(filter?: RunLogFilter) {
     return this.facade.queryLogs(filter);
-  }
-
-  listSkills() {
-    return this.facade.listSkills();
-  }
-
-  listTools() {
-    return this.facade.listTools();
-  }
-
-  createSkill(input: CreateSkillInput) {
-    return this.facade.createSkill(input);
-  }
-
-  removeSkill(name: string) {
-    return this.facade.removeSkill(name);
   }
 
   getPetStatus(): Promise<PetCompanionStatus> {

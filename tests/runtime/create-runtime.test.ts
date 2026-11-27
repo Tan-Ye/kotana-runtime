@@ -36,7 +36,6 @@ describe("createRuntime", () => {
       config: {
         environment: "development",
         dataDir,
-        commandApprovalMode: "approve-all",
       },
       provider,
       now: () => "2026-11-21T04:00:00.000Z",
@@ -83,7 +82,6 @@ describe("createRuntime", () => {
       config: {
         environment: "development",
         dataDir,
-        commandApprovalMode: "reject-all",
       },
       providerConfig,
       now: () => "2026-11-22T00:00:00.000Z",
@@ -107,7 +105,6 @@ describe("createRuntime", () => {
       config: {
         environment: "development",
         dataDir,
-        commandApprovalMode: "reject-all",
       },
       providerConfig: {
         provider: "fake",

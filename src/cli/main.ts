@@ -1,6 +1,5 @@
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
-import { InteractiveCommandApprover } from "../adapters/approvals/interactive-command-approver.js";
 import { RuntimeCancellationError } from "../application/runtime-service.js";
 import { createRuntime } from "../runtime/create-runtime.js";
 import { loadDotEnv } from "../runtime/dotenv.js";
@@ -19,11 +18,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   loadDotEnv({ path: options.envFile });
 
   const readline = createInterface({ input, output });
-  const approver = new InteractiveCommandApprover({
-    prompt: (message) => readline.question(message),
-  });
   const runtime = createRuntime({
-    commandApprover: approver,
     ...(options.workDir === undefined ? {} : { stewardWorkDir: options.workDir }),
   });
   let sessionId = options.sessionId;

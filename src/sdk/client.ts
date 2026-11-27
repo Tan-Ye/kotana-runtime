@@ -3,7 +3,6 @@ import type { Mode } from "../domain/mode.js";
 import type { CreateRuntimeCommandInput, RuntimeCommand } from "../domain/runtime-command.js";
 import type { RuntimeState } from "../domain/runtime-state.js";
 import type { CreateSessionInput, Session } from "../domain/session.js";
-import type { CreateSkillInput } from "../domain/skill.js";
 import type { CreateTaskInput, Task } from "../domain/task.js";
 import type { RunLogEvent } from "../domain/run-log.js";
 import type { RunLogFilter } from "../ports/run-logger.js";
@@ -175,22 +174,6 @@ export class KotanaClient {
 
   queryLogs(filter?: RunLogFilter): Promise<readonly RunLogEvent[]> {
     return this.transport.queryLogs(filter);
-  }
-
-  listSkills() {
-    return this.transport.listSkills();
-  }
-
-  listTools() {
-    return this.transport.listTools();
-  }
-
-  createSkill(input: CreateSkillInput) {
-    return this.transport.createSkill(input);
-  }
-
-  removeSkill(name: string) {
-    return this.transport.removeSkill(name);
   }
 
   getPetStatus(): Promise<PetCompanionStatus> {

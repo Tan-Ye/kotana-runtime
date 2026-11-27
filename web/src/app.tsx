@@ -1,6 +1,5 @@
 import { Menu, Moon, Sun } from "lucide-react";
 import { useEffect } from "react";
-import { ApprovalTray } from "@/components/approval";
 import { Composer } from "@/components/composer";
 import { SettingsDialog } from "@/components/settings";
 import { Sidebar } from "@/components/sidebar";
@@ -27,7 +26,6 @@ export function App() {
         <Header />
         <Banners />
         <Transcript />
-        <ApprovalTray />
         <Composer />
       </div>
       <SettingsDialog />

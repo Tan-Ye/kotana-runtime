@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { FakeProvider } from "../../src/adapters/providers/fake-provider.js";
-import { InMemorySkillRegistry } from "../../src/adapters/skills/in-memory-skill-registry.js";
-import { InMemoryToolDispatcher } from "../../src/adapters/skills/in-memory-tool-dispatcher.js";
 import { ModeTaskService } from "../../src/application/mode-task-service.js";
 import { RuntimeCommandService } from "../../src/application/runtime-command-service.js";
 import {
@@ -17,7 +15,6 @@ import type { MemorySearchOptions, MemoryStore } from "../../src/ports/memory-st
 import type { RuntimeCommand } from "../../src/domain/runtime-command.js";
 import type { RuntimeState } from "../../src/domain/runtime-state.js";
 import type { RuntimeStateStore } from "../../src/ports/runtime-state-store.js";
-import type { RuntimeCommandApprover } from "../../src/ports/runtime-command-approver.js";
 import { InMemorySessionStore } from "../fixtures/in-memory-session-store.js";
 
 /** 记录运行日志事件，供 RuntimeService 测试使用。 */
@@ -92,17 +89,6 @@ class InMemoryMemoryStore implements MemoryStore {
     return options.limit === undefined ? filtered : filtered.slice(0, options.limit);
   }
 }
-/** 自动批准测试命令。 */
-class ApproveAllCommands implements RuntimeCommandApprover {
-  /** 已审批的命令。 */
-  readonly commands: RuntimeCommand[] = [];
-
-  /** 返回批准结果。 */
-  async approve(command: RuntimeCommand) {
-    this.commands.push(command);
-    return { commandId: command.id, status: "approved" as const };
-  }
-}
 
 describe("RuntimeService", () => {
   it("将相关本地记忆放入 Provider 上下文并返回记忆结果", async () => {
@@ -128,8 +114,6 @@ describe("RuntimeService", () => {
     const service = new RuntimeService({
       sessionStore: new InMemorySessionStore(),
       provider,
-      skillRegistry: new InMemorySkillRegistry(),
-      toolDispatcher: new InMemoryToolDispatcher(new InMemorySkillRegistry()),
       memoryStore,
       now: () => "2026-11-20T04:00:00.000Z",
     });
@@ -158,10 +142,8 @@ describe("RuntimeService", () => {
       stateStore,
       now: () => "2026-11-21T04:00:00.000Z",
     });
-    const approver = new ApproveAllCommands();
     const runtimeCommandService = new RuntimeCommandService({
       modeTaskService,
-      approver,
     });
     const commands: RuntimeCommand[] = [
       { id: "command-runtime-001", kind: "mode.switch", mode: "work" },
@@ -183,8 +165,6 @@ describe("RuntimeService", () => {
           },
         ],
       }),
-      skillRegistry: new InMemorySkillRegistry(),
-      toolDispatcher: new InMemoryToolDispatcher(new InMemorySkillRegistry()),
       runtimeStateReader: modeTaskService,
       runtimeCommandService,
       now: () => "2026-11-21T04:00:00.000Z",
@@ -200,10 +180,6 @@ describe("RuntimeService", () => {
     expect(result.commandResults.every((item) => item.status === "executed")).toBe(
       true,
     );
-    expect(approver.commands.map((command) => command.id)).toEqual([
-      "command-runtime-001",
-      "command-runtime-002",
-    ]);
     expect(state).toMatchObject({
       mode: { mode: "work" },
       tasks: [{ title: "整理运行日志", status: "pending" }],
@@ -229,8 +205,6 @@ describe("RuntimeService", () => {
           },
         ],
       }),
-      skillRegistry: new InMemorySkillRegistry(),
-      toolDispatcher: new InMemoryToolDispatcher(new InMemorySkillRegistry()),
       now: () => "2026-11-21T04:00:00.000Z",
     });
 
@@ -241,85 +215,8 @@ describe("RuntimeService", () => {
     await expect(stateStore.get()).resolves.toBeNull();
   });
 
-  it("多轮 Provider 交互中的命令结果不会丢失", async () => {
-    const stateStore = new InMemoryRuntimeStateStore();
-    const modeTaskService = new ModeTaskService({
-      stateStore,
-      now: () => "2026-11-21T04:00:00.000Z",
-    });
-    const approver = new ApproveAllCommands();
-    const runtimeCommandService = new RuntimeCommandService({
-      modeTaskService,
-      approver,
-    });
-    const skillRegistry = new InMemorySkillRegistry();
-    skillRegistry.register({
-      name: "echo",
-      version: "1.0.0",
-      tools: [
-        {
-          name: "echo",
-          description: "回显输入",
-          inputSchema: {
-            type: "object",
-            required: ["value"],
-            properties: { value: { type: "string" } },
-          },
-          handler: (input) => input.value,
-        },
-      ],
-    });
-    const service = new RuntimeService({
-      sessionStore: new InMemorySessionStore(),
-      provider: new FakeProvider({
-        responses: [
-          {
-            content: "",
-            toolCalls: [
-              {
-                id: "call-runtime-001",
-                name: "echo",
-                arguments: { value: "好的" },
-              },
-            ],
-            commands: [
-              { id: "command-runtime-004", kind: "mode.switch", mode: "work" },
-            ],
-            finishReason: "tool_call",
-          },
-          {
-            content: "已完成。",
-            toolCalls: [],
-            commands: [
-              {
-                id: "command-runtime-005",
-                kind: "task.create",
-                title: "后续任务",
-              },
-            ],
-            finishReason: "stop",
-          },
-        ],
-      }),
-      skillRegistry,
-      toolDispatcher: new InMemoryToolDispatcher(skillRegistry),
-      runtimeStateReader: modeTaskService,
-      runtimeCommandService,
-      now: () => "2026-11-21T04:00:00.000Z",
-    });
-
-    const result = await service.run({ content: "执行并安排后续任务" });
-
-    expect(result.commandResults.map((item) => item.commandId)).toEqual([
-      "command-runtime-004",
-      "command-runtime-005",
-    ]);
-    expect(result.toolResults).toHaveLength(1);
-    expect((await stateStore.get())?.tasks).toHaveLength(1);
-  });
   it("完成一轮普通文本交互并持久化会话", async () => {
     const sessionStore = new InMemorySessionStore();
-    const skillRegistry = new InMemorySkillRegistry();
     const service = new RuntimeService({
       sessionStore,
       provider: new FakeProvider({
@@ -331,8 +228,6 @@ describe("RuntimeService", () => {
           },
         ],
       }),
-      skillRegistry,
-      toolDispatcher: new InMemoryToolDispatcher(skillRegistry),
       now: () => "2026-11-20T04:00:00.000Z",
     });
 
@@ -362,8 +257,6 @@ describe("RuntimeService", () => {
     const service = new RuntimeService({
       sessionStore: new InMemorySessionStore(),
       provider,
-      skillRegistry: new InMemorySkillRegistry(),
-      toolDispatcher: new InMemoryToolDispatcher(new InMemorySkillRegistry()),
       runtimeStateReader: {
         async getState() {
           stateReadCount += 1;
@@ -408,6 +301,7 @@ describe("RuntimeService", () => {
     });
     expect(result.session.messages[0]?.content).toBe("继续工作");
   });
+
   it("返回命令提案但不直接修改运行状态", async () => {
     const command = {
       id: "command-001",
@@ -428,8 +322,6 @@ describe("RuntimeService", () => {
     const service = new RuntimeService({
       sessionStore: new InMemorySessionStore(),
       provider,
-      skillRegistry: new InMemorySkillRegistry(),
-      toolDispatcher: new InMemoryToolDispatcher(new InMemorySkillRegistry()),
       runtimeStateReader: {
         async getState() {
           stateReadCount += 1;
@@ -456,9 +348,9 @@ describe("RuntimeService", () => {
       "建议切换到工作模式。",
     ]);
   });
+
   it("记录普通交互的关键运行事件", async () => {
     const sessionStore = new InMemorySessionStore();
-    const skillRegistry = new InMemorySkillRegistry();
     const runLogger = new RecordingRunLogger();
     const service = new RuntimeService({
       sessionStore,
@@ -471,8 +363,6 @@ describe("RuntimeService", () => {
           },
         ],
       }),
-      skillRegistry,
-      toolDispatcher: new InMemoryToolDispatcher(skillRegistry),
       runLogger,
       now: () => "2026-11-20T04:00:00.000Z",
     });
@@ -506,8 +396,6 @@ describe("RuntimeService", () => {
     const service = new RuntimeService({
       sessionStore: new InMemorySessionStore(),
       provider: new FakeProvider(),
-      skillRegistry: new InMemorySkillRegistry(),
-      toolDispatcher: new InMemoryToolDispatcher(new InMemorySkillRegistry()),
       runLogger,
       now: () => "2026-11-20T04:00:00.000Z",
     });
@@ -522,120 +410,6 @@ describe("RuntimeService", () => {
     ]);
     expect(runLogger.events[1]?.payload).toEqual({
       error: "会话不存在：missing-session",
-    });
-  });
-  it("通过工具调用完成多轮 Provider 交互", async () => {
-    const sessionStore = new InMemorySessionStore();
-    const skillRegistry = new InMemorySkillRegistry();
-    skillRegistry.register({
-      name: "time",
-      version: "1.0.0",
-      tools: [
-        {
-          name: "get_time",
-          description: "获取时间",
-          inputSchema: {
-            type: "object",
-            required: ["timezone"],
-            properties: { timezone: { type: "string" } },
-          },
-          handler: (input) => `时间：${input.timezone}`,
-        },
-      ],
-    });
-
-    const provider = new FakeProvider({
-      responses: [
-        {
-          content: "",
-          toolCalls: [
-            {
-              id: "call-001",
-              name: "get_time",
-              arguments: { timezone: "Asia/Shanghai" },
-            },
-          ],
-          finishReason: "tool_call",
-        },
-        {
-          content: "现在是上海时间。",
-          toolCalls: [],
-          finishReason: "stop",
-        },
-      ],
-    });
-    const service = new RuntimeService({
-      sessionStore,
-      provider,
-      skillRegistry,
-      toolDispatcher: new InMemoryToolDispatcher(skillRegistry),
-      now: () => "2026-11-20T04:00:00.000Z",
-    });
-
-    const result = await service.run({ content: "现在几点？" });
-
-    expect(result.response.content).toBe("现在是上海时间。");
-    expect(result.toolResults).toHaveLength(1);
-    expect(result.toolResults[0]).toMatchObject({
-      callId: "call-001",
-      toolName: "get_time",
-      ok: true,
-      output: "时间：Asia/Shanghai",
-    });
-    expect(result.session.messages.map((message) => message.role)).toEqual([
-      "user",
-      "assistant",
-      "tool",
-      "assistant",
-    ]);
-    expect(result.session.messages[1]?.toolCalls).toHaveLength(1);
-    expect(provider.requests).toHaveLength(2);
-    expect(provider.requests[0]?.tools?.[0]?.name).toBe("get_time");
-  });
-
-  it("工具失败时仍将错误结果交给 Provider", async () => {
-    const sessionStore = new InMemorySessionStore();
-    const skillRegistry = new InMemorySkillRegistry();
-    const provider = new FakeProvider({
-      responses: [
-        {
-          content: "",
-          toolCalls: [
-            {
-              id: "call-001",
-              name: "missing_tool",
-              arguments: {},
-            },
-          ],
-          finishReason: "tool_call",
-        },
-        {
-          content: "工具不可用，我无法完成请求。",
-          toolCalls: [],
-          finishReason: "stop",
-        },
-      ],
-    });
-    const runLogger = new RecordingRunLogger();
-    const service = new RuntimeService({
-      sessionStore,
-      provider,
-      skillRegistry,
-      toolDispatcher: new InMemoryToolDispatcher(skillRegistry),
-      runLogger,
-      now: () => "2026-11-20T04:00:00.000Z",
-    });
-
-    const result = await service.run({ content: "调用不存在的工具" });
-
-    expect(result.toolResults[0]?.error?.code).toBe("TOOL_NOT_FOUND");
-    expect(result.response.content).toBe("工具不可用，我无法完成请求。");
-    expect(runLogger.events.map((event) => event.eventType)).toContain(
-      "tool.failed",
-    );
-    expect(runLogger.events.find((event) => event.eventType === "tool.failed")?.payload).toMatchObject({
-      toolName: "missing_tool",
-      ok: false,
     });
   });
 
@@ -653,8 +427,6 @@ describe("RuntimeService", () => {
           },
         ],
       }),
-      skillRegistry: new InMemorySkillRegistry(),
-      toolDispatcher: new InMemoryToolDispatcher(new InMemorySkillRegistry()),
       runLogger,
       now: () => "2026-11-20T04:00:00.000Z",
     });
@@ -670,7 +442,6 @@ describe("RuntimeService", () => {
         type: "completed",
         result: expect.objectContaining({
           response: expect.objectContaining({ content: "这是流式响应。" }),
-          toolResults: [],
           commandResults: [],
         }),
       },
@@ -696,76 +467,6 @@ describe("RuntimeService", () => {
     ]);
   });
 
-  it("在流式工具调用完成后继续请求 Provider", async () => {
-    const sessionStore = new InMemorySessionStore();
-    const skillRegistry = new InMemorySkillRegistry();
-    skillRegistry.register({
-      name: "time",
-      version: "1.0.0",
-      tools: [
-        {
-          name: "get_time",
-          description: "获取时间",
-          inputSchema: {
-            type: "object",
-            required: ["timezone"],
-            properties: { timezone: { type: "string" } },
-          },
-          handler: (input) => "时间：" + input.timezone,
-        },
-      ],
-    });
-    const provider = new FakeProvider({
-      responses: [
-        {
-          content: "",
-          toolCalls: [
-            {
-              id: "call-stream-001",
-              name: "get_time",
-              arguments: { timezone: "Asia/Shanghai" },
-            },
-          ],
-          finishReason: "tool_call",
-        },
-        {
-          content: "现在是上海时间。",
-          toolCalls: [],
-          finishReason: "stop",
-        },
-      ],
-    });
-    const service = new RuntimeService({
-      sessionStore,
-      provider,
-      skillRegistry,
-      toolDispatcher: new InMemoryToolDispatcher(skillRegistry),
-      now: () => "2026-11-20T04:00:00.000Z",
-    });
-
-    const events: import("../../src/application/runtime-service.js").RuntimeStreamEvent[] = [];
-    for await (const event of service.runStream({ content: "现在几点？" })) {
-      events.push(event);
-    }
-
-    const completed = events.at(-1);
-    expect(completed?.type).toBe("completed");
-    if (completed?.type !== "completed") {
-      throw new Error("缺少流式完成事件");
-    }
-
-    expect(completed.result.response.content).toBe("现在是上海时间。");
-    expect(completed.result.toolResults).toMatchObject([
-      { callId: "call-stream-001", toolName: "get_time", ok: true },
-    ]);
-    expect(completed.result.session.messages.map((message) => message.role)).toEqual([
-      "user",
-      "assistant",
-      "tool",
-      "assistant",
-    ]);
-    expect(provider.requests).toHaveLength(2);
-  });
   it("流式取消时不写入不完整 assistant 消息并记录 run.cancelled", async () => {
     const sessionStore = new InMemorySessionStore();
     const runLogger = new RecordingRunLogger();
@@ -790,8 +491,6 @@ describe("RuntimeService", () => {
     const service = new RuntimeService({
       sessionStore,
       provider,
-      skillRegistry: new InMemorySkillRegistry(),
-      toolDispatcher: new InMemoryToolDispatcher(new InMemorySkillRegistry()),
       runLogger,
       now: () => "2026-11-20T04:00:00.000Z",
     });
@@ -830,8 +529,6 @@ describe("RuntimeService", () => {
     const service = new RuntimeService({
       sessionStore,
       provider,
-      skillRegistry: new InMemorySkillRegistry(),
-      toolDispatcher: new InMemoryToolDispatcher(new InMemorySkillRegistry()),
       runLogger,
       now: () => "2026-11-20T04:00:00.000Z",
     });
@@ -867,8 +564,6 @@ describe("RuntimeService", () => {
     const service = new RuntimeService({
       sessionStore: new InMemorySessionStore(),
       provider,
-      skillRegistry: new InMemorySkillRegistry(),
-      toolDispatcher: new InMemoryToolDispatcher(new InMemorySkillRegistry()),
       runLogger,
       now: () => "2026-11-20T04:00:00.000Z",
     });
@@ -886,13 +581,11 @@ describe("RuntimeService", () => {
       partialTextLength: 2,
     });
   });
+
   it("指定不存在的会话时抛出错误", async () => {
-    const skillRegistry = new InMemorySkillRegistry();
     const service = new RuntimeService({
       sessionStore: new InMemorySessionStore(),
       provider: new FakeProvider(),
-      skillRegistry,
-      toolDispatcher: new InMemoryToolDispatcher(skillRegistry),
     });
 
     await expect(
@@ -900,22 +593,3 @@ describe("RuntimeService", () => {
     ).rejects.toThrow("会话不存在：missing-session");
   });
 });
-
-
-
-
-
-
-
-
-
-
-
-
-async function collectRuntimeStream(service: RuntimeService, input: Parameters<RuntimeService["runStream"]>[0]) {
-  const events = [];
-  for await (const event of service.runStream(input)) {
-    events.push(event);
-  }
-  return events;
-}

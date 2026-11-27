@@ -71,29 +71,6 @@ export {
   type CreateRuntimeStateInput,
   type RuntimeState,
 } from "./domain/runtime-state.js";
-/** 导出技能领域模型。 */
-export {
-  type Skill,
-  type SkillTool,
-  type SkillToolHandler,
-  type ToolInput,
-  type ToolExecutionContext,
-} from "./domain/skill.js";
-
-/** 导出工具权限定义。 */
-export {
-  DEFAULT_TOOL_PERMISSIONS,
-  TOOL_PERMISSIONS,
-  getToolPermissions,
-  isToolPermission,
-  type ToolPermission,
-} from "./domain/tool-permission.js";
-
-/** 导出工具参数 Schema 校验函数。 */
-export {
-  validateToolSchema,
-  type SupportedToolSchemaType,
-} from "./domain/tool-schema.js";
 
 /** 导出统一的时间解析工具函数。 */
 export { normalizeIsoTimestamp } from "./domain/time.js";
@@ -109,7 +86,6 @@ export {
 export {
   ensureDataDirectory,
   loadRuntimeConfig,
-  resolveCommandApprovalMode,
   resolveDataDirectory,
   resolveRuntimeEnvironment,
   type DataDirectoryOptions,
@@ -140,13 +116,6 @@ export type { SessionStore } from "./ports/session-store.js";
 /** 导出运行日志端口。 */
 export type { RunLogFilter, RunLogger } from "./ports/run-logger.js";
 
-/** 导出命令审批端口。 */
-export type {
-  RuntimeCommandApproval,
-  RuntimeCommandApprovalMode,
-  RuntimeCommandApprovalStatus,
-  RuntimeCommandApprover,
-} from "./ports/runtime-command-approver.js";
 /** 导出运行状态持久化端口。 */
 export type { RuntimeStateStore } from "./ports/runtime-state-store.js";
 /** 导出模型 Provider 端口及其规范化数据类型。 */
@@ -166,22 +135,6 @@ export type {
   ProviderUsage,
 } from "./ports/provider.js";
 
-/** 导出技能注册端口。 */
-export type {
-  RegisteredSkillTool,
-  SkillRegistry,
-} from "./ports/skill-registry.js";
-
-/** 导出工具调度端口。 */
-export type {
-  DispatchableTool,
-  ToolDispatchOptions,
-  ToolDispatcher,
-  ToolExecutionError,
-  ToolExecutionErrorCode,
-  ToolExecutionResult,
-} from "./ports/tool-dispatcher.js";
-
 /** 导出 Mode / Task 应用服务。 */
 export {
   ModeTaskService,
@@ -189,7 +142,7 @@ export {
   type ModeTaskServiceOptions,
   type RuntimeStateReader,
 } from "./application/mode-task-service.js";
-/** 导出命令审批和执行应用服务。 */
+/** 导出命令执行应用服务。 */
 export {
   RuntimeCommandService,
   type RuntimeCommandExecutionError,
@@ -257,12 +210,6 @@ export {
   type RuntimeStreamTextDelta,
 } from "./application/runtime-service.js";
 
-/** 导出本地策略命令审批器。 */
-export {
-  LocalCommandApprover,
-  type LocalCommandApproverOptions,
-} from "./adapters/approvals/local-command-approver.js";
-
 /** 导出 Runtime 统一组装入口。 */
 export {
   createRuntime,
@@ -313,16 +260,6 @@ export {
   type FakeProviderOptions,
 } from "./adapters/providers/fake-provider.js";
 
-/** 导出进程内技能注册表。 */
-export { InMemorySkillRegistry } from "./adapters/skills/in-memory-skill-registry.js";
-
-/** 导出进程内工具调度器和参数校验函数。 */
-export {
-  InMemoryToolDispatcher,
-  validateToolArguments,
-  type InMemoryToolDispatcherOptions,
-} from "./adapters/skills/in-memory-tool-dispatcher.js";
-
 /** 导出本地文件写入队列。 */
 export { FileWriteQueue } from "./adapters/persistence/file-write-queue.js";
 
@@ -356,8 +293,6 @@ export {
   RuntimeFacade,
   type ProviderConfigView,
   type RuntimeFacadeOptions,
-  type SkillView,
-  type ToolView,
 } from "./application/runtime-facade.js";
 
 /** 导出 SDK 和本地传输实现。 */
@@ -379,8 +314,6 @@ export {
   type ChatRunHandle,
   type ChatStreamEvent,
   type ChatTextDeltaEvent,
-  type ChatToolCompletedEvent,
-  type ChatToolStartedEvent,
   type KotanaTransport,
   type ProviderSettingsInput,
 } from "./sdk/index.js";

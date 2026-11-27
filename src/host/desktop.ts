@@ -7,11 +7,6 @@ import {
   createLocalKotanaClient,
   type LocalKotanaClient,
 } from "../sdk/index.js";
-import type { RuntimeCommand } from "../domain/runtime-command.js";
-import type {
-  RuntimeCommandApproval,
-  RuntimeCommandApprover,
-} from "../ports/runtime-command-approver.js";
 import type { PetUpdateInfo } from "../ports/pet-updater.js";
 import type { PetSettings } from "../ports/pet-settings.js";
 
@@ -46,54 +41,6 @@ interface BackendChatEvent {
   readonly event: unknown;
 }
 
-/** Node → 桌面壳的审批事件。 */
-interface BackendApprovalEvent {
-  readonly kind: "approval";
-  readonly runId: string;
-  readonly command: RuntimeCommand;
-  readonly requestedAt: string;
-}
-
-/** 后端进程中等待 UI 决定的命令审批器。 */
-class RemoteCommandApprover implements RuntimeCommandApprover {
-  /** 尚未完成的审批请求。 */
-  private readonly pending = new Map<
-    string,
-    { readonly resolve: (approval: RuntimeCommandApproval) => void }
-  >();
-
-  /** 发送审批请求，并等待桌面 UI 决定。 */
-  approve(command: RuntimeCommand): Promise<RuntimeCommandApproval> {
-    const promise = new Promise<RuntimeCommandApproval>((resolve) => {
-      this.pending.set(command.id, { resolve });
-    });
-
-    writeLine({
-      kind: "approval",
-      runId: currentRunId,
-      command,
-      requestedAt: new Date().toISOString(),
-    } satisfies BackendApprovalEvent);
-    return promise;
-  }
-
-  /** 接收桌面壳转发的 UI 审批结果。 */
-  decide(
-    commandId: string,
-    status: RuntimeCommandApproval["status"],
-    reason?: string,
-  ): void {
-    const pending = this.pending.get(commandId);
-    if (!pending) return;
-    this.pending.delete(commandId);
-    pending.resolve({
-      commandId,
-      status,
-      ...(reason ? { reason } : {}),
-    });
-  }
-}
-
 /** 当前正在执行的交互 ID；单个宿主进程只服务一个桌面请求流。 */
 let currentRunId = "";
 
@@ -101,14 +48,12 @@ let currentRunId = "";
 let client: LocalKotanaClient;
 /** 当前聊天请求的取消控制器。 */
 const controllers = new Map<string, AbortController>();
-/** UI 审批器；Provider 配置切换时会复用。 */
-const commandApprover = new RemoteCommandApprover();
 
 /** 启动 JSONL 桌面宿主，直到 stdin 关闭。 */
 export async function runDesktopHost(): Promise<void> {
   // 开发环境从仓库根目录读取 .env；API Key 只进入进程内 Provider 配置。
   loadDotEnv({ path: resolve(process.cwd(), ".env") });
-  client = createLocalKotanaClient({ commandApprover });
+  client = createLocalKotanaClient();
   installExitHandlers();
 
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -187,8 +132,6 @@ async function dispatch(method: string, payload: unknown): Promise<unknown> {
     case "metadata.get":
       return {
         provider: client.getProviderConfig(),
-        skills: client.listSkills(),
-        tools: client.listTools(),
       };
     case "chat.complete":
       return client.chat(readChatInput(payload));
@@ -197,13 +140,6 @@ async function dispatch(method: string, payload: unknown): Promise<unknown> {
     case "chat.cancel":
       cancelChat(readRunId(payload), readOptionalString(payload, "reason"));
       return { runId: readRunId(payload) };
-    case "command.decide":
-      commandApprover.decide(
-        readString(payload, "commandId"),
-        readString(payload, "status") as RuntimeCommandApproval["status"],
-        readOptionalString(payload, "reason"),
-      );
-      return null;
     case "provider.update":
       return client.updateProviderConfig(payload as Parameters<LocalKotanaClient["updateProviderConfig"]>[0]);
     case "session.create":
@@ -263,10 +199,6 @@ async function dispatch(method: string, payload: unknown): Promise<unknown> {
       const object = readObject(payload);
       return client.executeCommand(object.command as Parameters<LocalKotanaClient["executeCommand"]>[0]);
     }
-    case "skill.create":
-      return client.createSkill(payload as Parameters<LocalKotanaClient["createSkill"]>[0]);
-    case "skill.remove":
-      return client.removeSkill(readString(payload, "name"));
     case "pet.status":
       return client.getPetStatus();
     case "pet.start":
@@ -454,7 +386,7 @@ function readObject(value: unknown): Record<string, any> {
 }
 
 /** 输出一行 JSON；API Key 不会出现在任何主动输出的结果中。 */
-function writeLine(value: BackendResponse | BackendChatEvent | BackendApprovalEvent): void {
+function writeLine(value: BackendResponse | BackendChatEvent): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 

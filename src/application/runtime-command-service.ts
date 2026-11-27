@@ -7,25 +7,14 @@ import {
   createRunLogEvent,
   type CreateRunLogEventInput,
 } from "../domain/run-log.js";
-import type {
-  RuntimeCommandApproval,
-  RuntimeCommandApprover,
-} from "../ports/runtime-command-approver.js";
 
 /** 命令执行结果的状态。 */
-export type RuntimeCommandExecutionStatus =
-  | "executed"
-  | "rejected"
-  | "failed";
+export type RuntimeCommandExecutionStatus = "executed" | "failed";
 
 /** 命令执行失败时的结构化错误。 */
 export interface RuntimeCommandExecutionError {
   /** 错误分类。 */
-  readonly code:
-    | "APPROVAL_REJECTED"
-    | "APPROVAL_FAILED"
-    | "INVALID_APPROVAL"
-    | "EXECUTION_FAILED";
+  readonly code: "EXECUTION_FAILED";
   /** 面向调用方的错误说明。 */
   readonly message: string;
 }
@@ -40,7 +29,7 @@ export interface RuntimeCommandExecutionResult {
   readonly status: RuntimeCommandExecutionStatus;
   /** 执行成功后的领域结果。 */
   readonly output?: unknown;
-  /** 拒绝或执行失败时的结构化错误。 */
+  /** 执行失败时的结构化错误。 */
   readonly error?: RuntimeCommandExecutionError;
 }
 
@@ -58,8 +47,6 @@ export interface RuntimeCommandServiceOptions {
   readonly modeTaskService: ModeTaskService;
   /** 记忆应用服务；执行 memory.* 命令时必须配置。 */
   readonly memoryService?: MemoryService;
-  /** 命令审批实现。 */
-  readonly approver: RuntimeCommandApprover;
   /** 运行日志实现；未提供时不记录命令日志。 */
   readonly runLogger?: RunLogger;
   /** 当前时间函数，测试时可以注入固定时间。 */
@@ -67,84 +54,32 @@ export interface RuntimeCommandServiceOptions {
 }
 
 /**
- * 运行命令审批和执行服务。
+ * 运行命令执行服务。
  *
- * Provider 只能产生命令提案；只有本服务收到 approved 决定后，
- * 才会调用 ModeTaskService 或 MemoryService 修改本地状态。
+ * Provider 只能产生命令提案；本服务负责把提案落到 ModeTaskService 或
+ * MemoryService。命令是模型自己的记忆与状态操作，不再走人工审批。
  */
 export class RuntimeCommandService {
   /** 应用服务依赖。 */
   private readonly options: RuntimeCommandServiceOptions;
 
-  /** 创建命令审批和执行服务。 */
+  /** 创建命令执行服务。 */
   constructor(options: RuntimeCommandServiceOptions) {
     this.options = options;
   }
 
-  /** 审批并执行一个命令提案。 */
+  /** 直接执行一个命令提案。 */
   async execute(
     command: RuntimeCommand,
     context: RuntimeCommandExecutionContext = {},
   ): Promise<RuntimeCommandExecutionResult> {
     const runId = context.runId ?? randomUUID();
 
-    await this.appendCommandLog(runId, context.sessionId, command, {
-      eventType: "command.approval_requested",
-      payload: { command },
-    });
-
-    let approval: RuntimeCommandApproval;
-
     try {
-      approval = await this.options.approver.approve(command);
-    } catch (error) {
-      const message = `审批失败：${formatError(error)}`;
-      await this.appendCommandLog(runId, context.sessionId, command, {
-        eventType: "command.failed",
-        level: "error",
-        payload: { stage: "approval", error: message },
-      });
-      return failedResult(command, "APPROVAL_FAILED", message);
-    }
-
-    if (approval.commandId !== command.id) {
-      const message = "审批结果与命令 ID 不匹配";
-      await this.appendCommandLog(runId, context.sessionId, command, {
-        eventType: "command.failed",
-        level: "error",
-        payload: { stage: "approval", error: message },
-      });
-      return failedResult(command, "INVALID_APPROVAL", message);
-    }
-
-    if (approval.status === "rejected") {
-      const message = approval.reason?.trim() || "命令未获批准";
-      await this.appendCommandLog(runId, context.sessionId, command, {
-        eventType: "command.rejected",
-        level: "warn",
-        payload: { reason: message },
-      });
-      return {
-        commandId: command.id,
-        kind: command.kind,
-        status: "rejected",
-        error: {
-          code: "APPROVAL_REJECTED",
-          message,
-        },
-      };
-    }
-
-    await this.appendCommandLog(runId, context.sessionId, command, {
-      eventType: "command.approved",
-      payload: {},
-    });
-
-    try {
-      const output = await this.executeApprovedCommand(command);
+      const output = await this.executeCommand(command);
       await this.appendCommandLog(runId, context.sessionId, command, {
         eventType: "command.executed",
-        payload: {},
+        payload: { kind: command.kind },
       });
       return {
         commandId: command.id,
@@ -163,7 +98,7 @@ export class RuntimeCommandService {
     }
   }
 
-  /** 按输入顺序审批并执行多个命令，前一个结果完成后才处理下一个。 */
+  /** 按输入顺序执行多个命令，前一个结果完成后才处理下一个。 */
   async executeAll(
     commands: readonly RuntimeCommand[],
     context: RuntimeCommandExecutionContext = {},
@@ -183,10 +118,8 @@ export class RuntimeCommandService {
     return results;
   }
 
-  /** 将已批准的命令映射到受控的领域服务操作。 */
-  private async executeApprovedCommand(
-    command: RuntimeCommand,
-  ): Promise<unknown> {
+  /** 将命令映射到受控的领域服务操作。 */
+  private async executeCommand(command: RuntimeCommand): Promise<unknown> {
     switch (command.kind) {
       case "mode.switch":
         return this.options.modeTaskService.switchMode(command.mode);
@@ -286,6 +219,3 @@ function isTaskCommand(
 function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
-
-
-

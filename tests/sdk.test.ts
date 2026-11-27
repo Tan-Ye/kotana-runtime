@@ -11,7 +11,6 @@ describe("Kotana SDK", () => {
       config: {
         environment: "development",
         dataDir: ".kotana-sdk-test",
-        commandApprovalMode: "reject-all",
       },
       provider: new FakeProvider({
         responses: [

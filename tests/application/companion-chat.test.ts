@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { FakeProvider } from "../../src/adapters/providers/fake-provider.js";
-import { InMemorySkillRegistry } from "../../src/adapters/skills/in-memory-skill-registry.js";
-import { InMemoryToolDispatcher } from "../../src/adapters/skills/in-memory-tool-dispatcher.js";
 import { LocalPromptAssembler } from "../../src/application/prompt-assembler.js";
 import { RuntimeService } from "../../src/application/runtime-service.js";
 import { createCompanionSession } from "../../src/domain/session.js";
@@ -29,8 +27,6 @@ describe("长期聊天会话", () => {
     const service = new RuntimeService({
       sessionStore,
       provider,
-      skillRegistry: new InMemorySkillRegistry(),
-      toolDispatcher: new InMemoryToolDispatcher(new InMemorySkillRegistry()),
       runtimeStateReader: { getState: async () => state },
       promptAssembler: new LocalPromptAssembler(),
       now: () => NOW,

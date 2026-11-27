@@ -9,7 +9,6 @@ import {
   NotebookPen,
   ScrollText,
   Settings2,
-  Sparkles,
   X,
 } from "lucide-react";
 import type { ComponentType } from "react";
@@ -30,7 +29,6 @@ import { PERSONAS, resolvePersona } from "@/lib/persona";
 import { cn } from "@/lib/utils";
 import type { Memory, MemoryType } from "../../../src/domain/memory.js";
 import type { RunLogEvent } from "../../../src/domain/run-log.js";
-import type { CreateSkillInput } from "../../../src/domain/skill.js";
 import type { TaskStatus } from "../../../src/domain/task.js";
 
 /** 设置面板的分区顺序与图标。 */
@@ -41,7 +39,6 @@ const SECTIONS: ReadonlyArray<{
 }> = [
   { id: "tasks", label: "任务", icon: ListTodo },
   { id: "memory", label: "记忆", icon: NotebookPen },
-  { id: "skills", label: "技能", icon: Sparkles },
   { id: "logs", label: "日志", icon: ScrollText },
   { id: "pet", label: "桌宠", icon: Bot },
   { id: "settings", label: "设置", icon: Settings2 },
@@ -123,7 +120,6 @@ export function SettingsDialog() {
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
             {snapshot.settingsSection === "tasks" ? <TasksPanel /> : null}
             {snapshot.settingsSection === "memory" ? <MemoryPanel /> : null}
-            {snapshot.settingsSection === "skills" ? <SkillsPanel /> : null}
             {snapshot.settingsSection === "logs" ? <LogsPanel /> : null}
             {snapshot.settingsSection === "pet" ? <PetPanel /> : null}
             {snapshot.settingsSection === "settings" ? <SettingsPanel /> : null}
@@ -371,111 +367,6 @@ function MemoryPanel() {
     </div>
   );
 }
-
-/** 技能面板：本地技能文件的增删与查看。 */
-function SkillsPanel() {
-  const store = useStore();
-  const snapshot = useKotanaSnapshot(store);
-
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [instructions, setInstructions] = useState("");
-
-  const submit = () => {
-    const skillName = name.trim();
-    if (!skillName) return;
-
-    const input: CreateSkillInput = {
-      name: skillName,
-      ...(description.trim() ? { description: description.trim() } : {}),
-      ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
-      modes: ["leisure"],
-    };
-
-    setName("");
-    setDescription("");
-    setInstructions("");
-    void store.createSkill(input);
-  };
-
-  return (
-    <div className="flex flex-col gap-3">
-      <Hint text="技能是写进系统提示的本地指令文件，保存在数据目录的 skills/ 目录下；删掉文件即停用。" />
-
-      <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3">
-        <Input
-          value={name}
-          placeholder="技能名称，例如「读代码」"
-          onChange={(event) => setName(event.target.value)}
-        />
-        <Input
-          value={description}
-          placeholder="一句话说明（可选）"
-          onChange={(event) => setDescription(event.target.value)}
-        />
-        <Textarea
-          value={instructions}
-          placeholder="指令正文，例如「先看目录结构，再读入口文件，不要一次读太多。」"
-          rows={4}
-          className="min-h-20 resize-y"
-          onChange={(event) => setInstructions(event.target.value)}
-        />
-        <p className="text-[12px] leading-5 text-muted-foreground">
-          技能只对休闲模式生效；工作模式等任务流程稳定后再开放。
-        </p>
-        <Button size="sm" onClick={submit} disabled={name.trim().length === 0}>
-          添加技能
-        </Button>
-      </div>
-
-      {snapshot.skills.length === 0 ? (
-        <p className="px-1 text-[12px] text-muted-foreground">还没有本地技能。</p>
-      ) : (
-        <ul className="flex flex-col gap-2">
-          {snapshot.skills.map((skill) => (
-            <li
-              key={skill.name}
-              className="rounded-lg border border-border bg-card px-3 py-2.5"
-            >
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-[13px] font-medium">{skill.name}</span>
-                <span className="font-mono text-[12px] text-muted-foreground">
-                  {skill.modes?.length
-                    ? skill.modes.map(modeLabel).join(" / ")
-                    : "全部模式"}
-                </span>
-              </div>
-              {skill.description ? (
-                <p className="mt-1 text-[12px] leading-5 text-muted-foreground">
-                  {skill.description}
-                </p>
-              ) : null}
-              {skill.instructions ? (
-                <p className="mt-1 line-clamp-3 text-[12px] leading-5 text-muted-foreground/90">
-                  {skill.instructions}
-                </p>
-              ) : null}
-              <div className="mt-2 flex items-center justify-between gap-2">
-                <span className="font-mono text-[12px] text-muted-foreground">
-                  {skill.tools.length > 0 ? `${skill.tools.length} 个工具` : "仅提示"}
-                </span>
-                <Button
-                  variant="danger"
-                  size="sm"
-                  onClick={() => void store.removeSkill(skill.name)}
-                >
-                  删除
-                </Button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-
 
 /** 更新状态的文案。 */
 function updateSummary(info: PetUpdateInfo | null, updating: boolean): string {
