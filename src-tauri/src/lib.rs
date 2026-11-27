@@ -322,7 +322,9 @@ fn create_pet_window(app: &tauri::AppHandle) -> tauri::Result<()> {
         tauri::WebviewUrl::App("pet/index.html".into()),
     )
     .title("Kotana Pet")
-    .inner_size(300.0, 380.0)
+    // 素材 640×360 里人物只占中间约 205×305：窗口按人物包围盒裁，
+    // 320×440 逻辑像素 = 人物 242×360 + 左右留白 + 顶部气泡区。
+    .inner_size(320.0, 440.0)
     .transparent(true)
     .decorations(false)
     .always_on_top(true)
@@ -331,17 +333,8 @@ fn create_pet_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     .shadow(false)
     .visible(true)
     .build()?;
-    // 默认贴右下角，留出任务栏与托盘的位置。
-    if let Ok(Some(monitor)) = window.current_monitor() {
-        let scale = monitor.scale_factor();
-        let screen = monitor.size().to_logical::<f64>(scale);
-        let size = window.outer_size().map(|value| value.to_logical::<f64>(scale));
-        if let Ok(size) = size {
-            let x = screen.width - size.width - 24.0;
-            let y = screen.height - size.height - 56.0;
-            let _ = window.set_position(tauri::LogicalPosition::new(x, y));
-        }
-    }
+    // 位置交给前端 `pet.js` 的 placeWindow() 处理：窗口刚创建时这里拿到的
+    // 尺寸/显示器信息不稳定，实测会把窗口放到屏幕中间，反而不如页面加载后自己算。
     let _ = window.show();
     Ok(())
 }
@@ -397,6 +390,70 @@ fn pet_say(app: tauri::AppHandle, text: String, duration_ms: Option<u64>) -> Res
 }
 
 /// 托盘创建失败时追加日志的路径辅助在下面；此处只保留窗口逻辑。
+
+/// 设置窗口 id。
+const PET_SETTINGS_WINDOW_ID: &str = "pet-settings";
+
+/// 打开（或聚焦）桌宠设置窗口。
+///
+/// 独立窗口而不是塞进主界面：主界面是任务/采集/记忆的查看器，设置属于
+/// 桌宠自己的事，两者生命周期不同（主界面可以关，设置随时打开）。
+fn create_pet_settings_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(PET_SETTINGS_WINDOW_ID) {
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    let window = tauri::WebviewWindowBuilder::new(
+        app,
+        PET_SETTINGS_WINDOW_ID,
+        tauri::WebviewUrl::App("pet/settings.html".into()),
+    )
+    .title("桌宠设置")
+    .inner_size(780.0, 600.0)
+    .decorations(true)
+    .resizable(true)
+    .center()
+    .visible(true)
+    .build()?;
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
+}
+
+/// 打开桌宠设置（桌宠右键菜单调用）。
+///
+/// 必须是 async 命令：同步命令在主线程里执行，而 `build()` 需要主线程继续
+/// 处理窗口消息，同步调用会卡死——表现是窗口 frame 出来了但 webview 永远空白。
+#[tauri::command]
+async fn pet_settings_open(app: tauri::AppHandle) -> Result<(), String> {
+    create_pet_settings_window(&app).map_err(|error| error.to_string())
+}
+
+/// 打开设置窗口的开发者工具（排查用，F12 调用）。
+#[tauri::command]
+fn pet_settings_devtools(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(PET_SETTINGS_WINDOW_ID) {
+        window.open_devtools();
+    }
+    Ok(())
+}
+
+/// 关闭桌宠设置。
+#[tauri::command]
+fn pet_settings_close(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(PET_SETTINGS_WINDOW_ID) {
+        window.close().map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// 设置保存后转发给桌宠窗口，让它即时应用（缩放、字号、行为间隔等）。
+#[tauri::command]
+fn pet_settings_changed(app: tauri::AppHandle, settings: serde_json::Value) -> Result<(), String> {
+    app.emit_to(PET_WINDOW_ID, "pet:settings", settings)
+        .map_err(|error| error.to_string())
+}
 
 /// 启动 Tauri 应用。
 pub fn run() {
@@ -477,6 +534,10 @@ pub fn run() {
             pet_hide,
             pet_ready,
             pet_say,
+            pet_settings_open,
+            pet_settings_close,
+            pet_settings_changed,
+            pet_settings_devtools,
         ])
         .run(context)
         .expect("启动 Kotana Tauri 应用失败");

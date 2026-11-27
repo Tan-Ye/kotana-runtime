@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { startQrConnect } from "@tencent-connect/qqbot-connector";
@@ -447,6 +447,10 @@ async function dispatch(method: string, payload: unknown): Promise<unknown> {
       return client.getPetSettings();
     case "pet.updateSettings":
       return client.updatePetSettings(readPetSettings(payload));
+    case "pet.prefs.get":
+      return readBuiltinPetPrefs();
+    case "pet.prefs.set":
+      return writeBuiltinPetPrefs(readObject(payload).settings);
     case "logs.query":
       return client.queryLogs((payload ?? undefined) as Parameters<LocalKotanaClient["queryLogs"]>[0]);
     case "collector.status":
@@ -584,6 +588,141 @@ function readPetSettings(value: unknown): PetSettings {
   }
 
   return settings as PetSettings;
+}
+
+/** 内置桌宠（Tauri 窗口）自己的显示偏好；与外部 dsh-pet 的 config 分开存。 */
+interface BuiltinPetPrefs {
+  appearance: {
+    scale: number;
+    corner: "bottom-right" | "bottom-left" | "top-right" | "top-left";
+    alwaysOnTop: boolean;
+    bubbleFontSize: number;
+  };
+  behavior: {
+    idleActions: boolean;
+    idleIntervalMin: number;
+    clickReact: boolean;
+    dragAnimation: boolean;
+  };
+  speech: {
+    bubbleDurationSec: number;
+    chatter: boolean;
+    chatterIntervalMin: number;
+    chatterLines: string[];
+  };
+}
+
+const BUILTIN_PET_CORNERS = ["bottom-right", "bottom-left", "top-right", "top-left"] as const;
+
+/** 默认偏好：与 web/public/pet/settings.js 的 DEFAULTS 保持一致。 */
+function defaultBuiltinPetPrefs(): BuiltinPetPrefs {
+  return {
+    appearance: { scale: 100, corner: "bottom-right", alwaysOnTop: true, bubbleFontSize: 15 },
+    behavior: { idleActions: true, idleIntervalMin: 3, clickReact: true, dragAnimation: true },
+    speech: { bubbleDurationSec: 6, chatter: true, chatterIntervalMin: 6, chatterLines: [] },
+  };
+}
+
+function builtinPetPrefsPath(): string {
+  return join(client.getRuntimeComponents().config.dataDir, "pet", "prefs.json");
+}
+
+/** 把任意输入清洗成合法偏好；缺字段或类型不对就落回默认值。 */
+function mergeBuiltinPetPrefs(value: unknown): BuiltinPetPrefs {
+  const fallback = defaultBuiltinPetPrefs();
+  const root = value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const section = (name: string): Record<string, unknown> => {
+    const item = root[name];
+    return item !== null && typeof item === "object" ? (item as Record<string, unknown>) : {};
+  };
+
+  const appearance = section("appearance");
+  const behavior = section("behavior");
+  const speech = section("speech");
+  const corner =
+    BUILTIN_PET_CORNERS.find((item) => item === appearance.corner) ?? fallback.appearance.corner;
+  const lines = Array.isArray(speech.chatterLines)
+    ? speech.chatterLines
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((item) => item.trim())
+        .slice(0, 60)
+    : fallback.speech.chatterLines;
+
+  return {
+    appearance: {
+      scale: clampFinite(appearance.scale, 80, 140, fallback.appearance.scale),
+      corner,
+      alwaysOnTop:
+        typeof appearance.alwaysOnTop === "boolean"
+          ? appearance.alwaysOnTop
+          : fallback.appearance.alwaysOnTop,
+      bubbleFontSize: clampFinite(
+        appearance.bubbleFontSize,
+        13,
+        18,
+        fallback.appearance.bubbleFontSize,
+      ),
+    },
+    behavior: {
+      idleActions:
+        typeof behavior.idleActions === "boolean"
+          ? behavior.idleActions
+          : fallback.behavior.idleActions,
+      idleIntervalMin: clampFinite(
+        behavior.idleIntervalMin,
+        1,
+        30,
+        fallback.behavior.idleIntervalMin,
+      ),
+      clickReact:
+        typeof behavior.clickReact === "boolean" ? behavior.clickReact : fallback.behavior.clickReact,
+      dragAnimation:
+        typeof behavior.dragAnimation === "boolean"
+          ? behavior.dragAnimation
+          : fallback.behavior.dragAnimation,
+    },
+    speech: {
+      bubbleDurationSec: clampFinite(
+        speech.bubbleDurationSec,
+        2,
+        30,
+        fallback.speech.bubbleDurationSec,
+      ),
+      chatter: typeof speech.chatter === "boolean" ? speech.chatter : fallback.speech.chatter,
+      chatterIntervalMin: clampFinite(
+        speech.chatterIntervalMin,
+        1,
+        120,
+        fallback.speech.chatterIntervalMin,
+      ),
+      chatterLines: lines,
+    },
+  };
+}
+
+/** 四舍五入并夹到区间内；非数字回落默认值。 */
+function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function readBuiltinPetPrefs(): { settings: BuiltinPetPrefs; dataDir: string } {
+  const dataDir = client.getRuntimeComponents().config.dataDir;
+  let stored: unknown = null;
+  try {
+    stored = JSON.parse(readFileSync(builtinPetPrefsPath(), "utf8"));
+  } catch {
+    stored = null;
+  }
+  return { settings: mergeBuiltinPetPrefs(stored), dataDir };
+}
+
+function writeBuiltinPetPrefs(value: unknown): { settings: BuiltinPetPrefs; dataDir: string } {
+  const settings = mergeBuiltinPetPrefs(value);
+  const path = builtinPetPrefsPath();
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(settings, null, 2), "utf8");
+  return { settings, dataDir: client.getRuntimeComponents().config.dataDir };
 }
 
 function readPetUpdateInfo(value: unknown): PetUpdateInfo | undefined {  const object = readObject(value);
