@@ -1,4 +1,5 @@
 import type { CreateMemoryInput, Memory, MemoryStatus, UpdateMemoryInput } from "../domain/memory.js";
+import type { McpServerConfig } from "../domain/mcp.js";
 import type { Mode } from "../domain/mode.js";
 import type { CreateRuntimeCommandInput, RuntimeCommand } from "../domain/runtime-command.js";
 import type { RuntimeState } from "../domain/runtime-state.js";
@@ -15,6 +16,7 @@ import type {
 import type { PetUpdateInfo, PetUpdateResult } from "../ports/pet-updater.js";
 import type { PetSettings } from "../ports/pet-settings.js";
 import type { RuntimeCommandExecutionResult } from "../application/runtime-command-service.js";
+import type { StewardReport, StewardTaskInput } from "../application/steward-service.js";
 import type {
   ChatInput,
   ChatResult,
@@ -51,8 +53,7 @@ export class KotanaClient {
   }
 
   /** 创建一个可以由 UI 主动取消的聊天句柄。 */
-  startChat(input: Omit<ChatInput, "signal"> & { signal?: AbortSignal }): ChatRunHandle {
-    const controller = new AbortController();
+  startChat(input: Omit<ChatInput, "signal"> & { signal?: AbortSignal }): ChatRunHandle {    const controller = new AbortController();
     let detach: () => void = () => undefined;
 
     if (input.signal) {
@@ -86,6 +87,10 @@ export class KotanaClient {
 
   createSession(input: CreateSessionInput = {}): Promise<Session> {
     return this.transport.createSession(input);
+  }
+
+  getOrCreateCompanionSession(): Promise<Session> {
+    return this.transport.getOrCreateCompanionSession();
   }
 
   getSession(sessionId: string): Promise<Session | null> {
@@ -156,6 +161,11 @@ export class KotanaClient {
     return this.transport.resumeTask(taskId);
   }
 
+  /** 把任务派给下属执行，返回验收结论与汇报话术。 */
+  dispatchTask(input: StewardTaskInput): Promise<StewardReport> {
+    return this.transport.dispatchTask(input);
+  }
+
   createCommand(input: CreateRuntimeCommandInput): RuntimeCommand {
     return this.transport.createCommand(input);
   }
@@ -182,6 +192,36 @@ export class KotanaClient {
 
   removeSkill(name: string) {
     return this.transport.removeSkill(name);
+  }
+
+  listMcpServers() {
+    return this.transport.listMcpServers();
+  }
+
+  getMcpConfig() {
+    return this.transport.getMcpConfig();
+  }
+
+  saveMcpConfig(servers: readonly McpServerConfig[]) {
+    return this.transport.saveMcpConfig(servers);
+  }
+
+  restartMcpServer(serverId: string) {
+    return this.transport.restartMcpServer(serverId);
+  }
+
+  setMcpServerEnabled(serverId: string, enabled: boolean) {
+    return this.transport.setMcpServerEnabled(serverId, enabled);
+  }
+
+  /** 让 Transport 异步启动 MCP；不支持时静默跳过。 */
+  async startMcp(): Promise<void> {
+    await this.transport.startMcp?.();
+  }
+
+  /** 让 Transport 关闭 MCP；不支持时静默跳过。 */
+  async stopMcp(): Promise<void> {
+    await this.transport.stopMcp?.();
   }
 
   getPetStatus(): Promise<PetCompanionStatus> {

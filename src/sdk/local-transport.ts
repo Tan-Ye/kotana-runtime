@@ -1,5 +1,6 @@
 import { RuntimeCancellationError } from "../application/runtime-service.js";
 import { RuntimeFacade } from "../application/runtime-facade.js";
+import type { StewardTaskInput } from "../application/steward-service.js";
 import type { RuntimeComponents } from "../runtime/create-runtime.js";
 import type {
   ChatInput,
@@ -9,6 +10,7 @@ import type {
 } from "./types.js";
 import { KotanaCancellationError } from "./errors.js";
 import type { CreateMemoryInput, MemoryStatus, UpdateMemoryInput } from "../domain/memory.js";
+import type { McpServerConfig } from "../domain/mcp.js";
 import type { CreateRuntimeCommandInput, RuntimeCommand } from "../domain/runtime-command.js";
 import type { Mode } from "../domain/mode.js";
 import type { CreateSessionInput } from "../domain/session.js";
@@ -59,6 +61,10 @@ export class LocalKotanaTransport implements KotanaTransport {
 
   createSession(input: CreateSessionInput = {}) {
     return this.facade.createSession(input);
+  }
+
+  getOrCreateCompanionSession() {
+    return this.facade.getOrCreateCompanionSession();
   }
 
   getSession(sessionId: string) {
@@ -129,6 +135,10 @@ export class LocalKotanaTransport implements KotanaTransport {
     return this.facade.resumeTask(taskId);
   }
 
+  dispatchTask(input: StewardTaskInput) {
+    return this.facade.dispatchTask(input);
+  }
+
   createCommand(input: CreateRuntimeCommandInput) {
     return this.facade.createCommand(input);
   }
@@ -155,6 +165,34 @@ export class LocalKotanaTransport implements KotanaTransport {
 
   removeSkill(name: string) {
     return this.facade.removeSkill(name);
+  }
+
+  async listMcpServers() {
+    return this.facade.listMcpServers();
+  }
+
+  async getMcpConfig() {
+    return this.facade.getMcpConfig();
+  }
+
+  async saveMcpConfig(servers: readonly McpServerConfig[]) {
+    return this.facade.saveMcpConfig(servers);
+  }
+
+  async restartMcpServer(serverId: string) {
+    return this.facade.restartMcpServer(serverId);
+  }
+
+  async setMcpServerEnabled(serverId: string, enabled: boolean) {
+    return this.facade.setMcpServerEnabled(serverId, enabled);
+  }
+
+  startMcp(): Promise<void> {
+    return this.facade.startMcp();
+  }
+
+  stopMcp(): Promise<void> {
+    return this.facade.stopMcp();
   }
 
   getPetStatus(): Promise<PetCompanionStatus> {

@@ -1,4 +1,4 @@
-import { Plus, Settings2 } from "lucide-react";
+import { MessageCircle, Plus, Settings2 } from "lucide-react";
 import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -53,6 +53,30 @@ export function Sidebar() {
             <Plus />
             新对话
           </Button>
+          <button
+            type="button"
+            onClick={() => void store.openCompanionChat()}
+            data-active={
+              snapshot.companionSession?.id === snapshot.activeSessionId
+                ? "true"
+                : "false"
+            }
+            className={cn(
+              "mt-2 flex w-full items-center gap-2 rounded-md px-3 py-2 text-left transition-colors",
+              "hover:bg-secondary/70",
+              "data-[active=true]:bg-accent data-[active=true]:text-accent-foreground",
+            )}
+          >
+            <MessageCircle className="size-4 shrink-0 text-primary" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] font-medium">聊天</span>
+              <span className="block truncate font-mono text-[12px] text-muted-foreground">
+                {snapshot.companionSession
+                  ? `${snapshot.companionSession.messages.length} 条 · ${formatRelative(snapshot.companionSession.updatedAt)}`
+                  : "长期保留的一对一聊天"}
+              </span>
+            </span>
+          </button>
         </div>
 
         <ScrollArea className="min-h-0 flex-1">

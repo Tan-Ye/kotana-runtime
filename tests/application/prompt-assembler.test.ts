@@ -20,6 +20,19 @@ function skill(input: Partial<Skill> & Pick<Skill, "name">): Skill {
 }
 
 describe("LocalPromptAssembler", () => {
+  it("长期聊天不注入工作任务", () => {
+    const task = createTask({ id: "t-chat", title: "不应打扰聊天", createdAt: NOW });
+    const prompt = new LocalPromptAssembler().assemble({
+      mode: "work",
+      sessionKind: "companion",
+      tasks: [task],
+    });
+
+    expect(prompt).toContain("长期保留的一对一聊天");
+    expect(prompt).not.toContain("不应打扰聊天");
+    expect(prompt).not.toContain("当前模式：工作");
+  });
+
   it("总是写入人格与休闲模式说明", () => {
     const prompt = new LocalPromptAssembler().assemble({ mode: "leisure" });
 

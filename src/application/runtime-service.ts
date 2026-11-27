@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   appendMessage,
   createSession,
+  isCompanionSession,
   type Session,
 } from "../domain/session.js";
 import { createMessage } from "../domain/message.js";
@@ -262,7 +263,10 @@ export class RuntimeService {
 
       const loadResult = await this.loadOrCreateSession(input.sessionId);
       session = loadResult.session;
-      runtimeState = await this.options.runtimeStateReader?.getState();
+      // 长期聊天只保留人格与记忆，不把当前工作模式和任务带进来，避免互相打扰。
+      runtimeState = isCompanionSession(session)
+        ? undefined
+        : await this.options.runtimeStateReader?.getState();
       memoryResults = await this.rankMemories(input.content, runId);
 
       if (loadResult.created) {
@@ -303,7 +307,7 @@ export class RuntimeService {
           },
         });
 
-        const systemPrompt = this.assembleSystemPrompt(runtimeState, memoryResults);
+        const systemPrompt = this.assembleSystemPrompt(runtimeState, memoryResults, session);
         const response = await this.options.provider.complete({
           messages: session.messages,
           tools: providerTools,
@@ -448,7 +452,10 @@ export class RuntimeService {
 
       const loadResult = await this.loadOrCreateSession(input.sessionId);
       session = loadResult.session;
-      let runtimeState = await this.options.runtimeStateReader?.getState();
+      // 长期聊天只保留人格与记忆，不把当前工作模式和任务带进来，避免互相打扰。
+      let runtimeState = isCompanionSession(session)
+        ? undefined
+        : await this.options.runtimeStateReader?.getState();
       const memoryResults = await this.rankMemories(input.content, runId);
 
       if (loadResult.created) {
@@ -492,7 +499,7 @@ export class RuntimeService {
         let response: ProviderResponse | undefined;
         const streamedToolCalls = new Map<number, StreamToolCallAccumulator>();
 
-        const systemPrompt = this.assembleSystemPrompt(runtimeState, memoryResults);
+        const systemPrompt = this.assembleSystemPrompt(runtimeState, memoryResults, session);
         for await (const event of this.options.provider.stream({
           messages: session.messages,
           tools: providerTools,
@@ -735,6 +742,7 @@ export class RuntimeService {
   private assembleSystemPrompt(
     state: RuntimeState | undefined,
     memories: readonly Memory[],
+    session: Session,
   ): string | undefined {
     const assembler = this.options.promptAssembler;
     if (!assembler) return undefined;
@@ -743,6 +751,7 @@ export class RuntimeService {
       .assemble({
         mode: state?.mode.mode ?? "leisure",
         skills: this.options.skillRegistry.list(),
+        ...(isCompanionSession(session) ? { sessionKind: "companion" as const } : {}),
         ...(memories.length > 0 ? { memories } : {}),
         ...(state && state.tasks.length > 0 ? { tasks: state.tasks } : {}),
       })

@@ -1,4 +1,5 @@
 import { DEFAULT_PERSONA, type Persona } from "../domain/persona.js";
+import type { SessionKind } from "../domain/session.js";
 import type { Memory } from "../domain/memory.js";
 import type { Mode } from "../domain/mode.js";
 import type { Skill } from "../domain/skill.js";
@@ -9,6 +10,8 @@ import { isSkillAvailableInMode } from "../domain/skill.js";
 export interface PromptAssemblerInput {
   /** 当前运行模式。 */
   readonly mode: Mode;
+  /** 当前会话用途；伴侣聊天不会把工作任务带入提示。 */
+  readonly sessionKind?: SessionKind;
   /** 本轮检索到的长期记忆。 */
   readonly memories?: readonly Memory[];
   /** 当前处于运行中或暂停中的任务。 */
@@ -49,13 +52,15 @@ export class LocalPromptAssembler implements PromptAssembler {
   assemble(input: PromptAssemblerInput): string {
     const sections: string[] = [
       this.renderIdentity(input.persona ?? DEFAULT_PERSONA),
-      this.renderMode(input.mode),
+      input.sessionKind === "companion"
+        ? this.renderCompanionMode()
+        : this.renderMode(input.mode),
     ];
 
     const memories = this.renderMemories(input.memories);
     if (memories) sections.push(memories);
 
-    const tasks = this.renderTasks(input.tasks);
+    const tasks = input.sessionKind === "companion" ? "" : this.renderTasks(input.tasks);
     if (tasks) sections.push(tasks);
 
     const skills = this.renderSkills(input.skills, input.mode);
@@ -82,6 +87,15 @@ export class LocalPromptAssembler implements PromptAssembler {
     );
 
     return lines.join("\n");
+  }
+
+  /** 长期聊天的语气与边界；工作任务在其他会话中继续，不在这里打扰用户。 */
+  private renderCompanionMode(): string {
+    return [
+      "当前是与用户长期保留的一对一聊天。",
+      "保持自然、亲近和简短；不要主动切换到工作，也不要因为其他会话中的任务打断当前聊天。",
+      "只有用户在本会话明确提出时，才讨论或建议创建工作任务。",
+    ].join("\n");
   }
 
   /** 模式决定语气与主动程度；工作模式尚未开放。 */

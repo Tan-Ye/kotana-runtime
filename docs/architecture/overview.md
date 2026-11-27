@@ -36,7 +36,7 @@ Kotana Runtime 是一个本地优先、模型解耦的个人智能体运行时�
 
 ```text
 src/domain/message.ts        消息模型
-src/domain/session.ts        会话模型
+src/domain/session.ts        会话模型（普通会话与长期伴侣聊天）
 src/domain/mode.ts           模式模型
 src/domain/task.ts           任务模型
 src/domain/skill.ts          技能和工具描述
@@ -92,6 +92,7 @@ Provider 返回文本或 Tool Call
 ```text
 KOTANA_DATA_DIR/
 ├── sessions/
+│   └── kotana-companion.json   长期保留的一对一聊天（首次使用时创建）
 ├── memories/
 ├── tasks/
 ├── runtime/

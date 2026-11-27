@@ -34,6 +34,8 @@ export class LocalKotanaClient extends KotanaClient {
       ...current,
       ...input,
     });
+    // 旧依赖图会被整个替换，先断开它的 MCP 子进程，避免遗留孤儿连接。
+    await this.runtime.mcpService.stop().catch(() => undefined);
     const nextRuntime = createRuntime({
       ...this.runtimeOptions,
       providerConfig,
@@ -41,6 +43,8 @@ export class LocalKotanaClient extends KotanaClient {
 
     this.runtime = nextRuntime;
     this.localTransport.replaceFacade(createRuntimeFacade(nextRuntime));
+    // 新依赖图的 MCP 连接异步拉起，不阻塞设置面板返回。
+    void nextRuntime.mcpService.start();
     return this.localTransport.getProviderConfig();
   }
 

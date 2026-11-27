@@ -7,6 +7,7 @@ import {
   Bot,
   ListTodo,
   NotebookPen,
+  Plug,
   ScrollText,
   Settings2,
   Sparkles,
@@ -25,6 +26,7 @@ import { useKotanaSnapshot, type SettingsSection } from "@/lib/store";
 import { useStore } from "@/lib/store-context";
 import { readAutostart, setAutostart } from "@/lib/autostart";
 import type { PetUpdateInfo } from "../../../src/ports/pet-updater.js";
+import type { McpServerStatusView } from "../../../src/application/mcp-service.js";
 import { PetSettingsCard } from "@/components/pet-settings-card";
 import { PERSONAS, resolvePersona } from "@/lib/persona";
 import { cn } from "@/lib/utils";
@@ -42,6 +44,7 @@ const SECTIONS: ReadonlyArray<{
   { id: "tasks", label: "任务", icon: ListTodo },
   { id: "memory", label: "记忆", icon: NotebookPen },
   { id: "skills", label: "技能", icon: Sparkles },
+  { id: "mcp", label: "MCP", icon: Plug },
   { id: "logs", label: "日志", icon: ScrollText },
   { id: "pet", label: "桌宠", icon: Bot },
   { id: "settings", label: "设置", icon: Settings2 },
@@ -124,6 +127,7 @@ export function SettingsDialog() {
             {snapshot.settingsSection === "tasks" ? <TasksPanel /> : null}
             {snapshot.settingsSection === "memory" ? <MemoryPanel /> : null}
             {snapshot.settingsSection === "skills" ? <SkillsPanel /> : null}
+            {snapshot.settingsSection === "mcp" ? <McpPanel /> : null}
             {snapshot.settingsSection === "logs" ? <LogsPanel /> : null}
             {snapshot.settingsSection === "pet" ? <PetPanel /> : null}
             {snapshot.settingsSection === "settings" ? <SettingsPanel /> : null}
@@ -474,6 +478,171 @@ function SkillsPanel() {
     </div>
   );
 }
+
+/** MCP 面板：服务器状态、启停与 JSON 配置编辑。 */
+function McpPanel() {
+  const store = useStore();
+  const snapshot = useKotanaSnapshot(store);
+  const [draft, setDraft] = useState<string | null>(null);
+
+  // 配置读取完成后填入编辑框；保存成功后回到 store 里的规范化内容。
+  useEffect(() => {
+    if (draft === null && snapshot.mcpConfigText) {
+      setDraft(snapshot.mcpConfigText);
+    }
+  }, [draft, snapshot.mcpConfigText]);
+
+  const text = draft ?? snapshot.mcpConfigText;
+
+  const save = () => {
+    void store.saveMcpConfigText(text).then((ok) => {
+      if (ok) setDraft(null);
+    });
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-[12px] leading-5 text-muted-foreground">
+          连接过程在后台进行，不阻塞启动。工具统一按{" "}
+          <code className="font-mono">mcp__服务器__工具</code> 命名；
+          权限按服务器白名单过滤，默认只放行 safe。
+        </p>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={snapshot.mcpBusy}
+          onClick={() => void store.refreshMcp()}
+        >
+          {snapshot.mcpBusy ? "处理中" : "刷新"}
+        </Button>
+      </div>
+
+      {snapshot.mcpServers.length === 0 ? (
+        <Hint text="还没有 MCP 服务器。在下方 JSON 里添加一条，保存后会自动连接。" />
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {snapshot.mcpServers.map((server) => (
+            <li
+              key={server.id}
+              className="rounded-lg border border-border bg-card px-3 py-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate text-[13px] font-medium">
+                  {server.id}
+                </span>
+                <Badge tone={mcpTone(server)}>{mcpStateLabel(server)}</Badge>
+              </div>
+              <p
+                className="mt-1 truncate font-mono text-[12px] text-muted-foreground"
+                title={server.target}
+              >
+                {server.transport} · {server.target}
+              </p>
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <span className="font-mono text-[12px] text-muted-foreground">
+                  {server.enabled
+                    ? `${server.toolCount} 个工具${
+                        server.skippedToolCount > 0
+                          ? ` · 跳过 ${server.skippedToolCount}`
+                          : ""
+                      }`
+                    : "未启用"}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={snapshot.mcpBusy}
+                    onClick={() =>
+                      void store.setMcpServerEnabled(server.id, !server.enabled)
+                    }
+                  >
+                    {server.enabled ? "停用" : "启用"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={snapshot.mcpBusy || !server.enabled}
+                    onClick={() => void store.restartMcpServer(server.id)}
+                  >
+                    重启
+                  </Button>
+                </div>
+              </div>
+              {server.message ? (
+                <p className="mt-1.5 break-words rounded-md bg-secondary/60 px-2.5 py-1.5 text-[12px] leading-5 text-muted-foreground">
+                  {server.message}
+                </p>
+              ) : null}
+              {server.tools.length > 0 ? (
+                <p className="mt-1.5 break-words font-mono text-[12px] leading-5 text-muted-foreground/90">
+                  {server.tools.map((tool) => tool.name).join(" · ")}
+                </p>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[13px] font-medium">服务器配置</p>
+          <span className="font-mono text-[12px] text-muted-foreground">
+            mcp/servers.json
+          </span>
+        </div>
+        <Textarea
+          value={text}
+          rows={12}
+          spellCheck={false}
+          className="min-h-48 resize-y font-mono text-[12px]"
+          placeholder={`{\n  "mcpServers": {\n    "playwright": {\n      "command": "pnpm",\n      "args": ["dlx", "@playwright/mcp@latest"]\n    }\n  }\n}`}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[12px] leading-5 text-muted-foreground">
+            支持 mcpServers 映射、服务器数组或 {"{ servers: [...] }"} 三种写法；保存后会断开旧连接并按新配置重连。
+          </p>
+          <Button size="sm" disabled={snapshot.mcpBusy} onClick={save}>
+            {snapshot.mcpBusy ? "保存中" : "保存并重连"}
+          </Button>
+        </div>
+      </div>
+
+      <p className="px-1 text-[12px] leading-5 text-muted-foreground">
+        配置文件默认在数据目录的{" "}
+        <code className="font-mono">mcp/servers.json</code>，可用环境变量{" "}
+        <code className="font-mono">KOTANA_MCP_CONFIG</code> 指向别处。
+      </p>
+    </div>
+  );
+}
+
+/** MCP 服务器状态对应的徽章颜色。 */
+function mcpTone(server: McpServerStatusView) {
+  if (server.state === "connected") return "success" as const;
+  if (server.state === "connecting") return "running" as const;
+  if (server.state === "failed") return "danger" as const;
+  return "neutral" as const;
+}
+
+/** MCP 服务器状态文案。 */
+function mcpStateLabel(server: McpServerStatusView): string {
+  switch (server.state) {
+    case "connected":
+      return "已连接";
+    case "connecting":
+      return "连接中";
+    case "failed":
+      return "连接失败";
+    case "disabled":
+      return "已停用";
+    default:
+      return "待连接";
+  }
+}
+
 
 /** 更新状态的文案。 */
 function updateSummary(info: PetUpdateInfo | null, updating: boolean): string {

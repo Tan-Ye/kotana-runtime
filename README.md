@@ -95,6 +95,7 @@ web/（React 状态层）→ KotanaClient → KotanaTransport → RuntimeFacade 
 桌面 UI 位于 `web/`（React + Vite + Tailwind + shadcn/ui），已包含：
 
 - 会话创建、切换、关闭和消息流式显示（Markdown 渲染）
+- 「新对话」下方的长期「聊天」会话：像 QQ 一样一对一保留，工作会话继续独立运行
 - 流式取消、工具调用状态和中途错误提示
 - 会话列表显示“消息数 + 最近更新时间”，不再有恒为真的状态字
 - 任务创建、开始、暂停和恢复，暂停时可以记下“做到哪了”

@@ -173,7 +173,10 @@ fn focus_main_window(app: &tauri::AppHandle) {
 ///
 /// 应用有托盘常驻，关窗口只是收起来：主窗口隐藏、进程和 Runtime 继续跑，
 /// 渠道消息还能进来。真正退出只能走托盘菜单里的「退出 Kotana」。
-fn track_main_window_close(app: &tauri::AppHandle) {
+///
+/// 托盘没建好时不拦截关闭：窗口一藏起来就没有任何入口能把它叫回来，
+/// 这种状态下宁可直接退出。
+fn track_main_window_close(app: &tauri::AppHandle, tray_ready: bool) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -181,17 +184,49 @@ fn track_main_window_close(app: &tauri::AppHandle) {
     let window_handle = window.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-            api.prevent_close();
-            let _ = window_handle.hide();
+            if tray_ready {
+                api.prevent_close();
+                let _ = window_handle.hide();
+            }
         }
     });
+}
+
+/// 托盘图标的内置副本。
+///
+/// 正常走 exe 内嵌图标资源（`default_window_icon()`），但那一步取不到值时
+/// 托盘会以「无图标」方式创建，表现就是任务栏上什么都看不见。这里嵌入
+/// 一份 PNG 兜底，保证图标至少有来源。
+const FALLBACK_TRAY_ICON: &[u8] = include_bytes!("../icons/32x32.png");
+
+/// 把托盘创建结果追加到 `<dataDir>/runtime/tray.log`。
+///
+/// 托盘不可见时没有别的可观测线索：应用可能没有控制台，stderr 直接丢失，
+/// 用户也只看到「任务栏上没有图标」。把结论落盘，重启后能直接确认。
+fn append_tray_log(data_dir: &Path, message: &str) {
+    let dir = data_dir.join("runtime");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("tray.log"))
+    else {
+        return;
+    };
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .unwrap_or_default();
+    let _ = writeln!(file, "[{seconds}] {message}");
 }
 
 /// 创建托盘图标：常驻运行的入口。
 ///
 /// 关掉主窗口以后用户需要一个地方把界面叫回来，托盘就是那个地方；
 /// 没有它，后台进程只能靠任务管理器结束。
-fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+fn create_tray(app: &tauri::AppHandle, data_dir: &Path) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "打开主界面", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 Kotana", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
@@ -217,10 +252,34 @@ fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
             }
         });
 
-    if let Some(icon) = app.default_window_icon().cloned() {
+    let default_icon = app.default_window_icon().cloned();
+    let icon_source = if default_icon.is_some() {
+        "exe"
+    } else {
+        "bundled"
+    };
+    let icon = default_icon.or_else(|| tauri::image::Image::from_bytes(FALLBACK_TRAY_ICON).ok());
+    if let Some(icon) = icon {
         builder = builder.icon(icon);
+    } else {
+        append_tray_log(
+            data_dir,
+            "托盘图标缺失：exe 内嵌图标与内置 PNG 都不可用，托盘将不可见",
+        );
     }
-    builder.build(app)?;
+
+    let tray = builder.build(app)?;
+    // TrayIcon 是引用计数句柄，交给应用状态长期持有，
+    // 避免句柄被回收后图标从任务栏消失。
+    let visible = tray.set_visible(true).is_ok();
+    app.manage(tray);
+    append_tray_log(
+        data_dir,
+        &format!(
+            "托盘已创建：id={TRAY_ID} 图标来源={icon_source} 强制可见={visible} pid={}",
+            std::process::id()
+        ),
+    );
     Ok(())
 }
 
@@ -275,10 +334,15 @@ pub fn run() {
             app.manage(Arc::new(AtomicBool::new(false)));
             let bridge = spawn_backend(app.handle().clone(), data_dir.clone())?;
             app.manage(Arc::new(Mutex::new(bridge)));
-            if let Err(error) = create_tray(app.handle()) {
-                eprintln!("创建托盘图标失败：{error}");
-            }
-            track_main_window_close(app.handle());
+            let tray_ready = match create_tray(app.handle(), &data_dir) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!("创建托盘图标失败：{error}");
+                    append_tray_log(&data_dir, &format!("创建托盘失败：{error}"));
+                    false
+                }
+            };
+            track_main_window_close(app.handle(), tray_ready);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

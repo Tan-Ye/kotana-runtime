@@ -14,9 +14,14 @@ export {
 export {
   appendMessage,
   closeSession,
+  createCompanionSession,
   createSession,
+  isCompanionSession,
+  COMPANION_SESSION_ID,
+  COMPANION_SESSION_TITLE,
   type CreateSessionInput,
   type Session,
+  type SessionKind,
   type SessionStatus,
 } from "./domain/session.js";
 

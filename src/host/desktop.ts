@@ -14,6 +14,7 @@ import type {
 } from "../ports/runtime-command-approver.js";
 import type { PetUpdateInfo } from "../ports/pet-updater.js";
 import type { PetSettings } from "../ports/pet-settings.js";
+import type { McpServerConfig } from "../domain/mcp.js";
 
 /**
  * 桌面壳的 Node 宿主进程。
@@ -110,6 +111,8 @@ export async function runDesktopHost(): Promise<void> {
   loadDotEnv({ path: resolve(process.cwd(), ".env") });
   client = createLocalKotanaClient({ commandApprover });
   installExitHandlers();
+  // MCP 连接异步拉起：任何服务器慢或失败都不影响主进程接收 IPC。
+  void client.startMcp();
 
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of input) {
@@ -145,12 +148,18 @@ export async function runDesktopHost(): Promise<void> {
   process.exit(0);
 }
 
-/** 退出前收尾：关桌宠，失败也不阻塞退出。 */
+/** 退出前收尾：关桌宠与 MCP 连接，失败也不阻塞退出。 */
 async function shutdownPetOnExit(): Promise<void> {
   try {
     await client.shutdownPet();
   } catch {
     // 退出阶段不报错，进程马上就要结束了。
+  }
+
+  try {
+    await client.stopMcp();
+  } catch {
+    // MCP 关闭失败同样不阻塞退出。
   }
 }
 
@@ -208,6 +217,8 @@ async function dispatch(method: string, payload: unknown): Promise<unknown> {
       return client.updateProviderConfig(payload as Parameters<LocalKotanaClient["updateProviderConfig"]>[0]);
     case "session.create":
       return client.createSession(payload ?? {});
+    case "session.companion":
+      return client.getOrCreateCompanionSession();
     case "session.get":
       return client.getSession(readString(payload, "sessionId"));
     case "session.list":
@@ -255,6 +266,8 @@ async function dispatch(method: string, payload: unknown): Promise<unknown> {
       );
     case "task.resume":
       return client.resumeTask(readString(payload, "taskId"));
+    case "steward.dispatch":
+      return client.dispatchTask(payload as Parameters<LocalKotanaClient["dispatchTask"]>[0]);
     case "command.execute": {
       const object = readObject(payload);
       return client.executeCommand(object.command as Parameters<LocalKotanaClient["executeCommand"]>[0]);
@@ -263,6 +276,19 @@ async function dispatch(method: string, payload: unknown): Promise<unknown> {
       return client.createSkill(payload as Parameters<LocalKotanaClient["createSkill"]>[0]);
     case "skill.remove":
       return client.removeSkill(readString(payload, "name"));
+    case "mcp.list":
+      return client.listMcpServers();
+    case "mcp.config":
+      return client.getMcpConfig();
+    case "mcp.saveConfig":
+      return client.saveMcpConfig(readMcpServers(payload));
+    case "mcp.restart":
+      return client.restartMcpServer(readString(payload, "serverId"));
+    case "mcp.setEnabled":
+      return client.setMcpServerEnabled(
+        readString(payload, "serverId"),
+        readBoolean(payload, "enabled"),
+      );
     case "pet.status":
       return client.getPetStatus();
     case "pet.start":
@@ -428,6 +454,28 @@ function readPetUpdateInfo(value: unknown): PetUpdateInfo | undefined {  const o
     downloadUrl: typeof candidate.downloadUrl === "string" ? candidate.downloadUrl : null,
     ...(typeof candidate.publishedAt === "string" ? { publishedAt: candidate.publishedAt } : {}),
   };
+}
+
+/** 读取 MCP 服务器数组；字段清洗交给领域层。 */
+function readMcpServers(value: unknown): readonly McpServerConfig[] {
+  const servers = readObject(value).servers;
+
+  if (!Array.isArray(servers)) {
+    throw new Error("MCP 配置格式不正确：缺少 servers 数组。");
+  }
+
+  return servers as readonly McpServerConfig[];
+}
+
+/** 读取布尔字段。 */
+function readBoolean(value: unknown, field: string): boolean {
+  const item = readObject(value)[field];
+
+  if (typeof item !== "boolean") {
+    throw new Error(`字段 ${field} 必须是布尔值`);
+  }
+
+  return item;
 }
 
 /** 将未知输入限制为普通对象。 */

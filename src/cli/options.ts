@@ -4,6 +4,8 @@ export interface CliOptions {
   readonly sessionId?: string;
   /** .env 文件路径。 */
   readonly envFile: string;
+  /** 派活给下属时使用的工作目录。 */
+  readonly workDir?: string;
   /** 是否只显示帮助。 */
   readonly help: boolean;
 }
@@ -21,6 +23,7 @@ export class CliArgumentError extends Error {
 export function parseCliArgs(argv: readonly string[]): CliOptions {
   let sessionId: string | undefined;
   let envFile = ".env";
+  let workDir: string | undefined;
   let help = false;
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -41,6 +44,11 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       continue;
     }
 
+    if (argument === "--work-dir" || argument === "-w") {
+      workDir = requireValue(argv, ++index, argument);
+      continue;
+    }
+
     if (argument?.startsWith("--session=")) {
       sessionId = requireInlineValue(argument, "--session");
       continue;
@@ -51,12 +59,18 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       continue;
     }
 
+    if (argument?.startsWith("--work-dir=")) {
+      workDir = requireInlineValue(argument, "--work-dir");
+      continue;
+    }
+
     throw new CliArgumentError(`未知参数：${argument}`);
   }
 
   return {
     ...(sessionId ? { sessionId } : {}),
     envFile,
+    ...(workDir ? { workDir } : {}),
     help,
   };
 }
@@ -68,6 +82,7 @@ export const CLI_HELP = `Kotana Runtime 本地 CLI
   kotana cli
   kotana cli --session <session-id>
   kotana cli --env-file <path>
+  kotana cli --work-dir <path>
 
 交互命令：
   /help                 显示帮助
@@ -76,6 +91,7 @@ export const CLI_HELP = `Kotana Runtime 本地 CLI
   /new                  创建并切换到新会话
   /close                关闭当前会话
   /memory <关键词>     搜索本地 active 记忆
+  /task <要做的事>      派活给下属（dsh headless），回报验收结论
   /exit                 退出 CLI
 
 其他输入会作为用户消息发送给当前 Provider。

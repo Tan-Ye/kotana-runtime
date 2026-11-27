@@ -46,6 +46,7 @@ runtime → application/ports/adapters/domain
 - 原始文件是事实来源，索引和缓存只能是派生数据。
 - 重要领域状态必须可以从本地文件恢复。
 - 会话、任务、记忆和运行日志不能只存在于模型上下文中。
+- 长期聊天会话必须持久化，不能因为新建工作会话或应用重启而丢失。
 - 持久化文件应带有 schema 版本，便于未来迁移。
 - 不要静默吞掉数据损坏错误。
 
@@ -109,6 +110,7 @@ NODE_OPTIONS="--require <仓库绝对路径>/.kotana-dev/scripts/vitest-sandbox.
 - RuntimeCommandService 已接入 memory.create、memory.update 和 memory.archive 执行
 - RuntimeService 可选接入命令审批、执行和生命周期日志
 - RuntimeService 接入本地 active 记忆上下文
+- 长期保留的「聊天」会话使用固定 ID `kotana-companion`，与工作会话分离且不注入工作任务上下文
 - MemoryService 负责通过领域规则管理记忆的创建、更新、归档和查询
 - SessionService 负责会话的创建、读取、列表和关闭
 - ProviderConfig 负责解析模型无关的 Provider 运行配置
@@ -136,6 +138,10 @@ NODE_OPTIONS="--require <仓库绝对路径>/.kotana-dev/scripts/vitest-sandbox.
 - 嵌入能力走 `EmbeddingProvider` 端口，`SiliconFlowEmbeddingProvider` 是当前唯一适配器；网络失败时退回主题词排序并写 `memory.rank.degraded` 日志，原始记忆仍是本地 JSON 文件，向量不落盘
 - 默认人格（`src/domain/persona.ts` 的 `DEFAULT_PERSONA`）有 7 句性格描述，`PromptAssembler` 在没有注入 persona 时使用它；`PersonaService` / `FilePersonaStore` 已实现但尚未接进 `create-runtime.ts`，所以 `persona/profile.json` 目前不生效
 - 桌宠碎碎念由 Kotana 自己调度：`PetChatterService` 在桌宠启动后随机等 3–8 分钟说一句，每 4 句让模型按人格现编一句；`KOTANA_PET_CHATTER=off` 可关闭，间隔与频率可用 `KOTANA_PET_CHATTER_MIN_MS` / `MAX_MS` / `EVERY` 覆盖
+- MCP 接入：`src/ports/mcp-client.ts` 定义客户端端口，适配器自实现零依赖 JSON-RPC 2.0，支持 stdio（子进程逐行 JSON）与 Streamable HTTP（POST + SSE）；配置存在 `<dataDir>/mcp/servers.json`（`KOTANA_MCP_CONFIG` 可覆盖）
+- `McpService` 在宿主启动后异步连接所有 `enabled` 服务器，单个失败只标记自己，不阻塞桌面或 CLI 启动；每个服务器注册成一个技能 `mcp:<id>`，工具名统一为 `mcp__<id>__<tool>`
+- MCP 权限只做服务器级白名单：`allowedPermissions` 未覆盖的工具直接跳过注册（缺省只允许 `safe`，未声明只读的工具至少需要 process 或 network）
+- MCP 工具结果只取 `content[].text`，超过 16 KB 截断并标注 `[truncated]`，返回前明确标注为不可信外部数据；连接、发现、失败、断开与工具失败都会写运行日志（`mcp.*`）
 
 ## SDK/UI 当前实现补充
 
@@ -146,7 +152,8 @@ NODE_OPTIONS="--require <仓库绝对路径>/.kotana-dev/scripts/vitest-sandbox.
 - `web/src/lib/ipc.ts` 统一检查 `window.__TAURI_INTERNALS__.invoke`，普通浏览器打开时显示说明页，不再抛 `reading invoke`。
 - 形象与配色跟随当前模型：`web/src/lib/persona.ts` 把 Provider 映射成 `PersonaId`，写入根元素 `data-persona`；`web/src/index.css` 用 `[data-persona="…"]` 覆盖颜色 token 与 `--whale-*`，矢量鲸鱼靠这些变量换色。新增模型时加一条映射 + 一段变量块即可，不要在各组件里写死颜色。
 - 人格立绘由 `web/src/components/persona-avatar.tsx` 决定：有图就用 `web/public/personas/<persona>.png`，没有或加载失败回退 `WhaleAvatar`。第三方立绘必须把署名与授权写进 `web/public/personas/CREDITS.md`，注明作者、仓库、许可和你做的修改。
-- 界面只有两栏：左侧会话栏 + 中间对话区。任务、记忆、技能、日志、模型设置统一收进左下角「设置」入口打开的 `web/src/components/settings.tsx`（对话框 + 左侧分区导航），不再占用右侧一栏；`store` 对应字段是 `settingsOpen` / `settingsSection`，方法 `openSettings()` / `closeSettings()` / `setSettingsSection()`。
+- 任务、记忆、技能、日志、模型设置统一收进左下角「设置」入口打开的 `web/src/components/settings.tsx`（对话框 + 左侧分区导航），不再占用右侧一栏；`store` 对应字段是 `settingsOpen` / `settingsSection`，方法 `openSettings()` / `closeSettings()` / `setSettingsSection()`。
+- 设置面板的「MCP」分区（`McpPanel`）直接展示服务器状态、工具数与失败原因，可启停、重启，并用 JSON 编辑整份配置；对应 `store` 字段是 `mcpServers` / `mcpConfigText` / `mcpBusy`，操作走 SDK 的 `listMcpServers` / `getMcpConfig` / `saveMcpConfig` / `restartMcpServer` / `setMcpServerEnabled`。
 - 会话行显示「消息数 + 相对时间」（`web/src/lib/format.ts` 的 `formatRelative`），不显示恒为真的「进行中」；只有 `status === "closed"` 才值得提示。
 - 第一阶段只开放休闲模式：界面不再提供模式切换，`ModeBadge` 已移除，技能创建固定 `modes: ["leisure"]`，运行模式只在设置面板里只读展示。
 - Provider API Key 只存在于进程内配置对象，SDK 只返回 `hasApiKey`，不返回密钥。
@@ -173,8 +180,8 @@ NODE_OPTIONS="--require <仓库绝对路径>/.kotana-dev/scripts/vitest-sandbox.
 - Kotana 只有一个 WebView（主窗口，`capabilities/default.json` 的 windows 只有 `["main"]`）；内置的大肥鱼悬浮窗已删除，形象改由外部桌宠 dsh-pet 承担。
 - `kotana_app_exit` 仍保留给前端做「退出 Kotana」，托盘菜单不再有「显示/隐藏大肥鱼」一项。
 - NSIS 卸载钩子在 `src-tauri/nsis-hooks.nsh`：升级时什么都不删，用户勾选清除时只删白名单（`$INSTDIR\data` 与旧版 WebView2 缓存目录），任何情况下都不 `RmDir /r "$INSTDIR"`。
-- 托盘常驻（`create_tray`，id `kotana-tray`）：菜单是「打开主界面 / 退出 Kotana」，左键单击回到主窗口；图标复用 `app.default_window_icon()`，不需要 `image-png` 特性。
-- 主窗口的 `CloseRequested` 被接管：一律 `prevent_close()` + `hide()`（关窗只是收起），真正退出只能走托盘菜单；否则销毁主窗口后「打开主界面」会没有目标。
+- 托盘常驻（`create_tray`，id `kotana-tray`）：菜单是「打开主界面 / 退出 Kotana」，左键单击回到主窗口；图标优先复用 exe 内嵌的 `app.default_window_icon()`，取不到时回退到 `include_bytes!("../icons/32x32.png")`（因此 `tauri` 启用 `image-png` 特性）。`TrayIcon` 句柄交给 `app.manage()` 长期持有；创建结果、图标来源与 `set_visible` 结果写入 `<dataDir>/runtime/tray.log`，托盘不可见时先看这个文件。
+- 主窗口的 `CloseRequested` 被接管：托盘就绪时 `prevent_close()` + `hide()`（关窗只是收起），真正退出只能走托盘菜单；托盘创建失败时不再拦截关闭，避免窗口藏起来后无法唤回。
 - 开机自启写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Kotana` 值，命令 `kotana_autostart_get` / `kotana_autostart_set`；开发构建下 `set` 直接返回错误（`target/debug/kotana.exe` 没有写注册表的意义）。
 - 界面「设置」面板有开机自启开关（`web/src/lib/autostart.ts`）。
 

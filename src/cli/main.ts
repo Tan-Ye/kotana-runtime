@@ -22,7 +22,12 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   const approver = new InteractiveCommandApprover({
     prompt: (message) => readline.question(message),
   });
-  const runtime = createRuntime({ commandApprover: approver });
+  const runtime = createRuntime({
+    commandApprover: approver,
+    ...(options.workDir === undefined ? {} : { stewardWorkDir: options.workDir }),
+  });
+  // MCP 连接异步拉起；单个服务器慢或失败不影响 CLI 进入交互。
+  void runtime.mcpService.start();
   let sessionId = options.sessionId;
 
   try {
@@ -75,6 +80,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       }
     }
   } finally {
+    await runtime.mcpService.stop().catch(() => undefined);
     readline.close();
   }
 }
@@ -154,6 +160,34 @@ async function handleCliCommand(
 
     for (const memory of memories) {
       output.write(`${memory.id}\t${memory.type}\t${memory.content}\n`);
+    }
+
+    return sessionId;
+  }
+
+  if (line === "/task" || line.startsWith("/task ")) {
+    const text = line.slice("/task".length).trim();
+
+    if (!text) {
+      throw new Error("用法：/task <要下属做的事>");
+    }
+
+    output.write("已派单，等下属回话……\n");
+
+    const report = await runtime.facade.dispatchTask({ text }, (event) => {
+      if (event.kind === "tool_call") {
+        const tool = event.raw["tool"];
+        output.write(`[进度] ${typeof tool === "string" ? tool : "工具调用"}\n`);
+      }
+    });
+
+    output.write(
+      `[结论] ${report.outcome}（${Math.round(report.durationMs / 1000)} 秒）\n`,
+    );
+    output.write(`${report.speech}\n`);
+
+    if (report.text.trim()) {
+      output.write(`\n${report.text}\n`);
     }
 
     return sessionId;

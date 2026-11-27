@@ -1,5 +1,8 @@
 import { LocalCommandApprover } from "../adapters/approvals/local-command-approver.js";
+import { DshHeadlessExecutor } from "../adapters/execution/dsh-headless-executor.js";
 import { FileRunLogger } from "../adapters/logging/file-run-logger.js";
+import { FileMcpConfigStore } from "../adapters/mcp/file-mcp-config-store.js";
+import { createMcpClient } from "../adapters/mcp/create-mcp-client.js";
 import { FileWriteQueue } from "../adapters/persistence/file-write-queue.js";
 import { FileRuntimeStateStore } from "../adapters/persistence/file-runtime-state-store.js";
 import { FileMemoryStore } from "../adapters/persistence/file-memory-store.js";
@@ -16,6 +19,7 @@ import { PetChatterService } from "../application/pet-chatter-service.js";
 import { DEFAULT_PERSONA } from "../domain/persona.js";
 import { createMessage } from "../domain/message.js";
 import { MemoryService } from "../application/memory-service.js";
+import { McpService } from "../application/mcp-service.js";
 import { ModeTaskService } from "../application/mode-task-service.js";
 import {
   LocalPromptAssembler,
@@ -24,6 +28,7 @@ import {
 import { RuntimeCommandService } from "../application/runtime-command-service.js";
 import { RuntimeFacade } from "../application/runtime-facade.js";
 import { RuntimeService } from "../application/runtime-service.js";
+import { StewardService } from "../application/steward-service.js";
 import { SessionService } from "../application/session-service.js";
 import { SkillService } from "../application/skill-service.js";
 import { EmbeddingMemoryRanker } from "../application/embedding-memory-ranker.js";
@@ -41,8 +46,11 @@ import type { PetUpdater } from "../ports/pet-updater.js";
 import type { PetSettingsStore } from "../ports/pet-settings.js";
 import { bundledPetVersion, loadPetCompanionConfig } from "./pet-companion-config.js";
 import type { SkillStore } from "../ports/skill-store.js";
+import type { McpConfigStore } from "../ports/mcp-config-store.js";
+import type { McpClientFactory } from "../ports/mcp-client.js";
 import type { MemoryStore } from "../ports/memory-store.js";
 import type { Provider } from "../ports/provider.js";
+import type { AgentExecutor } from "../ports/agent-executor.js";
 import type { ProviderConfig } from "../ports/provider-config.js";
 import type { RunLogger } from "../ports/run-logger.js";
 import type {
@@ -81,6 +89,12 @@ export interface CreateRuntimeOptions {
   readonly skillRegistry?: SkillRegistry;
   /** 技能持久化实现；未提供时使用本地文件技能存储。 */
   readonly skillStore?: SkillStore;
+  /** MCP 服务器配置存储；未提供时使用 `<dataDir>/mcp/servers.json`。 */
+  readonly mcpConfigStore?: McpConfigStore;
+  /** MCP 客户端工厂；未提供时按传输类型创建设置好的 stdio / HTTP 客户端。 */
+  readonly mcpClientFactory?: McpClientFactory;
+  /** MCP 单次请求默认超时时间，单位为毫秒。 */
+  readonly mcpToolTimeoutMs?: number;
   /** 桌宠伴侣实现；未提供时按 `<dataDir>/pet/companion.json` 创建 dsh-pet 适配器。 */
   readonly petCompanion?: PetCompanion;
   /** 桌宠更新器；未提供时从 GitHub Releases 拉取。 */
@@ -91,6 +105,10 @@ export interface CreateRuntimeOptions {
   readonly promptAssembler?: PromptAssembler;
   /** 命令审批器；未提供时使用本地策略审批器。 */
   readonly commandApprover?: RuntimeCommandApprover;
+  /** 执行代理（下属）实现；未提供时使用 dsh headless。 */
+  readonly agentExecutor?: AgentExecutor;
+  /** 派活时下属的工作目录；未提供时使用当前进程目录。 */
+  readonly stewardWorkDir?: string;
   /** 工具调度器；未提供时基于 skillRegistry 创建进程内实现。 */
   readonly toolDispatcher?: ToolDispatcher;
   /** 覆盖配置中的本地命令审批策略。 */
@@ -135,6 +153,10 @@ export interface RuntimeComponents {
   readonly skillStore: SkillStore;
   /** 技能增删应用服务。 */
   readonly skillService: SkillService;
+  /** MCP 配置存储。 */
+  readonly mcpConfigStore: McpConfigStore;
+  /** MCP 接入应用服务；连接过程由宿主异步触发。 */
+  readonly mcpService: McpService;
   /** 桌宠伴侣。 */
   readonly petCompanion: PetCompanion;
   /** 桌宠更新器。 */
@@ -151,6 +173,8 @@ export interface RuntimeComponents {
   readonly runtimeCommandService: RuntimeCommandService;
   /** Runtime 主应用服务。 */
   readonly runtimeService: RuntimeService;
+  /** 管家编排服务：装工单、派活、验收、生成汇报话术。 */
+  readonly stewardService: StewardService;
   /** Runtime 对外稳定门面，供 SDK 和 UI 复用。 */
   readonly facade: RuntimeFacade;
 }
@@ -255,6 +279,22 @@ export function createRuntime(
     stateStore: runtimeStateStore,
     ...(now ? { now } : {}),
   });
+  const mcpConfigStore =
+    options.mcpConfigStore ??
+    new FileMcpConfigStore({
+      dataDir: config.dataDir,
+      writeQueue: fileWriteQueue,
+    });
+  // MCP 连接在宿主启动后异步触发，这里只负责组装，不发起任何网络或子进程。
+  const mcpService = new McpService({
+    store: mcpConfigStore,
+    registry: skillRegistry,
+    createClient: options.mcpClientFactory ?? createMcpClient,
+    runLogger,
+    ...(options.mcpToolTimeoutMs === undefined
+      ? {}
+      : { toolTimeoutMs: options.mcpToolTimeoutMs }),
+  });
   const commandApprover =
     options.commandApprover ??
     new LocalCommandApprover({
@@ -291,6 +331,13 @@ export function createRuntime(
       ? {}
       : { maxToolRounds: options.maxToolRounds }),
   });
+  const agentExecutor = options.agentExecutor ?? new DshHeadlessExecutor();
+  // 管家只负责派活和验收；工作目录显式给出，避免下属跑到别的地方。
+  const stewardService = new StewardService({
+    executor: agentExecutor,
+    cwd: options.stewardWorkDir ?? process.cwd(),
+    ...(now ? { now } : {}),
+  });
   const facade = new RuntimeFacade({
     runtimeService,
     sessionService,
@@ -300,11 +347,13 @@ export function createRuntime(
     runtimeCommandService,
     skillRegistry,
     skillService,
+    mcpService,
     petCompanionService,
     petSettingsStore,
     ...(petChatterService === undefined ? {} : { petChatterService }),
     runLogger,
     providerConfig,
+    stewardService,
   });
 
   return {
@@ -322,6 +371,8 @@ export function createRuntime(
     skillRegistry,
     skillStore,
     skillService,
+    mcpConfigStore,
+    mcpService,
     petCompanion,
     petUpdater,
     petCompanionService,
@@ -330,6 +381,7 @@ export function createRuntime(
     modeTaskService,
     runtimeCommandService,
     runtimeService,
+    stewardService,
     facade,
   };
 }

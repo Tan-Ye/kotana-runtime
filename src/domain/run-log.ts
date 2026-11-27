@@ -21,7 +21,12 @@ export type RunLogEventType =
   | "command.rejected"
   | "command.executed"
   | "command.failed"
-  | "memory.rank.degraded";
+  | "memory.rank.degraded"
+  | "mcp.server.connected"
+  | "mcp.server.failed"
+  | "mcp.server.disconnected"
+  | "mcp.tools.discovered"
+  | "mcp.tool.failed";
 
 /** 创建运行日志事件时允许传入的字段。 */
 export interface CreateRunLogEventInput {

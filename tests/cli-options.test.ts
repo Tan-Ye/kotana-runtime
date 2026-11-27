@@ -11,6 +11,8 @@ describe("本地 CLI 参数", () => {
       help: false,
     });
     expect(parseCliArgs(["--help"]).help).toBe(true);
+    expect(parseCliArgs(["--work-dir", "D:/code-tasks"]).workDir).toBe("D:/code-tasks");
+    expect(parseCliArgs(["--work-dir=D:/code-tasks"]).workDir).toBe("D:/code-tasks");
   });
 
   it("拒绝未知参数和缺少参数值", () => {
