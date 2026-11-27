@@ -54,8 +54,25 @@ CLI 默认使用 `.env`，也可以指定配置文件：
 kotana cli --env-file .env.local
 ```
 
-当前支持 `/help`、`/new`、`/sessions`、`/session`、`/close`、`/memory <关键词>`、`/task <要做的事>` 和 `/exit`。
+当前支持 `/help`、`/new`、`/sessions`、`/session`、`/close`、`/memory <关键词>`、`/task <要做的事>`、`/qq` 和 `/exit`。
 模型返回的命令（切换模式、写记忆等）直接执行，不再询问 `[y/N]`。
+
+### 接 QQ 私聊
+
+第一版只做私聊：手机 QQ 扫码绑定后，Kotana 作为机器人用你的账号私聊对话，走同一个长期会话和同一份记忆。
+
+```powershell
+pnpm kotana cli
+/qq bind     # 终端打印二维码，手机 QQ 扫码
+/qq status   # 看绑定与连接状态
+/qq off      # 解绑并停止通道
+```
+
+- 凭据存在 `<数据目录>/channels/qq/credentials.json`（权限 0600，只在本机）。
+- 扫码时记下你的 openid 作为白名单；不在白名单里的私聊消息直接丢弃。
+- 桌面端启动时会按凭据自动连接，不用每次手动开；改 Provider 后通道会自动切到新配置。
+- 群聊 @、主动推送、流式消息暂不支持；同一个小程序的 `appId` 同时只能有一个连接，桌面端和 CLI 别同时开着 QQ 通道。
+- 回复按 1200 字切段发送；单条消息重复投递会按消息 ID 去重。
 
 派活默认在当前工作目录干活，也可以显式指定：
 
@@ -192,6 +209,7 @@ KOTANA_API_KEY=sk-xxx
 - 记忆检索按 `MemoryRanker` 端口排序，默认主题词，可切换成 `BAAI/bge-m3` 嵌入
 - 长期记忆的创建、更新、归档与检索，模型可在对话中直接写记忆
 - 管家编排：把任务派给 `dsh headless`，验收结果并生成一句汇报（CLI `/task`）
+- QQ 私聊通道：扫码绑定后用自己的账号私聊，走长期会话与同一份记忆（桌面端自动重连）
 - SDK Transport 抽象和本地 Runtime Client
 - Tauri 2 桌面壳、JSONL Node Runtime 宿主和 IPC 流式事件
 - React 前端（`web/`）状态层和 shadcn/ui 组件

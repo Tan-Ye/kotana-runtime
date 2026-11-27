@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { loadDotEnv } from "../runtime/dotenv.js";
+import { startQqChannel, type RunningQqChannel } from "../runtime/qq-channel.js";
 import {
   createLocalKotanaClient,
   type LocalKotanaClient,
@@ -48,6 +49,8 @@ let currentRunId = "";
 let client: LocalKotanaClient;
 /** 当前聊天请求的取消控制器。 */
 const controllers = new Map<string, AbortController>();
+/** 当前在跑的 QQ 私聊通道；没绑定时为 null。 */
+let qqChannel: RunningQqChannel | null = null;
 
 /** 启动 JSONL 桌面宿主，直到 stdin 关闭。 */
 export async function runDesktopHost(): Promise<void> {
@@ -55,6 +58,8 @@ export async function runDesktopHost(): Promise<void> {
   loadDotEnv({ path: resolve(process.cwd(), ".env") });
   client = createLocalKotanaClient();
   installExitHandlers();
+  // QQ 通道按本地凭据自动连接；没绑定或连不上都不阻塞桌面启动。
+  void startQqChannelIfConfigured();
 
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of input) {
@@ -90,13 +95,53 @@ export async function runDesktopHost(): Promise<void> {
   process.exit(0);
 }
 
-/** 退出前收尾：关桌宠，失败也不阻塞退出。 */
+/** 退出前收尾：关桌宠、停 QQ 通道，失败也不阻塞退出。 */
 async function shutdownPetOnExit(): Promise<void> {
+  if (qqChannel !== null) {
+    await qqChannel.router.stop().catch(() => undefined);
+    qqChannel = null;
+  }
+
   try {
     await client.shutdownPet();
   } catch {
     // 退出阶段不报错，进程马上就要结束了。
   }
+}
+
+/** 按本地凭据启动 QQ 私聊通道；已启动或未绑定时什么也不做。 */
+async function startQqChannelIfConfigured(): Promise<void> {
+  if (qqChannel !== null) {
+    return;
+  }
+
+  const runtime = client.getRuntimeComponents();
+
+  try {
+    qqChannel = await startQqChannel({
+      dataDir: runtime.config.dataDir,
+      runtimeService: runtime.runtimeService,
+      sessionService: runtime.sessionService,
+      log: (level, message) => {
+        if (level !== "info") {
+          console.error(`[qq] ${message}`);
+        }
+      },
+    });
+  } catch (error) {
+    qqChannel = null;
+    console.error(`[qq] 启动失败：${formatError(error)}`);
+  }
+}
+
+/** Provider 重建后 QQ 通道要把旧的 Runtime 换掉，否则对话走的是旧依赖图。 */
+async function restartQqChannel(): Promise<void> {
+  if (qqChannel !== null) {
+    await qqChannel.router.stop().catch(() => undefined);
+    qqChannel = null;
+  }
+
+  await startQqChannelIfConfigured();
 }
 
 /** 收到信号时先收尾再退出，避免被 taskkill 时留下桌宠。 */
@@ -140,8 +185,14 @@ async function dispatch(method: string, payload: unknown): Promise<unknown> {
     case "chat.cancel":
       cancelChat(readRunId(payload), readOptionalString(payload, "reason"));
       return { runId: readRunId(payload) };
-    case "provider.update":
-      return client.updateProviderConfig(payload as Parameters<LocalKotanaClient["updateProviderConfig"]>[0]);
+    case "provider.update": {
+      const result = await client.updateProviderConfig(
+        payload as Parameters<LocalKotanaClient["updateProviderConfig"]>[0],
+      );
+      // Runtime 依赖图被重建，QQ 通道要切到新图。
+      void restartQqChannel();
+      return result;
+    }
     case "session.create":
       return client.createSession(payload ?? {});
     case "session.companion":

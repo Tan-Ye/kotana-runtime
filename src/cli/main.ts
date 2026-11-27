@@ -1,8 +1,15 @@
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
+import { qrConnect } from "@tencent-connect/qqbot-connector";
 import { RuntimeCancellationError } from "../application/runtime-service.js";
 import { createRuntime } from "../runtime/create-runtime.js";
 import { loadDotEnv } from "../runtime/dotenv.js";
+import { startQqChannel, type RunningQqChannel } from "../runtime/qq-channel.js";
+import {
+  deleteQqCredentials,
+  readQqCredentials,
+  writeQqCredentials,
+} from "../adapters/channels/qq-credentials.js";
 import { CLI_HELP, parseCliArgs } from "./options.js";
 import type { RuntimeRunResult, RuntimeStreamEvent } from "../application/runtime-service.js";
 
@@ -22,6 +29,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     ...(options.workDir === undefined ? {} : { stewardWorkDir: options.workDir }),
   });
   let sessionId = options.sessionId;
+  let qqChannel: RunningQqChannel | null = null;
 
   try {
     output.write("Kotana Runtime CLI 已启动。输入 /help 查看命令，输入 /exit 退出。\n");
@@ -61,6 +69,11 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         return;
       }
 
+      if (command === "/qq" || command.startsWith("/qq ")) {
+        qqChannel = await handleQqCommand(command, runtime, qqChannel);
+        continue;
+      }
+
       try {
         const nextSessionId = await handleCliCommand(command, runtime, sessionId);
         sessionId = nextSessionId;
@@ -74,7 +87,113 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     }
   } finally {
     readline.close();
+
+    if (qqChannel !== null) {
+      await qqChannel.router.stop().catch(() => undefined);
+    }
   }
+}
+
+/**
+ * 处理 /qq 子命令。
+ *
+ * bind 会阻塞到扫码完成：二维码在终端打印，手机 QQ 扫码后把凭据写进本地
+ * 数据目录，并在当前进程内直接启动通道（桌面端下次启动也会自动连接）。
+ */
+async function handleQqCommand(
+  line: string,
+  runtime: ReturnType<typeof createRuntime>,
+  current: RunningQqChannel | null,
+): Promise<RunningQqChannel | null> {
+  const subcommand = line.slice("/qq".length).trim() || "status";
+
+  if (subcommand === "status") {
+    const credentials = await readQqCredentials(runtime.config.dataDir);
+
+    if (!credentials) {
+      output.write("QQ 未绑定。输入 /qq bind 扫码绑定。\n");
+      return current;
+    }
+
+    output.write(`QQ 已绑定：appId ${credentials.appId}`);
+    output.write(
+      credentials.allowOpenid === undefined
+        ? "（未记录绑定人）\n"
+        : `，白名单 ${maskId(credentials.allowOpenid)}\n`,
+    );
+
+    if (current !== null) {
+      const status = current.channel.status();
+      output.write(`连接状态：${status.state}${status.lastError ? `（${status.lastError}）` : ""}\n`);
+    } else {
+      output.write("当前 CLI 进程内未启动通道；桌面端启动时会自动连接。\n");
+    }
+
+    return current;
+  }
+
+  if (subcommand === "bind") {
+    output.write("正在生成绑定二维码，请用手机 QQ 扫码……\n");
+
+    const results = await qrConnect({ source: "kotana" });
+    const first = results[0];
+
+    if (!first) {
+      throw new Error("扫码结果为空，请重试");
+    }
+
+    await writeQqCredentials(runtime.config.dataDir, {
+      appId: first.appId,
+      appSecret: first.appSecret,
+      ...(first.userOpenid === undefined ? {} : { allowOpenid: first.userOpenid }),
+    });
+    output.write("已保存 QQ 凭据，正在连接……\n");
+
+    if (current !== null) {
+      await current.router.stop().catch(() => undefined);
+    }
+
+    const running = await startQqChannel({
+      dataDir: runtime.config.dataDir,
+      runtimeService: runtime.runtimeService,
+      sessionService: runtime.sessionService,
+      log: (level, message) => {
+        if (level !== "info") {
+          output.write(`[qq] ${message}\n`);
+        }
+      },
+    });
+
+    if (running === null) {
+      output.write("凭据已保存，但通道没有启动。\n");
+      return null;
+    }
+
+    output.write(`QQ 私聊通道已连接：${running.channel.status().state}\n`);
+    return running;
+  }
+
+  if (subcommand === "off") {
+    if (current !== null) {
+      await current.router.stop().catch(() => undefined);
+    }
+
+    const deleted = await deleteQqCredentials(runtime.config.dataDir);
+    output.write(deleted ? "已解绑 QQ 并停止通道。\n" : "QQ 本来就没有绑定。\n");
+
+    return null;
+  }
+
+  throw new Error("用法：/qq [status|bind|off]");
+}
+
+/** 只显示 ID 的头尾，避免把完整 openid 打到屏幕和日志里。 */
+function maskId(value: string): string {
+  if (value.length <= 8) {
+    return `${value.slice(0, 2)}***`;
+  }
+
+  return `${value.slice(0, 4)}***${value.slice(-4)}`;
 }
 
 /** 处理一条 CLI 输入，并返回下一次循环使用的会话 ID。 */
