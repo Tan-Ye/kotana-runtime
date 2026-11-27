@@ -1,7 +1,12 @@
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   classifyHeadlessResult,
   parseHeadlessEvent,
+  readDshCredential,
+  resolveHeadlessEnv,
 } from "../../../src/adapters/execution/dsh-headless-executor.js";
 
 describe("parseHeadlessEvent", () => {
@@ -99,5 +104,39 @@ describe("classifyHeadlessResult", () => {
         exitCode: 1,
       }),
     ).toBe("failed");
+  });
+});
+
+describe("readDshCredential / resolveHeadlessEnv", () => {
+  function writeCredentials(content: string): string {
+    const home = mkdtempSync(join(tmpdir(), "kotana-dsh-home-"));
+    mkdirSync(join(home, ".dsh"), { recursive: true });
+    writeFileSync(join(home, ".dsh", ".credentials.yaml"), content, "utf8");
+    return home;
+  }
+
+  it("从 refs 段读取带引号的凭据", () => {
+    const home = writeCredentials(
+      ['version: 1', 'refs:', '  DEEPSEEK_API_KEY: "sk-test-123"', '  OTHER: plain'].join("\n"),
+    );
+
+    expect(readDshCredential("DEEPSEEK_API_KEY", home)).toBe("sk-test-123");
+    expect(readDshCredential("OTHER", home)).toBe("plain");
+    expect(readDshCredential("MISSING", home)).toBeUndefined();
+  });
+
+  it("凭据文件不存在时返回 undefined", () => {
+    expect(readDshCredential("DEEPSEEK_API_KEY", join(tmpdir(), "kotana-no-such-home"))).toBeUndefined();
+  });
+
+  it("已有 DEEPSEEK_API_KEY 时原样返回", () => {
+    const env = resolveHeadlessEnv({ DEEPSEEK_API_KEY: "sk-env", KOTANA_API_KEY: "k" });
+    expect(env["DEEPSEEK_API_KEY"]).toBe("sk-env");
+  });
+
+  it("缺 DEEPSEEK_API_KEY 时用 KOTANA_API_KEY 兜底", () => {
+    const emptyHome = join(tmpdir(), "kotana-no-such-home-2");
+    const env = resolveHeadlessEnv({ KOTANA_API_KEY: "k-fallback" }, emptyHome);
+    expect(env["DEEPSEEK_API_KEY"]).toBe("k-fallback");
   });
 });

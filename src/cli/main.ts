@@ -1,10 +1,12 @@
 import { createInterface } from "node:readline/promises";
+import { join } from "node:path";
 import { stdin as input, stdout as output } from "node:process";
 import { qrConnect } from "@tencent-connect/qqbot-connector";
 import { RuntimeCancellationError } from "../application/runtime-service.js";
 import { createRuntime } from "../runtime/create-runtime.js";
 import { loadDotEnv } from "../runtime/dotenv.js";
 import { startQqChannel, type RunningQqChannel } from "../runtime/qq-channel.js";
+import { startQqOutbox, type RunningQqOutbox } from "../runtime/qq-outbox.js";
 import {
   deleteQqCredentials,
   readQqCredentials,
@@ -30,9 +32,67 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   });
   let sessionId = options.sessionId;
   let qqChannel: RunningQqChannel | null = null;
+  let qqOutbox: RunningQqOutbox | null = null;
+
+  const qqLog = (level: string, message: string) => {
+    if (level !== "info") {
+      output.write(`[qq] ${message}\n`);
+    }
+  };
+
+  const stopQqOutbox = (): void => {
+    if (qqOutbox === null) {
+      return;
+    }
+
+    qqOutbox.stop();
+    qqOutbox = null;
+  };
+
+  // 通道一断就停掉 outbox，避免队列被一个死连接消费。
+  const syncQqOutbox = (): void => {
+    if (qqChannel === null) {
+      stopQqOutbox();
+      return;
+    }
+
+    if (qqOutbox !== null) {
+      return;
+    }
+
+    qqOutbox = startQqOutbox({
+      filePath: join(runtime.config.dataDir, "outbox", "qq.jsonl"),
+      send: (text) => (qqChannel as RunningQqChannel).channel.sendToOwner(text),
+      log: qqLog,
+    });
+  };
 
   try {
     output.write("Kotana Runtime CLI 已启动。输入 /help 查看命令，输入 /exit 退出。\n");
+
+    const credentials = await readQqCredentials(runtime.config.dataDir);
+
+    if (credentials) {
+      output.write("QQ 已绑定，正在后台连接（提醒和日报队列会自动推到这个私聊）……\n");
+      void startQqChannel({
+        dataDir: runtime.config.dataDir,
+        runtimeService: runtime.runtimeService,
+        sessionService: runtime.sessionService,
+        log: qqLog,
+      })
+        .then((running) => {
+          if (running === null) {
+            return;
+          }
+
+          qqChannel = running;
+          syncQqOutbox();
+          output.write(`QQ 通道已连接：${running.channel.status().state}\n`);
+        })
+        .catch((error: unknown) => {
+          output.write(`[qq] 自动连接失败：${getErrorMessage(error)}\n`);
+        });
+    }
 
     if (sessionId) {
       const session = await runtime.sessionService.get(sessionId);
@@ -70,7 +130,15 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       }
 
       if (command === "/qq" || command.startsWith("/qq ")) {
+        const subcommand = command.slice("/qq".length).trim().split(/\s+/)[0] ?? "status";
+
+        // bind/off 会重建或拆除通道，先把队列消费者停掉，避免它继续用旧连接发消息。
+        if (subcommand === "bind" || subcommand === "off") {
+          stopQqOutbox();
+        }
+
         qqChannel = await handleQqCommand(command, runtime, qqChannel);
+        syncQqOutbox();
         continue;
       }
 
@@ -87,6 +155,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     }
   } finally {
     readline.close();
+
+    stopQqOutbox();
 
     if (qqChannel !== null) {
       await qqChannel.router.stop().catch(() => undefined);

@@ -1,0 +1,36 @@
+/**
+ * 行为采集器（toolsbox/behavior-collector）的控制端口。
+ *
+ * Kotana 只通过进程级命令控制它：启动进程、发暂停/继续/退出信号、读 JSON 状态，
+ * 不关心采集器内部实现。采集器写的事件库由 InsightSource 只读消费。
+ */
+export interface CollectorStatus {
+  /** 采集器进程是否在运行。 */
+  readonly running: boolean;
+  /** 是否处于暂停状态（暂停时仍记窗口大致位置，但不写明细）。 */
+  readonly paused: boolean;
+  /** 事件库所在目录。 */
+  readonly dataDir: string;
+  /** 事件库文件路径。 */
+  readonly dbPath: string;
+  /** 今日事件数。 */
+  readonly todayTotal: number;
+  /** 历史事件总数。 */
+  readonly totalEvents: number;
+  /** 最后一条事件时间（ISO 字符串）。 */
+  readonly lastEventAt?: string;
+}
+
+/** 采集器控制。 */
+export interface ActivityCollector {
+  /** 拉起采集器进程；已在运行则什么都不做。 */
+  start(): Promise<void>;
+  /** 让采集器保存并退出。 */
+  stop(): Promise<void>;
+  /** 暂停采集（保留进程与托盘）。 */
+  pause(): Promise<void>;
+  /** 恢复采集。 */
+  resume(): Promise<void>;
+  /** 读取当前状态；采集器没在运行时也能返回一份「未运行」状态。 */
+  status(): Promise<CollectorStatus>;
+}

@@ -19,6 +19,8 @@ use tauri::{Emitter, Manager};
 
 /// 托盘图标 id，用于日志与排障。
 const TRAY_ID: &str = "kotana-tray";
+/// 桌宠窗口 id。
+const PET_WINDOW_ID: &str = "pet";
 /// 开机自启在注册表里用的值名。
 const AUTOSTART_VALUE_NAME: &str = "Kotana";
 /// HKCU 下的开机自启注册表键（不需要管理员权限）。
@@ -228,9 +230,10 @@ fn append_tray_log(data_dir: &Path, message: &str) {
 /// 没有它，后台进程只能靠任务管理器结束。
 fn create_tray(app: &tauri::AppHandle, data_dir: &Path) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "打开主界面", true, None::<&str>)?;
+    let pet = MenuItem::with_id(app, "pet", "显示桌宠", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 Kotana", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&show, &separator, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &pet, &separator, &quit])?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Kotana · 大肥鱼")
@@ -238,6 +241,17 @@ fn create_tray(app: &tauri::AppHandle, data_dir: &Path) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => focus_main_window(app),
+            "pet" => {
+                if let Some(window) = app.get_webview_window(PET_WINDOW_ID) {
+                    if window.is_visible().unwrap_or(false) {
+                        let _ = window.hide();
+                    } else {
+                        let _ = window.show();
+                    }
+                } else if let Err(error) = create_pet_window(app) {
+                    eprintln!("创建桌宠窗口失败：{error}");
+                }
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -293,6 +307,97 @@ fn hidden_command(program: &str) -> Command {
     command
 }
 
+/// 创建桌宠窗口。
+///
+/// 透明、无边框、置顶、不进任务栏；页面在 `web/public/pet/index.html`，
+/// 构建后落在 `web-dist/pet/index.html`。窗口本身不做任何业务判断，
+/// 只负责把形象和气泡显示出来，动作由前端通过命令驱动。
+fn create_pet_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if app.get_webview_window(PET_WINDOW_ID).is_some() {
+        return Ok(());
+    }
+    let window = tauri::WebviewWindowBuilder::new(
+        app,
+        PET_WINDOW_ID,
+        tauri::WebviewUrl::App("pet/index.html".into()),
+    )
+    .title("Kotana Pet")
+    .inner_size(300.0, 380.0)
+    .transparent(true)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .shadow(false)
+    .visible(true)
+    .build()?;
+    // 默认贴右下角，留出任务栏与托盘的位置。
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let scale = monitor.scale_factor();
+        let screen = monitor.size().to_logical::<f64>(scale);
+        let size = window.outer_size().map(|value| value.to_logical::<f64>(scale));
+        if let Ok(size) = size {
+            let x = screen.width - size.width - 24.0;
+            let y = screen.height - size.height - 56.0;
+            let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+        }
+    }
+    let _ = window.show();
+    Ok(())
+}
+
+/// 显示桌宠；窗口被关掉时重新创建。
+#[tauri::command]
+fn pet_show(app: tauri::AppHandle) -> Result<(), String> {
+    match app.get_webview_window(PET_WINDOW_ID) {
+        Some(window) => window.show().map_err(|error| error.to_string()),
+        None => create_pet_window(&app).map_err(|error| error.to_string()),
+    }
+}
+
+/// 隐藏桌宠（不销毁窗口，保留动画状态）。
+#[tauri::command]
+fn pet_hide(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(PET_WINDOW_ID) {
+        window.hide().map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// 把主窗口叫到前面（桌宠右键菜单用）。
+#[tauri::command]
+fn kotana_focus_main(app: tauri::AppHandle) -> Result<(), String> {
+    focus_main_window(&app);
+    Ok(())
+}
+
+/// 桌宠页面加载完成：回一句启动状态。
+#[tauri::command]
+fn pet_ready(app: tauri::AppHandle) -> Result<(), String> {
+    let _ = app.emit_to(
+        PET_WINDOW_ID,
+        "pet:say",
+        json!({ "text": "我在呢，后台已经开着了。", "durationMs": 4000 }),
+    );
+    Ok(())
+}
+
+/// 让桌宠说一句话（气泡），供宿主或其他模块调用。
+#[tauri::command]
+fn pet_say(app: tauri::AppHandle, text: String, duration_ms: Option<u64>) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    let _ = app.emit_to(
+        PET_WINDOW_ID,
+        "pet:say",
+        json!({ "text": text, "durationMs": duration_ms.unwrap_or(6000) }),
+    );
+    Ok(())
+}
+
+/// 托盘创建失败时追加日志的路径辅助在下面；此处只保留窗口逻辑。
+
 /// 启动 Tauri 应用。
 pub fn run() {
     let data_dir = resolve_data_dir();
@@ -343,6 +448,20 @@ pub fn run() {
                 }
             };
             track_main_window_close(app.handle(), tray_ready);
+            if let Err(error) = create_pet_window(app.handle()) {
+                eprintln!("创建桌宠窗口失败：{error}");
+            } else {
+                // 等后台把采集器和通道拉起来再报一次状态。
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(5));
+                    let _ = handle.emit_to(
+                        PET_WINDOW_ID,
+                        "pet:say",
+                        json!({ "text": "采集和管家都起来了，有事叫我。", "durationMs": 5000 }),
+                    );
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -353,6 +472,11 @@ pub fn run() {
             kotana_app_exit,
             kotana_autostart_get,
             kotana_autostart_set,
+            kotana_focus_main,
+            pet_show,
+            pet_hide,
+            pet_ready,
+            pet_say,
         ])
         .run(context)
         .expect("启动 Kotana Tauri 应用失败");

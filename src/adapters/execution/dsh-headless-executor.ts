@@ -1,4 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type {
   AgentEvent,
@@ -14,8 +17,37 @@ export interface DshHeadlessExecutorOptions {
   readonly command?: string;
   /** 默认超时时间，单位为毫秒。 */
   readonly defaultTimeoutMs?: number;
-  /** 子进程环境变量；默认继承当前进程。 */
+  /** 子进程环境变量；默认继承当前进程，并补齐 dsh 自己的凭据。 */
   readonly env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * 从 `~/.dsh/.credentials.yaml` 读取一条凭据。
+ *
+ * dsh 桌面版把 API Key 存在这里，而 headless 只认环境变量；
+ * 读不到就返回 undefined，由调用方决定怎么提示。
+ */
+export function readDshCredential(key: string, home: string = homedir()): string | undefined {
+  try {
+    const content = readFileSync(join(home, ".dsh", ".credentials.yaml"), "utf8");
+    const pattern = new RegExp(`^\\s{2}${key}:\\s*"?(.+?)"?\\s*$`, "mu");
+    const match = pattern.exec(content);
+    const value = match?.[1]?.trim();
+    return value === undefined || value === "" ? undefined : value;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 给子进程补齐 DEEPSEEK_API_KEY：环境变量 > dsh 凭据文件 > KOTANA_API_KEY。 */
+export function resolveHeadlessEnv(
+  base: NodeJS.ProcessEnv = process.env,
+  home?: string,
+): NodeJS.ProcessEnv {
+  if (base["DEEPSEEK_API_KEY"]) return base;
+  const fallback =
+    readDshCredential("DEEPSEEK_API_KEY", home) ?? base["KOTANA_API_KEY"];
+  return fallback === undefined ? base : { ...base, DEEPSEEK_API_KEY: fallback };
 }
 
 /**
@@ -32,7 +64,7 @@ export class DshHeadlessExecutor implements AgentExecutor {
   constructor(options: DshHeadlessExecutorOptions = {}) {
     this.command = options.command ?? "dsh";
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 120_000;
-    this.env = options.env ?? process.env;
+    this.env = resolveHeadlessEnv(options.env ?? process.env);
   }
 
   run(
@@ -47,19 +79,22 @@ export class DshHeadlessExecutor implements AgentExecutor {
       let reasonKind = "";
       let exitCode: number | null = null;
       let settled = false;
+      let stderrTail = "";
 
       const finish = (): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        // 下属没给结论时，把 stderr 末尾带回来，避免「失败了但不知道为什么」。
+        const text = finalText.trim() === "" ? stderrTail.trim().slice(-600) : finalText;
         resolve({
           outcome: classifyHeadlessResult({
             timedOut,
-            text: finalText,
+            text,
             reasonKind,
             exitCode,
           }),
-          text: finalText,
+          text,
           events,
           exitCode,
           durationMs: Date.now() - startedAt,
@@ -103,8 +138,10 @@ export class DshHeadlessExecutor implements AgentExecutor {
         });
       }
 
-      // stderr 是 dsh 自身的诊断噪声，不影响任务结论。
-      child.stderr?.on("data", () => undefined);
+      // stderr 一般只是诊断噪声，但下属完全没给结论时要靠它说明原因。
+      child.stderr?.on("data", (chunk: Buffer) => {
+        if (stderrTail.length < 8_000) stderrTail += chunk.toString("utf8");
+      });
 
       child.on("error", () => {
         finish();

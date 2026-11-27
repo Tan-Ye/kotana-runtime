@@ -1,4 +1,8 @@
 import { DshHeadlessExecutor } from "../adapters/execution/dsh-headless-executor.js";
+import { CollectorProcess } from "../adapters/activity/collector-process.js";
+import { ButlerInsight } from "../adapters/insight/butler-insight.js";
+import type { ActivityCollector } from "../ports/activity-collector.js";
+import type { InsightSource } from "../ports/insight-source.js";
 import { FileRunLogger } from "../adapters/logging/file-run-logger.js";
 import { FileWriteQueue } from "../adapters/persistence/file-write-queue.js";
 import { FileRuntimeStateStore } from "../adapters/persistence/file-runtime-state-store.js";
@@ -77,6 +81,10 @@ export interface CreateRuntimeOptions {
   readonly promptAssembler?: PromptAssembler;
   /** 执行代理（下属）实现；未提供时使用 dsh headless。 */
   readonly agentExecutor?: AgentExecutor;
+  /** 行为采集器控制；未提供时使用进程级命令控制 BehaviorCollector。 */
+  readonly activityCollector?: ActivityCollector;
+  /** 行为分析（日报/区间）；未提供时加载 butler 的分析函数。 */
+  readonly insightSource?: InsightSource;
   /** 派活时下属的工作目录；未提供时使用当前进程目录。 */
   readonly stewardWorkDir?: string;
   /** 注入统一的当前时间函数。 */
@@ -123,6 +131,10 @@ export interface RuntimeComponents {
   readonly runtimeService: RuntimeService;
   /** 管家编排服务：装工单、派活、验收、生成汇报话术。 */
   readonly stewardService: StewardService;
+  /** 行为采集器控制（启动/暂停/继续/停止）。 */
+  readonly activityCollector: ActivityCollector;
+  /** 行为分析（butler 的日报与区间回放）。 */
+  readonly insightSource: InsightSource;
   /** Runtime 对外稳定门面，供 SDK 和 UI 复用。 */
   readonly facade: RuntimeFacade;
 }
@@ -230,6 +242,9 @@ export function createRuntime(
     ...(now ? { now } : {}),
   });
   const agentExecutor = options.agentExecutor ?? new DshHeadlessExecutor();
+  // 采集与分析都是「用到才动」的组件：这里只组装，不启动进程、不读数据库。
+  const activityCollector = options.activityCollector ?? new CollectorProcess();
+  const insightSource = options.insightSource ?? new ButlerInsight();
   // 管家只负责派活和验收；工作目录显式给出，避免下属跑到别的地方。
   const stewardService = new StewardService({
     executor: agentExecutor,
@@ -271,6 +286,8 @@ export function createRuntime(
     runtimeCommandService,
     runtimeService,
     stewardService,
+    activityCollector,
+    insightSource,
     facade,
   };
 }
