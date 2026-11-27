@@ -173,6 +173,47 @@ async function handleQqCommand(
     return running;
   }
 
+  if (subcommand === "say" || subcommand.startsWith("say ")) {
+    const text = subcommand.slice("say".length).trim();
+
+    if (!text) {
+      throw new Error("用法：/qq say <要说的话>");
+    }
+
+    let running = current;
+    let temporary = false;
+
+    if (running === null) {
+      running = await startQqChannel({
+        dataDir: runtime.config.dataDir,
+        runtimeService: runtime.runtimeService,
+        sessionService: runtime.sessionService,
+        log: (level, message) => {
+          if (level !== "info") {
+            output.write(`[qq] ${message}\n`);
+          }
+        },
+      });
+
+      if (running === null) {
+        throw new Error("QQ 未绑定，先 /qq bind 扫码");
+      }
+
+      temporary = true;
+    }
+
+    await running.channel.sendToOwner(text);
+    output.write("已主动推送一条。\n");
+
+    // 临时拉起的连接发完就停，避免长期占用唯一连接把桌面端挤掉。
+    if (temporary) {
+      await running.router.stop().catch(() => undefined);
+      return null;
+    }
+
+    return running;
+  }
+
   if (subcommand === "off") {
     if (current !== null) {
       await current.router.stop().catch(() => undefined);
@@ -184,7 +225,7 @@ async function handleQqCommand(
     return null;
   }
 
-  throw new Error("用法：/qq [status|bind|off]");
+  throw new Error("用法：/qq [status|bind|say <文本>|off]");
 }
 
 /** 只显示 ID 的头尾，避免把完整 openid 打到屏幕和日志里。 */

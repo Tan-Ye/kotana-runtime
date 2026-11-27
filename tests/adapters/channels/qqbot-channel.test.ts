@@ -140,8 +140,29 @@ describe("QqBotChannel", () => {
     ]);
   });
 
-  it("连接失败时 start 抛错并记录错误", async () => {
-    const fake = createFakeBot({ failStart: true });
+  it("主动推送发给绑定人，且不带消息 ID", async () => {
+    const fake = createFakeBot();
+    const { channel } = createChannel(fake, { allowOpenid: "owner-openid" });
+
+    await channel.start();
+    await channel.sendToOwner("今天过得怎么样？");
+
+    expect(fake.sent).toEqual([
+      { target: { scope: "c2c", targetId: "owner-openid" }, content: "今天过得怎么样？" },
+    ]);
+  });
+
+  it("没有绑定人时主动推送直接报错", async () => {
+    const fake = createFakeBot();
+    const { channel } = createChannel(fake);
+
+    await channel.start();
+
+    await expect(channel.sendToOwner("hi")).rejects.toThrow(/openid/);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it("连接失败时 start 抛错并记录错误", async () => {    const fake = createFakeBot({ failStart: true });
     const { channel } = createChannel(fake);
 
     await expect(channel.start()).rejects.toThrow();

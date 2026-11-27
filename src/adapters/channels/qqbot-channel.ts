@@ -179,6 +179,25 @@ export class QqBotChannel implements ChatChannel {
     );
   }
 
+  /**
+   * 主动推送给绑定人。
+   *
+   * 不带 msgId 就是 QQ 的主动消息（没有回复窗口可依附，走平台额度）；
+   * 第一版只服务单人，所以直接拿扫码时记下的 openid 当目标。
+   */
+  async sendToOwner(text: string): Promise<void> {
+    if (this.allowOpenid === undefined) {
+      throw new Error("没有记录绑定人 openid，无法主动推送；重新 /qq bind 一次即可");
+    }
+
+    await this.send({
+      channel: this.name,
+      scope: "c2c",
+      targetId: this.allowOpenid,
+      text,
+    });
+  }
+
   private handleInbound(message: QqInboundLike): void {
     if (message.kind !== "c2c") {
       // 第一版只接私聊；群聊需要 @ 门禁，后面单独做。

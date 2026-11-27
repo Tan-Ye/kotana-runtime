@@ -94,6 +94,7 @@ export const CLI_HELP = `Kotana Runtime 本地 CLI
   /task <要做的事>      派活给下属（dsh headless），回报验收结论
   /qq status           查看 QQ 绑定与连接状态
   /qq bind             扫码绑定 QQ 机器人并启动私聊通道
+  /qq say <文本>        主动给绑定人推一条 QQ 消息
   /qq off              解绑 QQ 并停止通道
   /exit                 退出 CLI
 
