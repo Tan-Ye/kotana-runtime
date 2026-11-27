@@ -26,7 +26,7 @@ Provider 的通用运行配置由 `ProviderConfig` 表示，当前支持以下�
 `ProviderRequest` 当前包含：
 
 - `messages`：Kotana 的规范化消息
-- `tools`：当前允许模型使用的工具定义
+- `tools`：工具定义（协议字段保留，当前 Runtime 不再传；工具调度已在瘦身第 2 批移除）
 - `temperature`：生成随机性提示
 - `maxTokens`：输出长度提示
 - `metadata`：调用关联信息
@@ -39,23 +39,20 @@ Provider 可以忽略无法映射到自身 API 的可选字段，但不能改变
 `ProviderResponse` 当前包含：
 
 - `content`：模型文本内容
-- `toolCalls`：规范化的工具调用
+- `toolCalls`：规范化的工具调用（协议字段保留，当前 Runtime 不消费）
 - `finishReason`：本轮结束原因
 - `usage`：可选的 token 统计
 - `providerMetadata`：可选的供应商附加信息
 
 只有工具调用时，`content` 才允许为空字符串。
 
-## 工具调用
+## 工具调用（已停用）
 
-Provider 只负责返回模型要求调用的工具，不负责执行工具。
-执行流程由后续的 `ToolDispatcher` 负责：
+Provider 协议层仍保留 `tools` 与 `toolCalls` 类型，DeepSeek 适配器也仍能解析它们；但 Runtime 侧已不再启用工具循环，也不再传 `tools`。
 
-```text
-Provider → ToolDispatcher → SkillRegistry → Tool 执行
-```
+需要读写文件或跑命令时，走派活：`StewardService` → `DshHeadlessExecutor` → `dsh headless`，由下属自己带沙箱与 fail-closed 策略，见 [steward-orchestration.md](steward-orchestration.md)。
 
-Provider 不得直接访问文件、执行命令或修改任务状态。DeepSeek 适配器只负责 HTTP 协议转换，工具仍由 Runtime 的 ToolDispatcher 执行。
+Provider 不得直接访问文件、执行命令或修改任务状态。DeepSeek 适配器只负责 HTTP 协议转换。
 
 ## 错误原则
 
@@ -73,7 +70,7 @@ Provider 接口属于 Runtime 内部端口。
 Provider 可以实现可选的 `stream()` 方法，返回模型无关的异步事件流：
 
 - `text.delta`：文本增量
-- `tool-call.delta`：工具调用增量
+- `tool-call.delta`：工具调用增量（协议保留，当前 Runtime 不消费）
 - `completed`：聚合后的完整响应
 
 DeepSeek 适配器通过 SSE 解析流式文本和工具调用。流式响应一旦产生增量，
@@ -112,6 +109,6 @@ DeepSeek 适配器通过 SSE 解析流式文本和工具调用。流式响应一
 尚未完成：
 
 - 流式响应与 Runtime 会话消息的实时 UI 推送
-- RuntimeService 已接入文本流式输出和工具调用后的多轮继续生成；流式工具调用增量会在 Runtime 边界聚合后执行
+- RuntimeService 已接入文本流式输出；工具调用循环已移除，不再有多轮工具继续生成
 - Provider 全局并发配额和供应商级动态限流
 

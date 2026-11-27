@@ -18,11 +18,11 @@ Kotana 的定位变了：从「会聊天的人」变成「管家 / 领导」。
 
 | 文件 | 回答的问题 | 状态 |
 | --- | --- | --- |
-| [01-task-sources.md](01-task-sources.md) | 任务从哪来？怎么统一成一个积压队列 | 草案 |
-| [02-capability-catalog.md](02-capability-catalog.md) | 有哪些下属？各自能干什么、不能干什么、要多久 | 草案 |
-| [03-work-order.md](03-work-order.md) | 派活时怎么说清楚？工单长什么样 | 草案 |
-| [04-acceptance-and-reporting.md](04-acceptance-and-reporting.md) | 怎么验收？出问题怎么向上报 | 草案 |
-| [05-credentials-and-permissions.md](05-credentials-and-permissions.md) | 凭据从哪来？危险操作怎么管 | 草案 |
+| [01-task-sources.md](01-task-sources.md) | 任务从哪来？怎么统一成一个积压队列 | 部分落地：`StewardTask` 与 `StewardService.submit()` 已实现；watch / schedule 自动产任务未接 |
+| [02-capability-catalog.md](02-capability-catalog.md) | 有哪些下属？各自能干什么、不能干什么、要多久 | 部分落地：`AgentExecutor` 端口 + `DshHeadlessExecutor` 已实现，butler 三命令仍是本地直调 |
+| [03-work-order.md](03-work-order.md) | 派活时怎么说清楚？工单长什么样 | 已落地：`buildWorkOrder()` 生成七段工单 |
+| [04-acceptance-and-reporting.md](04-acceptance-and-reporting.md) | 怎么验收？出问题怎么向上报 | 部分落地：`classifyHeadlessResult()` 判 done/failed/needs-approval/timed-out；向上播报未接 |
+| [05-credentials-and-permissions.md](05-credentials-and-permissions.md) | 凭据从哪来？危险操作怎么管 | 部分落地：fail-closed 已由 headless 保证；凭据仍需手动 export |
 
 ## 与现有资产的关系
 
@@ -34,4 +34,4 @@ Kotana 的定位变了：从「会聊天的人」变成「管家 / 领导」。
 
 ## 状态
 
-五份契约都是草案，随实现演进。修改时保持「铁律」不变，只改实现细节。
+五份契约随实现演进。已经落地的部分写在上面表格的「状态」列里，代码入口见 [../architecture/steward-orchestration.md](../architecture/steward-orchestration.md) 和 [../architecture/overview.md](../architecture/overview.md)。修改时保持「铁律」不变，只改实现细节。

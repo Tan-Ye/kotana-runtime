@@ -2,7 +2,9 @@
 
 ## 项目目标
 
-Kotana 是一个本地优先、模型解耦、支持长期记忆、模式切换和可插拔技能的个人智能体运行时。
+Kotana 是一个本地优先、模型解耦、有长期记忆和人格的个人管家运行时。
+
+它的定位是「派活的人」：接收任务、判断派给哪个下属、生成工单、等结果、验收、汇报。它自己不执行有外部副作用的动作——读写文件、跑命令这类事派给 `dsh headless`。
 
 当前第一阶段只实现本地运行时，不接入 QQ、抖音和 B 站。
 
@@ -97,18 +99,15 @@ NODE_OPTIONS="--require <仓库绝对路径>/.kotana-dev/scripts/vitest-sandbox.
 - 本地 JSON FileSessionStore 和 FileMemoryStore
 - Provider 端口
 - FakeProvider 离线适配器
-- Skill、SkillRegistry 和 InMemorySkillRegistry
-- ToolDispatcher 和工具参数 Schema 注册校验
-- RuntimeService 基础交互编排
+- RuntimeService 基础交互编排（单轮：读记忆 → 调 Provider → 存消息 → 执行命令）
 - RunLogger 端口和本地 JSONL 日志实现
 - RuntimeState 领域快照、端口和本地 JSON 存储
 - ModeTaskService 模式和任务状态应用服务
 - RuntimeService 读取 ModeTaskService 的运行上下文
 - Provider 应用命令提案模型
 - RuntimeCommand 已支持 memory.create、memory.update 和 memory.archive 提案
-- RuntimeCommandService 命令审批和执行服务
-- RuntimeCommandService 已接入 memory.create、memory.update 和 memory.archive 执行
-- RuntimeService 可选接入命令审批、执行和生命周期日志
+- RuntimeCommandService 命令执行服务（无审批，直接执行）
+- RuntimeService 可选接入命令执行和生命周期日志
 - RuntimeService 接入本地 active 记忆上下文
 - 长期保留的「聊天」会话使用固定 ID `kotana-companion`，与工作会话分离且不注入工作任务上下文
 - MemoryService 负责通过领域规则管理记忆的创建、更新、归档和查询
@@ -120,28 +119,21 @@ NODE_OPTIONS="--require <仓库绝对路径>/.kotana-dev/scripts/vitest-sandbox.
 - DeepSeek 网络错误、429 和 5xx 的指数退避重试
 - Provider 请求限流和 DeepSeek SSE 流式响应
 - createRuntime 统一组装本地 Runtime 依赖
-- LocalCommandApprover 本地确定性命令审批策略
-- 工具调用具备注册时超时/权限校验、运行时超时和取消边界
 - 默认文件适配器共享 FileWriteQueue，文件写入按提交顺序串行化
-- `kotana cli` 顶层 CLI 入口和本地交互式审批
+- `kotana cli` 顶层 CLI 入口
 - CLI 已消费 Runtime 流式入口，文本增量会实时写入终端
 
 - RuntimeService 已提供无工具文本流式入口 `runStream()`，完成后持久化 assistant 消息和运行日志
-- RuntimeService 已支持流式工具调用增量聚合、工具执行和后续 Provider 轮次
 - RuntimeService 已统一处理流式取消、中途失败和调用方提前关闭，并记录 `run.cancelled` / `run.failed` 终态
-- PromptAssembler 把人格、模式、记忆、任务和技能装配成系统提示，由 RuntimeService 在每次调用 Provider 前生成
-- 技能支持本地文件存储（`<dataDir>/skills/*.json`）、按模式生效和增删；文件技能只携带指令正文，不声明可执行工具
-- SDK 与桌面宿主已接通 `skill.create` / `skill.remove`，界面可在设置面板查看、添加和删除技能
+- PromptAssembler 把人格、模式、记忆和任务装配成系统提示，由 RuntimeService 在每次调用 Provider 前生成
 - 任务支持恢复检查点：`Task.checkpoint` 记录「做到哪了」，暂停时写入，恢复后保留，并进入系统提示
 - 设置面板提供运行日志视图，通过 `logs.query` 只读展示最近的运行事件
 - 记忆检索走 `MemoryRanker` 端口，默认 `TopicMemoryRanker` 按主题词重叠打分；设置 `KOTANA_EMBEDDING_PROVIDER=siliconflow` 后改用 `EmbeddingMemoryRanker`，调用 `BAAI/bge-m3` 取向量并按余弦相似度排序
 - 嵌入能力走 `EmbeddingProvider` 端口，`SiliconFlowEmbeddingProvider` 是当前唯一适配器；网络失败时退回主题词排序并写 `memory.rank.degraded` 日志，原始记忆仍是本地 JSON 文件，向量不落盘
 - 默认人格（`src/domain/persona.ts` 的 `DEFAULT_PERSONA`）有 7 句性格描述，`PromptAssembler` 在没有注入 persona 时使用它；`PersonaService` / `FilePersonaStore` 已实现但尚未接进 `create-runtime.ts`，所以 `persona/profile.json` 目前不生效
 - 桌宠碎碎念由 Kotana 自己调度：`PetChatterService` 在桌宠启动后随机等 3–8 分钟说一句，每 4 句让模型按人格现编一句；`KOTANA_PET_CHATTER=off` 可关闭，间隔与频率可用 `KOTANA_PET_CHATTER_MIN_MS` / `MAX_MS` / `EVERY` 覆盖
-- MCP 接入：`src/ports/mcp-client.ts` 定义客户端端口，适配器自实现零依赖 JSON-RPC 2.0，支持 stdio（子进程逐行 JSON）与 Streamable HTTP（POST + SSE）；配置存在 `<dataDir>/mcp/servers.json`（`KOTANA_MCP_CONFIG` 可覆盖）
-- `McpService` 在宿主启动后异步连接所有 `enabled` 服务器，单个失败只标记自己，不阻塞桌面或 CLI 启动；每个服务器注册成一个技能 `mcp:<id>`，工具名统一为 `mcp__<id>__<tool>`
-- MCP 权限只做服务器级白名单：`allowedPermissions` 未覆盖的工具直接跳过注册（缺省只允许 `safe`，未声明只读的工具至少需要 process 或 network）
-- MCP 工具结果只取 `content[].text`，超过 16 KB 截断并标注 `[truncated]`，返回前明确标注为不可信外部数据；连接、发现、失败、断开与工具失败都会写运行日志（`mcp.*`）
+- 管家编排：`src/ports/agent-executor.ts` 定义下属端口（`AgentTask` / `AgentResult` / `AgentExecutor`），`src/adapters/execution/dsh-headless-executor.ts` 用 `dsh headless --json` 派活，`src/application/steward-service.ts` 负责生成工单、验收结果、把结论变成一句话
+- CLI `/task <要做的事>` 已能端到端派活（`--work-dir` 指定下属工作目录，约 8 秒返回结论）
 
 ## SDK/UI 当前实现补充
 
@@ -152,16 +144,18 @@ NODE_OPTIONS="--require <仓库绝对路径>/.kotana-dev/scripts/vitest-sandbox.
 - `web/src/lib/ipc.ts` 统一检查 `window.__TAURI_INTERNALS__.invoke`，普通浏览器打开时显示说明页，不再抛 `reading invoke`。
 - 形象与配色跟随当前模型：`web/src/lib/persona.ts` 把 Provider 映射成 `PersonaId`，写入根元素 `data-persona`；`web/src/index.css` 用 `[data-persona="…"]` 覆盖颜色 token 与 `--whale-*`，矢量鲸鱼靠这些变量换色。新增模型时加一条映射 + 一段变量块即可，不要在各组件里写死颜色。
 - 人格立绘由 `web/src/components/persona-avatar.tsx` 决定：有图就用 `web/public/personas/<persona>.png`，没有或加载失败回退 `WhaleAvatar`。第三方立绘必须把署名与授权写进 `web/public/personas/CREDITS.md`，注明作者、仓库、许可和你做的修改。
-- 任务、记忆、技能、日志、模型设置统一收进左下角「设置」入口打开的 `web/src/components/settings.tsx`（对话框 + 左侧分区导航），不再占用右侧一栏；`store` 对应字段是 `settingsOpen` / `settingsSection`，方法 `openSettings()` / `closeSettings()` / `setSettingsSection()`。
-- 设置面板的「MCP」分区（`McpPanel`）直接展示服务器状态、工具数与失败原因，可启停、重启，并用 JSON 编辑整份配置；对应 `store` 字段是 `mcpServers` / `mcpConfigText` / `mcpBusy`，操作走 SDK 的 `listMcpServers` / `getMcpConfig` / `saveMcpConfig` / `restartMcpServer` / `setMcpServerEnabled`。
+- 任务、记忆、日志、模型设置统一收进左下角「设置」入口打开的 `web/src/components/settings.tsx`（对话框 + 左侧分区导航），不再占用右侧一栏；`store` 对应字段是 `settingsOpen` / `settingsSection`，方法 `openSettings()` / `closeSettings()` / `setSettingsSection()`。
 - 会话行显示「消息数 + 相对时间」（`web/src/lib/format.ts` 的 `formatRelative`），不显示恒为真的「进行中」；只有 `status === "closed"` 才值得提示。
-- 第一阶段只开放休闲模式：界面不再提供模式切换，`ModeBadge` 已移除，技能创建固定 `modes: ["leisure"]`，运行模式只在设置面板里只读展示。
+- 第一阶段只开放休闲模式：界面不再提供模式切换，`ModeBadge` 已移除，运行模式只在设置面板里只读展示。
 - Provider API Key 只存在于进程内配置对象，SDK 只返回 `hasApiKey`，不返回密钥。
 - 应用图标（`src-tauri/icons/`）是 DeepSeek 蓝鲸标志的蓝底白鲸版本，网页 favicon 在 `web/public/brand/`；要整体换图标用 `pnpm tauri icon <1024 png>` 重新生成，不要手改单个尺寸。
 
 ## 当前未实现
 
 - Provider 设置的系统密钥环持久化。
+- 界面派活入口（`RuntimeFacade.dispatchTask` 已通，界面未接）。
+- watch 自动派单（butler 观察到异常后自动交给管家）。
+- 派发记录落盘（`<dataDir>/steward/*.jsonl`）。
 
 ## Tauri 当前实现补充
 
