@@ -43,6 +43,7 @@
     "@tauri-apps/api": "^2.8.0",
     "@tauri-apps/cli": "^2.8.0",
     "@types/node": "^22.10.2",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.2.0",
@@ -74,5 +75,11 @@
       "types": "./dist/sdk/index.d.ts",
       "import": "./dist/sdk/index.js"
     }
+  },
+  "dependencies": {
+    "@tencent-connect/qqbot-connector": "^1.2.0",
+    "@tencent-connect/qqbot-nodejs": "^1.0.6",
+    "@ty-toolbox/pet": "^0.1.0",
+    "qrcode": "^1.5.4"
   }
 }

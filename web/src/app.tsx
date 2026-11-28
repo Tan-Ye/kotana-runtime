@@ -1,12 +1,12 @@
 import { Menu, Moon, Sun } from "lucide-react";
 import { useEffect } from "react";
-import { ApprovalTray } from "@/components/approval";
 import { Composer } from "@/components/composer";
 import { SettingsDialog } from "@/components/settings";
 import { Sidebar } from "@/components/sidebar";
 import { Transcript } from "@/components/transcript";
 import { Button } from "@/components/ui/button";
 import { formatClock, sessionTitle } from "@/lib/format";
+import { isCompanionSession } from "../../src/domain/session.js";
 import { useKotanaSnapshot } from "@/lib/store";
 import { useStore } from "@/lib/store-context";
 
@@ -26,7 +26,6 @@ export function App() {
         <Header />
         <Banners />
         <Transcript />
-        <ApprovalTray />
         <Composer />
       </div>
       <SettingsDialog />
@@ -58,7 +57,9 @@ function Header() {
         </h1>
         <p className="truncate text-[12px] text-muted-foreground">
           {session
-            ? `${session.messages.length} 条消息 · 更新于 ${formatClock(session.updatedAt)}`
+            ? isCompanionSession(session)
+              ? `${session.messages.length} 条消息 · 与 Kotana 的一对一聊天`
+              : `${session.messages.length} 条消息 · 更新于 ${formatClock(session.updatedAt)}`
             : "发一句话就会创建本地会话"}
         </p>
       </div>

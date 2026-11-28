@@ -3,18 +3,19 @@ import type { Mode } from "../domain/mode.js";
 import type { CreateRuntimeCommandInput, RuntimeCommand } from "../domain/runtime-command.js";
 import type { RuntimeState } from "../domain/runtime-state.js";
 import type { CreateSessionInput, Session } from "../domain/session.js";
-import type { CreateSkillInput } from "../domain/skill.js";
 import type { CreateTaskInput, Task } from "../domain/task.js";
 import type { RunLogEvent } from "../domain/run-log.js";
 import type { RunLogFilter } from "../ports/run-logger.js";
 import type {
   PetCompanionStatus,
   PetSayOptions,
+  PetSettings,
+  PetUpdateInfo,
+  PetUpdateResult,
   PetWorkState,
-} from "../ports/pet-companion.js";
-import type { PetUpdateInfo, PetUpdateResult } from "../ports/pet-updater.js";
-import type { PetSettings } from "../ports/pet-settings.js";
+} from "@ty-toolbox/pet";
 import type { RuntimeCommandExecutionResult } from "../application/runtime-command-service.js";
+import type { StewardReport, StewardTaskInput } from "../application/steward-service.js";
 import type {
   ChatInput,
   ChatResult,
@@ -51,8 +52,7 @@ export class KotanaClient {
   }
 
   /** 创建一个可以由 UI 主动取消的聊天句柄。 */
-  startChat(input: Omit<ChatInput, "signal"> & { signal?: AbortSignal }): ChatRunHandle {
-    const controller = new AbortController();
+  startChat(input: Omit<ChatInput, "signal"> & { signal?: AbortSignal }): ChatRunHandle {    const controller = new AbortController();
     let detach: () => void = () => undefined;
 
     if (input.signal) {
@@ -86,6 +86,10 @@ export class KotanaClient {
 
   createSession(input: CreateSessionInput = {}): Promise<Session> {
     return this.transport.createSession(input);
+  }
+
+  getOrCreateCompanionSession(): Promise<Session> {
+    return this.transport.getOrCreateCompanionSession();
   }
 
   getSession(sessionId: string): Promise<Session | null> {
@@ -156,6 +160,11 @@ export class KotanaClient {
     return this.transport.resumeTask(taskId);
   }
 
+  /** 把任务派给下属执行，返回验收结论与汇报话术。 */
+  dispatchTask(input: StewardTaskInput): Promise<StewardReport> {
+    return this.transport.dispatchTask(input);
+  }
+
   createCommand(input: CreateRuntimeCommandInput): RuntimeCommand {
     return this.transport.createCommand(input);
   }
@@ -166,22 +175,6 @@ export class KotanaClient {
 
   queryLogs(filter?: RunLogFilter): Promise<readonly RunLogEvent[]> {
     return this.transport.queryLogs(filter);
-  }
-
-  listSkills() {
-    return this.transport.listSkills();
-  }
-
-  listTools() {
-    return this.transport.listTools();
-  }
-
-  createSkill(input: CreateSkillInput) {
-    return this.transport.createSkill(input);
-  }
-
-  removeSkill(name: string) {
-    return this.transport.removeSkill(name);
   }
 
   getPetStatus(): Promise<PetCompanionStatus> {

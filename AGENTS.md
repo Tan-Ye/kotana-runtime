@@ -2,7 +2,9 @@
 
 ## 项目目标
 
-Kotana 是一个本地优先、模型解耦、支持长期记忆、模式切换和可插拔技能的个人智能体运行时。
+Kotana 是一个本地优先、模型解耦、有长期记忆和人格的个人管家运行时。
+
+它的定位是「派活的人」：接收任务、判断派给哪个下属、生成工单、等结果、验收、汇报。它自己不执行有外部副作用的动作——读写文件、跑命令这类事派给 `dsh headless`。
 
 当前第一阶段只实现本地运行时，不接入 QQ、抖音和 B 站。
 
@@ -46,6 +48,7 @@ runtime → application/ports/adapters/domain
 - 原始文件是事实来源，索引和缓存只能是派生数据。
 - 重要领域状态必须可以从本地文件恢复。
 - 会话、任务、记忆和运行日志不能只存在于模型上下文中。
+- 长期聊天会话必须持久化，不能因为新建工作会话或应用重启而丢失。
 - 持久化文件应带有 schema 版本，便于未来迁移。
 - 不要静默吞掉数据损坏错误。
 
@@ -96,19 +99,17 @@ NODE_OPTIONS="--require <仓库绝对路径>/.kotana-dev/scripts/vitest-sandbox.
 - 本地 JSON FileSessionStore 和 FileMemoryStore
 - Provider 端口
 - FakeProvider 离线适配器
-- Skill、SkillRegistry 和 InMemorySkillRegistry
-- ToolDispatcher 和工具参数 Schema 注册校验
-- RuntimeService 基础交互编排
+- RuntimeService 基础交互编排（单轮：读记忆 → 调 Provider → 存消息 → 执行命令）
 - RunLogger 端口和本地 JSONL 日志实现
 - RuntimeState 领域快照、端口和本地 JSON 存储
 - ModeTaskService 模式和任务状态应用服务
 - RuntimeService 读取 ModeTaskService 的运行上下文
 - Provider 应用命令提案模型
 - RuntimeCommand 已支持 memory.create、memory.update 和 memory.archive 提案
-- RuntimeCommandService 命令审批和执行服务
-- RuntimeCommandService 已接入 memory.create、memory.update 和 memory.archive 执行
-- RuntimeService 可选接入命令审批、执行和生命周期日志
+- RuntimeCommandService 命令执行服务（无审批，直接执行）
+- RuntimeService 可选接入命令执行和生命周期日志
 - RuntimeService 接入本地 active 记忆上下文
+- 长期保留的「聊天」会话使用固定 ID `kotana-companion`，与工作会话分离且不注入工作任务上下文
 - MemoryService 负责通过领域规则管理记忆的创建、更新、归档和查询
 - SessionService 负责会话的创建、读取、列表和关闭
 - ProviderConfig 负责解析模型无关的 Provider 运行配置
@@ -118,24 +119,21 @@ NODE_OPTIONS="--require <仓库绝对路径>/.kotana-dev/scripts/vitest-sandbox.
 - DeepSeek 网络错误、429 和 5xx 的指数退避重试
 - Provider 请求限流和 DeepSeek SSE 流式响应
 - createRuntime 统一组装本地 Runtime 依赖
-- LocalCommandApprover 本地确定性命令审批策略
-- 工具调用具备注册时超时/权限校验、运行时超时和取消边界
 - 默认文件适配器共享 FileWriteQueue，文件写入按提交顺序串行化
-- `kotana cli` 顶层 CLI 入口和本地交互式审批
+- `kotana cli` 顶层 CLI 入口
 - CLI 已消费 Runtime 流式入口，文本增量会实时写入终端
 
 - RuntimeService 已提供无工具文本流式入口 `runStream()`，完成后持久化 assistant 消息和运行日志
-- RuntimeService 已支持流式工具调用增量聚合、工具执行和后续 Provider 轮次
 - RuntimeService 已统一处理流式取消、中途失败和调用方提前关闭，并记录 `run.cancelled` / `run.failed` 终态
-- PromptAssembler 把人格、模式、记忆、任务和技能装配成系统提示，由 RuntimeService 在每次调用 Provider 前生成
-- 技能支持本地文件存储（`<dataDir>/skills/*.json`）、按模式生效和增删；文件技能只携带指令正文，不声明可执行工具
-- SDK 与桌面宿主已接通 `skill.create` / `skill.remove`，界面可在设置面板查看、添加和删除技能
+- PromptAssembler 把人格、模式、记忆和任务装配成系统提示，由 RuntimeService 在每次调用 Provider 前生成
 - 任务支持恢复检查点：`Task.checkpoint` 记录「做到哪了」，暂停时写入，恢复后保留，并进入系统提示
 - 设置面板提供运行日志视图，通过 `logs.query` 只读展示最近的运行事件
 - 记忆检索走 `MemoryRanker` 端口，默认 `TopicMemoryRanker` 按主题词重叠打分；设置 `KOTANA_EMBEDDING_PROVIDER=siliconflow` 后改用 `EmbeddingMemoryRanker`，调用 `BAAI/bge-m3` 取向量并按余弦相似度排序
 - 嵌入能力走 `EmbeddingProvider` 端口，`SiliconFlowEmbeddingProvider` 是当前唯一适配器；网络失败时退回主题词排序并写 `memory.rank.degraded` 日志，原始记忆仍是本地 JSON 文件，向量不落盘
 - 默认人格（`src/domain/persona.ts` 的 `DEFAULT_PERSONA`）有 7 句性格描述，`PromptAssembler` 在没有注入 persona 时使用它；`PersonaService` / `FilePersonaStore` 已实现但尚未接进 `create-runtime.ts`，所以 `persona/profile.json` 目前不生效
 - 桌宠碎碎念由 Kotana 自己调度：`PetChatterService` 在桌宠启动后随机等 3–8 分钟说一句，每 4 句让模型按人格现编一句；`KOTANA_PET_CHATTER=off` 可关闭，间隔与频率可用 `KOTANA_PET_CHATTER_MIN_MS` / `MAX_MS` / `EVERY` 覆盖
+- 管家编排：`src/ports/agent-executor.ts` 定义下属端口（`AgentTask` / `AgentResult` / `AgentExecutor`），`src/adapters/execution/dsh-headless-executor.ts` 用 `dsh headless --json` 派活，`src/application/steward-service.ts` 负责生成工单、验收结果、把结论变成一句话
+- CLI `/task <要做的事>` 已能端到端派活（`--work-dir` 指定下属工作目录，约 8 秒返回结论）
 
 ## SDK/UI 当前实现补充
 
@@ -146,15 +144,18 @@ NODE_OPTIONS="--require <仓库绝对路径>/.kotana-dev/scripts/vitest-sandbox.
 - `web/src/lib/ipc.ts` 统一检查 `window.__TAURI_INTERNALS__.invoke`，普通浏览器打开时显示说明页，不再抛 `reading invoke`。
 - 形象与配色跟随当前模型：`web/src/lib/persona.ts` 把 Provider 映射成 `PersonaId`，写入根元素 `data-persona`；`web/src/index.css` 用 `[data-persona="…"]` 覆盖颜色 token 与 `--whale-*`，矢量鲸鱼靠这些变量换色。新增模型时加一条映射 + 一段变量块即可，不要在各组件里写死颜色。
 - 人格立绘由 `web/src/components/persona-avatar.tsx` 决定：有图就用 `web/public/personas/<persona>.png`，没有或加载失败回退 `WhaleAvatar`。第三方立绘必须把署名与授权写进 `web/public/personas/CREDITS.md`，注明作者、仓库、许可和你做的修改。
-- 界面只有两栏：左侧会话栏 + 中间对话区。任务、记忆、技能、日志、模型设置统一收进左下角「设置」入口打开的 `web/src/components/settings.tsx`（对话框 + 左侧分区导航），不再占用右侧一栏；`store` 对应字段是 `settingsOpen` / `settingsSection`，方法 `openSettings()` / `closeSettings()` / `setSettingsSection()`。
+- 任务、记忆、日志、模型设置统一收进左下角「设置」入口打开的 `web/src/components/settings.tsx`（对话框 + 左侧分区导航），不再占用右侧一栏；`store` 对应字段是 `settingsOpen` / `settingsSection`，方法 `openSettings()` / `closeSettings()` / `setSettingsSection()`。
 - 会话行显示「消息数 + 相对时间」（`web/src/lib/format.ts` 的 `formatRelative`），不显示恒为真的「进行中」；只有 `status === "closed"` 才值得提示。
-- 第一阶段只开放休闲模式：界面不再提供模式切换，`ModeBadge` 已移除，技能创建固定 `modes: ["leisure"]`，运行模式只在设置面板里只读展示。
+- 第一阶段只开放休闲模式：界面不再提供模式切换，`ModeBadge` 已移除，运行模式只在设置面板里只读展示。
 - Provider API Key 只存在于进程内配置对象，SDK 只返回 `hasApiKey`，不返回密钥。
 - 应用图标（`src-tauri/icons/`）是 DeepSeek 蓝鲸标志的蓝底白鲸版本，网页 favicon 在 `web/public/brand/`；要整体换图标用 `pnpm tauri icon <1024 png>` 重新生成，不要手改单个尺寸。
 
 ## 当前未实现
 
 - Provider 设置的系统密钥环持久化。
+- 界面派活入口（`RuntimeFacade.dispatchTask` 已通，界面未接）。
+- watch 自动派单（butler 观察到异常后自动交给管家）。
+- 派发记录落盘（`<dataDir>/steward/*.jsonl`）。
 
 ## Tauri 当前实现补充
 
@@ -173,19 +174,19 @@ NODE_OPTIONS="--require <仓库绝对路径>/.kotana-dev/scripts/vitest-sandbox.
 - Kotana 只有一个 WebView（主窗口，`capabilities/default.json` 的 windows 只有 `["main"]`）；内置的大肥鱼悬浮窗已删除，形象改由外部桌宠 dsh-pet 承担。
 - `kotana_app_exit` 仍保留给前端做「退出 Kotana」，托盘菜单不再有「显示/隐藏大肥鱼」一项。
 - NSIS 卸载钩子在 `src-tauri/nsis-hooks.nsh`：升级时什么都不删，用户勾选清除时只删白名单（`$INSTDIR\data` 与旧版 WebView2 缓存目录），任何情况下都不 `RmDir /r "$INSTDIR"`。
-- 托盘常驻（`create_tray`，id `kotana-tray`）：菜单是「打开主界面 / 退出 Kotana」，左键单击回到主窗口；图标复用 `app.default_window_icon()`，不需要 `image-png` 特性。
-- 主窗口的 `CloseRequested` 被接管：一律 `prevent_close()` + `hide()`（关窗只是收起），真正退出只能走托盘菜单；否则销毁主窗口后「打开主界面」会没有目标。
+- 托盘常驻（`create_tray`，id `kotana-tray`）：菜单是「打开主界面 / 退出 Kotana」，左键单击回到主窗口；图标优先复用 exe 内嵌的 `app.default_window_icon()`，取不到时回退到 `include_bytes!("../icons/32x32.png")`（因此 `tauri` 启用 `image-png` 特性）。`TrayIcon` 句柄交给 `app.manage()` 长期持有；创建结果、图标来源与 `set_visible` 结果写入 `<dataDir>/runtime/tray.log`，托盘不可见时先看这个文件。
+- 主窗口的 `CloseRequested` 被接管：托盘就绪时 `prevent_close()` + `hide()`（关窗只是收起），真正退出只能走托盘菜单；托盘创建失败时不再拦截关闭，避免窗口藏起来后无法唤回。
 - 开机自启写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Kotana` 值，命令 `kotana_autostart_get` / `kotana_autostart_set`；开发构建下 `set` 直接返回错误（`target/debug/kotana.exe` 没有写注册表的意义）。
 - 界面「设置」面板有开机自启开关（`web/src/lib/autostart.ts`）。
 
 ### 外部桌宠（dsh-pet）
 
-- 外部桌宠走 `src/ports/pet-companion.ts` 端口，默认实现是 `src/adapters/pet/dsh-pet-companion.ts`。传输方式是通过随机调试端口在 dsh-pet 自己的渲染页里 `fetch` `/dsh-pet-7340` 的写接口（令牌由它自己的 `installDesktopAuth` 注入页面），Kotana 只负责「取锁 → 广播台词 → 释放锁」；台词、人设与记忆始终由 Kotana 生成，不读对方的素材与记忆。
+- 外部桌宠集成层已抽成 npm 包 `@ty-toolbox/pet`（`package.json` 的 dependencies，`^0.1.0`）；本仓库不再保留 `src/ports/pet-*`、`src/adapters/pet/*`、`src/application/pet-*` 副本，端口与实现都从包导入（`PetCompanion` / `DshPetCompanion`）。传输方式是通过随机调试端口在 dsh-pet 自己的渲染页里 `fetch` `/dsh-pet-7340` 的写接口（令牌由它自己的 `installDesktopAuth` 注入页面），Kotana 只负责「取锁 → 广播台词 → 释放锁」；台词、人设与记忆始终由 Kotana 生成，不读对方的素材与记忆。
 - 桌宠程序路径的优先级：`KOTANA_PET_EXE`（显式覆盖）> `<dataDir>/pet/companion.json` 的 `exePath` > `<dataDir>/pet/current.json`（已安装的更新版本）> `KOTANA_PET_BUNDLED_EXE`（Rust 解析随包目录后传给 Node）。安装包通过 `bundle.resources` 带上 `../dsh-pet-0.4.9-win-x64`，运行时落在 `resources/_up_/dsh-pet-0.4.9-win-x64/dsh-pet.exe`；开发时直接读仓库根目录的同名文件夹。该目录已被 `.gitignore` 忽略，不入库。
-- 桌宠更新：dsh-pet 自己**没有**更新接口，Kotana 从 GitHub Releases 取版本（`src/ports/pet-updater.ts` + `src/adapters/pet/dsh-pet-updater.ts`，默认 `releases/latest`、资产名 `dsh-pet-win-x64.zip`；可用 `KOTANA_PET_UPDATE_API` 指向镜像接口）。下载解压到 `<dataDir>/pet/versions/<版本>/`，再写 `<dataDir>/pet/current.json`（`{ schemaVersion, type: "pet-install", version, exePath, installedAt }`）并调用 `PetCompanion.reconfigure()`；**绝不写安装目录**，所以更新不需要管理员权限。
-- 桌宠启动不做健康检查：它是别人的程序，我们只管拉起进程（`--port` 与随机 `--remote-debugging-port`），拉起后只观察 1.5 秒确认没有立刻崩溃，然后就认为「已拉起」，加载多久由它自己决定。绿色版是 Electron 应用、写接口要求渲染端令牌，所以 Kotana 不用 HTTP 直连：真实端口在它页面 `configUrl` 里，`say/work/play` 通过调试端口在它自己的渲染页里 `fetch`（令牌由 dsh-pet 的 `installDesktopAuth` 自动补），见 `src/adapters/pet/cdp.ts`。`--port` 仍被它忽略（日志里的启动横幅固定写 3080），别拿它当真实端口。
+- 桌宠更新：dsh-pet 自己**没有**更新接口，Kotana 从 GitHub Releases 取版本（包内 `DshPetUpdater`，默认 `releases/latest`、资产名 `dsh-pet-win-x64.zip`；可用 `KOTANA_PET_UPDATE_API` 指向镜像接口）。下载解压到 `<dataDir>/pet/versions/<版本>/`，再写 `<dataDir>/pet/current.json`（`{ schemaVersion, type: "pet-install", version, exePath, installedAt }`）并调用 `PetCompanion.reconfigure()`；**绝不写安装目录**，所以更新不需要管理员权限。
+- 桌宠启动不做健康检查：它是别人的程序，我们只管拉起进程（`--port` 与随机 `--remote-debugging-port`），拉起后只观察 1.5 秒确认没有立刻崩溃，然后就认为「已拉起」，加载多久由它自己决定。绿色版是 Electron 应用、写接口要求渲染端令牌，所以 Kotana 不用 HTTP 直连：真实端口在它页面 `configUrl` 里，`say/work/play` 通过调试端口在它自己的渲染页里 `fetch`（令牌由 dsh-pet 的 `installDesktopAuth` 自动补），见包内 `cdp` 模块（`evaluatePetPage` / `findPetPage`）。`--port` 仍被它忽略（日志里的启动横幅固定写 3080），别拿它当真实端口。
 - Kotana 自己记 `<dataDir>/pet/owned.json`（`{schemaVersion,pid,debugPort,port,startedAt}`）：启动前先认领这个 pid，活着就不再拉起第二只；宿主重启后也靠它恢复「运行中」和真实端口。
-- 碎碎念由 Kotana 自己调度（dsh-pet 不支持）：`src/application/pet-chatter-service.ts` 在桌宠启动后随机等 3–8 分钟说一句，大多用本地台词池 `PET_CHATTER_LINES`，每 4 句让模型按当前人格现编一句；连续失败 3 次或桌宠退出就停。环境变量 `KOTANA_PET_CHATTER=off` 关闭，`KOTANA_PET_CHATTER_MIN_MS` / `MAX_MS` / `EVERY` 可调间隔与模型频率。
+- 碎碎念由 Kotana 自己调度（dsh-pet 不支持）：包内 `PetChatterService` 在桌宠启动后随机等 3–8 分钟说一句，大多用本地台词池 `PET_CHATTER_LINES`，每 4 句让模型按当前人格现编一句；连续失败 3 次或桌宠退出就停。环境变量 `KOTANA_PET_CHATTER=off` 关闭，`KOTANA_PET_CHATTER_MIN_MS` / `MAX_MS` / `EVERY` 可调间隔与模型频率。
 - 启动前会检查 `<桌宠目录>/resources/app.asar`：存在就解包成 `resources/app`，再把原包改名成 `app.asar.bak-kotana`（`extractAsar()` + `prepareBundle()`）。原因是 Electron 43 的 `createReadStream` 打不开 asar 内的文件，桌宠的 `/dsh-pet-7340/thumb/*` 会直接断连接、表现成「窗口在但全透明」；Electron 又优先加载 `app.asar`，只解包不改名等于没解。官方没有提供关闭 asar 读取的接口，这一步是唯一不改第三方代码的修法；目录不可写时报 `unpack-failed`，可用 `KOTANA_PET_EXE` 指向可写目录里的程序。
 - 桌宠的 `display` 决定它画在哪里：只有 `desktop`（或 `both`）才会出现桌面形象，`web` / `none` 只会留一个托盘或什么都没有。启动前 `DshPetCompanion.ensureDesktopDisplay()` 会把 `<DSH_HOME>/dsh-pet/main-config.jsonc` 里目标宠物的 `display` 改成 `desktop`（原文件备份为 `.bak-kotana`，解析不了的 JSONC 不硬改）。
 - 桌宠第一次启动时没有配置文件：Kotana 会从它的 `resources/app/assets/config.jsonc`（解包版）或 `resources/app.asar` 里取出自带的 `assets/config.jsonc`（`readAsarEntry()` 只读，不修改程序包），把宠物设成 `desktop` 后写到 `<DSH_HOME>/dsh-pet/main-config.jsonc`。所以不要手写猜字段；真要改配置，等它跑起来后调它自己的 `GET/PUT /dsh-pet-7340/config` 接口（PUT body 形如 `{ pets: [...] }`；绿色 exe 形态需要 `x-dsh-pet-token`，Kotana 的设置卡片走 `DshPetSettingsStore` 直接读写这个 jsonc，不经过 HTTP）。
@@ -196,6 +197,7 @@ NODE_OPTIONS="--require <仓库绝对路径>/.kotana-dev/scripts/vitest-sandbox.
 - 拉起桌宠时总是追加 `--user-data-dir=<dataDir>/pet/appdata/profile`（`chromiumArgs()`）：dsh-pet 自己按 `%APPDATA%` 找 Chromium profile，一旦那个目录被别的实例（尤其是以管理员身份启动过的那只）建过，普通权限就拿不到单实例锁，日志里是 `process_singleton_win.cc … Lock file can not be created! Error code: 5`，表现成「启动后立刻退出（退出码 0）」。指定 profile 目录后才能和别的实例共存，启动前还会清掉残留的 `SingletonLock` / `SingletonCookie` / `SingletonSocket`。
 - 桌宠与 DSH 那套互不干扰：Kotana 拉起时给子进程设置 `DSH_HOME=<dataDir>/pet/home` 和 `APPDATA=<dataDir>/pet/appdata`（路径由 `petStoragePaths(dataDir)` 统一给），配置、日志与 Chromium profile 全在数据目录里；用户自己安装的 dsh-pet（用 `~/.dsh` 与 `%APPDATA%\dsh-pet`）可以同时开着，不抢 profile、也不共用配置。这里的 `dataDir` 就是 `KOTANA_DATA_DIR` 解析出来的那个目录，所以桌宠数据与会话、记忆、日志一起走同一套规则。`DshPetCompanionOptions.dataDir` 未传时才退回旧行为（读 `$DSH_HOME`，缺省 `~/.dsh`）。
 - Kotana 退出时桌宠一起退出：`runDesktopHost()` 在 stdin 关闭（Rust 退出）或收到 SIGINT/SIGTERM/SIGHUP 时调用 `client.shutdownPet()` → `PetCompanion.shutdownOnExit()`，只关**本进程拉起或 `owned.json` 认领的那只**，用户自己开的实例不动；收尾失败不阻塞退出。
+- 已知问题（`@ty-toolbox/pet@0.1.0`）：`clearWork()` 在 dsh-pet 对 `DELETE /work-status` 返回 204 空 body 时会抛 `Unexpected end of JSON input`；当前 Kotana 没有调用该 API，待包 0.1.1 修复。`bundledPetVersion()` 返回 `0.4.9-win-x64` 而不是 `0.4.9`，只影响界面「当前版本」显示。
 
 ### 运行日志与渠道底座
 

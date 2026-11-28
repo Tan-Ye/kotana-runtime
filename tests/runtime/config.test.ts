@@ -5,8 +5,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   ensureDataDirectory,
   loadRuntimeConfig,
-
-  resolveCommandApprovalMode,
   resolveDataDirectory,
   resolveRuntimeEnvironment,
 } from "../../src/runtime/config.js";
@@ -88,7 +86,6 @@ describe("运行时配置", () => {
     ).toEqual({
       environment: "production",
       dataDir: "C:\\Apps\\Kotana\\data",
-      commandApprovalMode: "reject-all",
     });
   });
 });

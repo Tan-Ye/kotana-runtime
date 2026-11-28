@@ -10,6 +10,7 @@ import type { RunLogEvent } from "../domain/run-log.js";
 import type { RuntimeState } from "../domain/runtime-state.js";
 import type { Session, CreateSessionInput } from "../domain/session.js";
 import type { CreateTaskInput, Task } from "../domain/task.js";
+import type { AgentEvent } from "../ports/agent-executor.js";
 import type { ProviderConfig } from "../ports/provider-config.js";
 import type {
   MemoryRanker,
@@ -18,16 +19,16 @@ import type {
 import { TopicMemoryRanker } from "./topic-memory-ranker.js";
 import type { RunLogFilter, RunLogger } from "../ports/run-logger.js";
 import type {
+  PetChatterService,
+  PetCompanionService,
   PetCompanionStatus,
   PetSayOptions,
+  PetSettings,
+  PetSettingsStore,
+  PetUpdateInfo,
+  PetUpdateResult,
   PetWorkState,
-} from "../ports/pet-companion.js";
-import type { PetCompanionService } from "./pet-companion-service.js";
-import type { PetChatterService } from "./pet-chatter-service.js";
-import type { PetUpdateInfo, PetUpdateResult } from "../ports/pet-updater.js";
-import type { PetSettings, PetSettingsStore } from "../ports/pet-settings.js";
-import type { CreateSkillInput, Skill, SkillTool } from "../domain/skill.js";
-import type { SkillRegistry } from "../ports/skill-registry.js";
+} from "@ty-toolbox/pet";
 import type {
   RuntimeCommandExecutionContext,
   RuntimeCommandExecutionResult,
@@ -42,7 +43,11 @@ import type {
 import type { MemoryService } from "./memory-service.js";
 import type { ModeTaskService } from "./mode-task-service.js";
 import type { SessionService } from "./session-service.js";
-import type { SkillService } from "./skill-service.js";
+import type {
+  StewardReport,
+  StewardService,
+  StewardTaskInput,
+} from "./steward-service.js";
 
 /** SDK 可以读取的脱敏 Provider 配置。API Key 永远不会从这里返回。 */
 export interface ProviderConfigView {
@@ -64,39 +69,7 @@ export interface ProviderConfigView {
   readonly rateLimitWindowMs: number;
 }
 
-/** SDK 展示技能时使用的脱敏技能描述。 */
-export interface SkillView {
-  /** 技能名称。 */
-  readonly name: string;
-  /** 技能版本。 */
-  readonly version: string;
-  /** 技能说明。 */
-  readonly description?: string;
-  /** 技能生效的模式；未声明表示全部模式可用。 */
-  readonly modes?: readonly Mode[];
-  /** 技能注入系统提示的指令正文。 */
-  readonly instructions?: string;
-  /** 技能工具描述。 */
-  readonly tools: readonly ToolView[];
-}
-
-/** SDK 展示技能工具时使用的脱敏工具描述。 */
-export interface ToolView {
-  /** 所属技能名称。 */
-  readonly skillName: string;
-  /** 工具名称。 */
-  readonly name: string;
-  /** 工具说明。 */
-  readonly description?: string;
-  /** 工具输入 Schema。 */
-  readonly inputSchema: Readonly<Record<string, unknown>>;
-  /** 工具能力权限。 */
-  readonly permissions: readonly string[];
-  /** 工具专属超时时间。 */
-  readonly timeoutMs?: number;
-}
-
-/** RuntimeFacade 的组装依赖。 */
+/** SDK 可以读取的脱敏 Provider 配置。API Key 永远不会从这里返回。 */
 export interface RuntimeFacadeOptions {
   /** Runtime 主交互服务。 */
   readonly runtimeService: RuntimeService;
@@ -108,12 +81,8 @@ export interface RuntimeFacadeOptions {
   readonly memoryRanker?: MemoryRanker;
   /** 模式和任务应用服务。 */
   readonly modeTaskService: ModeTaskService;
-  /** 命令审批和执行服务。 */
+  /** 命令执行服务。 */
   readonly runtimeCommandService: RuntimeCommandService;
-  /** 技能注册表。 */
-  readonly skillRegistry: SkillRegistry;
-  /** 技能增删服务；提供时允许从 SDK 管理本地技能文件。 */
-  readonly skillService?: SkillService;
   /** 桌宠伴侣服务；提供时允许从 SDK 启停桌宠、塞台词和工作状态。 */
   readonly petCompanionService?: PetCompanionService;
   /** 桌宠配置的读写；没接时设置面板里的桌宠表单一律报错。 */
@@ -124,6 +93,8 @@ export interface RuntimeFacadeOptions {
   readonly runLogger?: RunLogger;
   /** 当前 Provider 配置；只用于生成脱敏视图。 */
   readonly providerConfig?: ProviderConfig;
+  /** 管家编排服务；提供时允许从 SDK 派活并拿到验收报告。 */
+  readonly stewardService?: StewardService;
 }
 
 /**
@@ -154,6 +125,11 @@ export class RuntimeFacade {
   /** 创建并持久化会话。 */
   createSession(input: CreateSessionInput = {}): Promise<Session> {
     return this.options.sessionService.create(input);
+  }
+
+  /** 获取或创建长期保留的一对一聊天会话。 */
+  getOrCreateCompanionSession(): Promise<Session> {
+    return this.options.sessionService.getOrCreateCompanion();
   }
 
   /** 读取会话。 */
@@ -280,50 +256,27 @@ export class RuntimeFacade {
     return this.options.runtimeCommandService.execute(command, context);
   }
 
+  /**
+   * 把一条任务派给下属，返回验收报告。
+   *
+   * 管家自己不做判断也不执行，只负责装工单、催进度、验收、生成汇报话术；
+   * 未接入编排服务时给出明确错误，而不是静默失败。
+   */
+  async dispatchTask(
+    input: StewardTaskInput,
+    onEvent?: (event: AgentEvent) => void,
+  ): Promise<StewardReport> {
+    const service = this.options.stewardService;
+    if (!service) {
+      throw new Error("当前 Runtime 未启用管家编排");
+    }
+
+    return service.dispatch(service.submit(input), onEvent);
+  }
+
   /** 读取运行日志；未配置日志端口时返回空列表。 */
   async queryLogs(filter?: RunLogFilter): Promise<readonly RunLogEvent[]> {
     return (await this.options.runLogger?.query(filter)) ?? [];
-  }
-
-  /** 列出当前已注册技能的脱敏视图。 */
-  listSkills(): readonly SkillView[] {
-    return this.options.skillRegistry.list().map((skill) => ({
-      name: skill.name,
-      version: skill.version,
-      ...(skill.description ? { description: skill.description } : {}),
-      ...(skill.modes ? { modes: [...skill.modes] } : {}),
-      ...(skill.instructions ? { instructions: skill.instructions } : {}),
-      tools: skill.tools.map((tool) => toToolView(skill, tool)),
-    }));
-  }
-
-  /** 新增本地技能；未接入技能服务时拒绝。 */
-  async createSkill(input: CreateSkillInput): Promise<SkillView> {
-    const service = this.options.skillService;
-    if (!service) {
-      throw new Error("当前 Runtime 未启用技能管理");
-    }
-
-    const skill = await service.create(input);
-
-    return {
-      name: skill.name,
-      version: skill.version,
-      ...(skill.description ? { description: skill.description } : {}),
-      ...(skill.modes ? { modes: [...skill.modes] } : {}),
-      ...(skill.instructions ? { instructions: skill.instructions } : {}),
-      tools: skill.tools.map((tool) => toToolView(skill, tool)),
-    };
-  }
-
-  /** 删除本地技能；未接入技能服务时拒绝。 */
-  async removeSkill(name: string): Promise<boolean> {
-    const service = this.options.skillService;
-    if (!service) {
-      throw new Error("当前 Runtime 未启用技能管理");
-    }
-
-    return service.remove(name);
   }
 
   /** 读取桌宠状态；未配置桌宠时 configured 为 false。 */
@@ -407,12 +360,6 @@ export class RuntimeFacade {
     return service;
   }
 
-  /** 列出当前已注册工具，但不暴露处理函数。 */  listTools(): readonly ToolView[] {
-    return this.options.skillRegistry.list().flatMap((skill) =>
-      skill.tools.map((tool) => toToolView(skill, tool)),
-    );
-  }
-
   /** 返回不包含 API Key 的 Provider 配置视图。 */
   getProviderConfig(): ProviderConfigView {
     const config = this.options.providerConfig;
@@ -429,19 +376,6 @@ export class RuntimeFacade {
     };
   }
 }
-
-/** 将内部技能工具转换为 UI/SDK 可读取的描述。 */
-function toToolView(skill: Skill, tool: SkillTool): ToolView {
-  return {
-    skillName: skill.name,
-    name: tool.name,
-    ...(tool.description ? { description: tool.description } : {}),
-    inputSchema: tool.inputSchema,
-    permissions: [...(tool.permissions ?? ["safe"])],
-    ...(tool.timeoutMs === undefined ? {} : { timeoutMs: tool.timeoutMs }),
-  };
-}
-
 
 
 

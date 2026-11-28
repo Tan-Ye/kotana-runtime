@@ -34,6 +34,8 @@ export class LocalKotanaClient extends KotanaClient {
       ...current,
       ...input,
     });
+    // 旧依赖图会被整个替换，先断开旧图里的桌宠子进程。
+    await this.runtime.petCompanionService?.stop().catch(() => undefined);
     const nextRuntime = createRuntime({
       ...this.runtimeOptions,
       providerConfig,

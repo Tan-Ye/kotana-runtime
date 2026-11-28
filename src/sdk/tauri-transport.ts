@@ -4,18 +4,19 @@ import { createRuntimeCommand, type CreateRuntimeCommandInput, type RuntimeComma
 import type { RunLogEvent } from "../domain/run-log.js";
 import type { RuntimeState } from "../domain/runtime-state.js";
 import type { CreateSessionInput, Session } from "../domain/session.js";
-import type { CreateSkillInput } from "../domain/skill.js";
 import type { CreateTaskInput, Task } from "../domain/task.js";
 import type { RunLogFilter } from "../ports/run-logger.js";
 import type { RuntimeCommandExecutionResult } from "../application/runtime-command-service.js";
-import type { ProviderConfigView, SkillView, ToolView } from "../application/runtime-facade.js";
+import type { StewardReport, StewardTaskInput } from "../application/steward-service.js";
+import type { ProviderConfigView } from "../application/runtime-facade.js";
 import type {
   PetCompanionStatus,
   PetSayOptions,
+  PetSettings,
+  PetUpdateInfo,
+  PetUpdateResult,
   PetWorkState,
-} from "../ports/pet-companion.js";
-import type { PetUpdateInfo, PetUpdateResult } from "../ports/pet-updater.js";
-import type { PetSettings } from "../ports/pet-settings.js";
+} from "@ty-toolbox/pet";
 import type {
   ChatInput,
   ChatResult,
@@ -42,8 +43,6 @@ export type TauriListen = <T>(
 /** Rust 侧返回的 UI 元数据。 */
 export interface TauriRuntimeMetadata {
   readonly provider: ProviderConfigView;
-  readonly skills: readonly SkillView[];
-  readonly tools: readonly ToolView[];
 }
 
 /** Rust 侧转发的聊天事件。 */
@@ -84,12 +83,10 @@ export class TauriKotanaTransport implements KotanaTransport {
     this.listen = options.listen;
     this.metadata = {
       provider: options.metadata?.provider ?? emptyProviderConfig(),
-      skills: options.metadata?.skills ?? [],
-      tools: options.metadata?.tools ?? [],
     };
   }
 
-  /** 从 Rust 侧读取 Provider、技能和工具的脱敏视图。 */
+  /** 从 Rust 侧读取 Provider 的脱敏视图。 */
   async hydrate(): Promise<TauriRuntimeMetadata> {
     const metadata = await this.invoke<TauriRuntimeMetadata>("kotana_request", {
       method: "metadata.get",
@@ -113,6 +110,10 @@ export class TauriKotanaTransport implements KotanaTransport {
 
   createSession(input: CreateSessionInput = {}): Promise<Session> {
     return this.request("session.create", input);
+  }
+
+  getOrCreateCompanionSession(): Promise<Session> {
+    return this.request("session.companion", null);
   }
 
   getSession(sessionId: string): Promise<Session | null> {
@@ -187,6 +188,11 @@ export class TauriKotanaTransport implements KotanaTransport {
     return this.request("task.resume", { taskId });
   }
 
+  /** 把任务派给下属执行；结果由 Runtime 后端验收后回传。 */
+  dispatchTask(input: StewardTaskInput): Promise<StewardReport> {
+    return this.request("steward.dispatch", input);
+  }
+
   createCommand(input: CreateRuntimeCommandInput): RuntimeCommand {
     // 命令提案的结构校验不需要经过 IPC，客户端先做一次稳定校验。
     return createRuntimeCommand(input);
@@ -198,42 +204,6 @@ export class TauriKotanaTransport implements KotanaTransport {
 
   queryLogs(filter?: RunLogFilter): Promise<readonly RunLogEvent[]> {
     return this.request("logs.query", filter ?? null);
-  }
-
-  listSkills(): readonly SkillView[] {
-    return this.metadata.skills;
-  }
-
-  listTools(): readonly ToolView[] {
-    return this.metadata.tools;
-  }
-
-  /** 新增技能并把返回结果合并进本地元数据缓存。 */
-  async createSkill(input: CreateSkillInput): Promise<SkillView> {
-    const skill = await this.request<SkillView>("skill.create", input);
-    this.metadata = {
-      ...this.metadata,
-      skills: [
-        ...this.metadata.skills.filter((item) => item.name !== skill.name),
-        skill,
-      ],
-    };
-
-    return skill;
-  }
-
-  /** 删除技能；成功后同步清理元数据缓存。 */
-  async removeSkill(name: string): Promise<boolean> {
-    const removed = await this.request<boolean>("skill.remove", { name });
-
-    if (removed) {
-      this.metadata = {
-        ...this.metadata,
-        skills: this.metadata.skills.filter((item) => item.name !== name),
-      };
-    }
-
-    return removed;
   }
 
   /** 读取桌宠状态。 */

@@ -1,22 +1,15 @@
 import { useSyncExternalStore } from "react";
-import type {
-  ProviderConfigView,
-  SkillView,
-  ToolView,
-} from "../../../src/application/runtime-facade.js";
+import type { ProviderConfigView } from "../../../src/application/runtime-facade.js";
 import type { Memory } from "../../../src/domain/memory.js";
 import type { Mode } from "../../../src/domain/mode.js";
 import type { RunLogEvent } from "../../../src/domain/run-log.js";
-import type { Session } from "../../../src/domain/session.js";
-import type { CreateSkillInput } from "../../../src/domain/skill.js";
+import { isCompanionSession, type Session } from "../../../src/domain/session.js";
 import type { Task } from "../../../src/domain/task.js";
-import type { PetCompanionStatus } from "../../../src/ports/pet-companion.js";
-import type { PetUpdateInfo } from "../../../src/ports/pet-updater.js";
-import type { PetSettings } from "../../../src/ports/pet-settings.js";
+import type { PetCompanionStatus, PetSettings, PetUpdateInfo } from "@ty-toolbox/pet";
 import type { KotanaClient } from "../../../src/sdk/client.js";
 import { isKotanaCancellationError } from "../../../src/sdk/errors.js";
 import { applyPersona, resolvePersona } from "./persona";
-import type { ApprovalRequest, RuntimeBridge } from "./runtime.js";
+import type { RuntimeBridge } from "./runtime.js";
 
 /** 一次聊天回合的阶段。 */
 export type ChatPhase = "idle" | "sending" | "streaming";
@@ -28,29 +21,21 @@ export type Theme = "light" | "dark";
 export type SettingsSection =
   | "tasks"
   | "memory"
-  | "skills"
   | "logs"
   | "pet"
   | "settings";
 
-/** 流式过程中某个工具调用的状态。 */
-export interface StreamTool {
-  readonly callId: string;
-  readonly toolName: string;
-  readonly status: "running" | "ok" | "error";
-}
-
 /** 界面需要的全部状态。 */
 export interface KotanaSnapshot {
   readonly ready: boolean;
+  /** 普通工作会话；伴侣聊天单独固定显示在「新对话」下方。 */
   readonly sessions: readonly Session[];
+  readonly companionSession: Session | null;
   readonly activeSessionId: string | null;
   readonly session: Session | null;
   readonly runtimeMode: Mode;
   readonly tasks: readonly Task[];
   readonly memories: readonly Memory[];
-  readonly skills: readonly SkillView[];
-  readonly tools: readonly ToolView[];
   readonly logs: readonly RunLogEvent[];
   readonly logsLoading: boolean;
   readonly pet: PetCompanionStatus | null;
@@ -60,10 +45,8 @@ export interface KotanaSnapshot {
   readonly petSettings: PetSettings | null;
   readonly petSettingsBusy: boolean;
   readonly provider: ProviderConfigView | null;
-  readonly approvals: readonly ApprovalRequest[];
   readonly phase: ChatPhase;
   readonly streamText: string;
-  readonly streamTools: readonly StreamTool[];
   readonly error: string | null;
   readonly theme: Theme;
   readonly settingsSection: SettingsSection;
@@ -85,7 +68,6 @@ export class KotanaStore {
   private readonly listeners = new Set<() => void>();
   private snapshot: KotanaSnapshot;
   private run: StartChatResult | null = null;
-  private disposeApproval: (() => void) | null = null;
   private disposeRestart: (() => void) | null = null;
   private disposeFailure: (() => void) | null = null;
   private started = false;
@@ -98,13 +80,12 @@ export class KotanaStore {
     this.snapshot = {
       ready: false,
       sessions: [],
+      companionSession: null,
       activeSessionId: null,
       session: null,
       runtimeMode: DEFAULT_MODE,
       tasks: [],
       memories: [],
-      skills: [],
-      tools: [],
       logs: [],
       logsLoading: false,
       pet: null,
@@ -114,10 +95,8 @@ export class KotanaStore {
       petSettings: null,
       petSettingsBusy: false,
       provider: null,
-      approvals: [],
       phase: "idle",
       streamText: "",
-      streamTools: [],
       error: null,
       theme: readStoredTheme(),
       settingsSection: "tasks",
@@ -157,13 +136,8 @@ export class KotanaStore {
       const metadata = await this.bridge.hydrate();
       this.set({
         provider: metadata.provider,
-        skills: metadata.skills,
-        tools: metadata.tools,
       });
       applyPersona(resolvePersona(metadata.provider?.provider));
-      this.disposeApproval = await this.bridge.onApproval((request) => {
-        this.set({ approvals: [...this.snapshot.approvals, request] });
-      });
       this.disposeRestart = await this.bridge.onRuntimeRestarted(() => {
         void this.recoverAfterRestart();
       });
@@ -181,17 +155,13 @@ export class KotanaStore {
   }
 
   /**
-   * 后端崩溃后被 Rust 自动拉起，这里重新读一次元数据与会话，
-   * 并把缓存里的审批清掉——旧进程里的待审批请求已经不存在了。
+   * 后端崩溃后被 Rust 自动拉起，这里重新读一次元数据与会话。
    */
   private async recoverAfterRestart(): Promise<void> {
     try {
       const metadata = await this.bridge.hydrate();
       this.set({
         provider: metadata.provider,
-        skills: metadata.skills,
-        tools: metadata.tools,
-        approvals: [],
         notice: "Runtime 已自动重启，可以继续对话。",
       });
       applyPersona(resolvePersona(metadata.provider?.provider));
@@ -205,14 +175,17 @@ export class KotanaStore {
   async refresh(): Promise<void> {
     const client = this.bridge.client;
     try {
-      const [sessions, tasks, memories, state] = await Promise.all([
+      const [sessions, companionSession, tasks, memories, state] = await Promise.all([
         client.listSessions(),
+        client.getOrCreateCompanionSession(),
         client.listTasks(),
         client.listMemories(),
         client.getState(),
       ]);
+      const standardSessions = sessions.filter((session) => !isCompanionSession(session));
       this.set({
-        sessions: sortSessions(sessions),
+        sessions: sortSessions(standardSessions),
+        companionSession,
         tasks,
         memories,
         runtimeMode: state.mode.mode,
@@ -223,7 +196,7 @@ export class KotanaStore {
     }
   }
 
-  /** 切换当前会话。 */
+  /** 进入普通工作会话或长期保留的聊天会话。 */
   async selectSession(sessionId: string): Promise<void> {
     if (this.snapshot.activeSessionId === sessionId && this.snapshot.session) {
       this.set({ sidebarOpen: false });
@@ -241,6 +214,17 @@ export class KotanaStore {
         sidebarOpen: false,
         error: null,
       });
+    } catch (error) {
+      this.set({ error: describeError(error) });
+    }
+  }
+
+  /** 打开长期保留的一对一聊天；没有时由 Runtime 创建。 */
+  async openCompanionChat(): Promise<void> {
+    try {
+      const session = await this.bridge.client.getOrCreateCompanionSession();
+      this.set({ companionSession: session });
+      await this.selectSession(session.id);
     } catch (error) {
       this.set({ error: describeError(error) });
     }
@@ -285,7 +269,6 @@ export class KotanaStore {
     this.set({
       phase: "sending",
       streamText: "",
-      streamTools: [],
       error: null,
       notice: null,
       session: optimistic,
@@ -307,28 +290,6 @@ export class KotanaStore {
             this.pendingText += event.text;
             this.scheduleStreamFlush();
             break;
-          case "tool.started":
-            this.set({
-              phase: "streaming",
-              streamTools: [
-                ...this.snapshot.streamTools,
-                {
-                  callId: event.callId,
-                  toolName: event.toolName,
-                  status: "running",
-                },
-              ],
-            });
-            break;
-          case "tool.completed":
-            this.set({
-              streamTools: this.snapshot.streamTools.map((tool) =>
-                tool.callId === event.callId
-                  ? { ...tool, status: event.ok ? "ok" : "error" }
-                  : tool,
-              ),
-            });
-            break;
           case "completed":
             this.flushStreamNow();
             this.set({
@@ -336,7 +297,6 @@ export class KotanaStore {
               activeSessionId: event.result.session.id,
               phase: "idle",
               streamText: "",
-              streamTools: [],
             });
             break;
         }
@@ -351,7 +311,7 @@ export class KotanaStore {
       this.run?.dispose();
       this.run = null;
       this.flushStreamNow();
-      this.set({ phase: "idle", streamText: "", streamTools: [] });
+      this.set({ phase: "idle", streamText: "" });
       void this.refresh();
     }
   }
@@ -669,68 +629,10 @@ export class KotanaStore {
     }
   }
 
-  /** 新增本地技能；写入成功后就地更新列表，不重载整页状态。 */
-  async createSkill(input: CreateSkillInput): Promise<void> {
-    try {
-      const skill = await this.bridge.client.createSkill(input);
-      this.set({
-        skills: [
-          ...this.snapshot.skills.filter((item) => item.name !== skill.name),
-          skill,
-        ],
-        notice: `技能「${skill.name}」已添加。`,
-        error: null,
-      });
-    } catch (error) {
-      this.set({ error: describeError(error) });
-    }
-  }
-
-  /** 删除本地技能。 */
-  async removeSkill(name: string): Promise<void> {
-    try {
-      const removed = await this.bridge.client.removeSkill(name);
-      if (!removed) {
-        this.set({ notice: `技能「${name}」不存在或已被删除。` });
-        return;
-      }
-
-      this.set({
-        skills: this.snapshot.skills.filter((item) => item.name !== name),
-        notice: `技能「${name}」已删除。`,
-        error: null,
-      });
-    } catch (error) {
-      this.set({ error: describeError(error) });
-    }
-  }
-
-  /** 处理审批请求。 */
-  async decideApproval(commandId: string, approved: boolean): Promise<void> {
-    try {
-      await this.bridge.decide(
-        commandId,
-        approved ? "approved" : "rejected",
-        approved ? undefined : "用户拒绝",
-      );
-      this.set({
-        approvals: this.snapshot.approvals.filter(
-          (request) => request.command.id !== commandId,
-        ),
-        notice: approved ? "已批准并执行。" : "已拒绝该操作。",
-      });
-      void this.refresh();
-    } catch (error) {
-      this.set({ error: describeError(error) });
-    }
-  }
-
   /** 释放订阅。 */
   dispose(): void {
     this.run?.dispose();
     this.run = null;
-    this.disposeApproval?.();
-    this.disposeApproval = null;
     this.disposeRestart?.();
     this.disposeRestart = null;
     this.disposeFailure?.();
@@ -772,6 +674,7 @@ function applyTheme(theme: Theme): void {
 function applyMode(mode: Mode): void {
   document.documentElement.dataset.mode = mode;
 }
+
 
 /** 把异常转成可以展示的一句话。 */
 function describeError(error: unknown): string {

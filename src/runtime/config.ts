@@ -1,6 +1,5 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { RuntimeCommandApprovalMode } from "../ports/runtime-command-approver.js";
 
 /** 用于选择开发环境和正式安装环境默认数据目录的运行环境。 */
 export type RuntimeEnvironment = "development" | "production";
@@ -18,10 +17,7 @@ export interface DataDirectoryOptions {
 }
 
 /** 解析完整 Runtime 配置时使用的选项。 */
-export interface RuntimeConfigOptions extends DataDirectoryOptions {
-  /** 显式指定本地命令审批策略；未指定时读取环境变量。 */
-  commandApprovalMode?: RuntimeCommandApprovalMode;
-}
+export interface RuntimeConfigOptions extends DataDirectoryOptions {}
 
 /** 从环境变量和选项中解析出的最小运行时配置。 */
 export interface RuntimeConfig {
@@ -29,8 +25,6 @@ export interface RuntimeConfig {
   environment: RuntimeEnvironment;
   /** 保存记忆、会话、任务和日志的绝对路径。 */
   dataDir: string;
-  /** 本地命令审批策略。 */
-  commandApprovalMode: RuntimeCommandApprovalMode;
 }
 
 /** 将只包含空白字符的环境变量视为未设置。 */
@@ -54,21 +48,6 @@ export function resolveRuntimeEnvironment(
 
   throw new Error(
     `Invalid KOTANA_ENV value: ${value}. Expected "development" or "production".`,
-  );
-}
-
-/** 解析本地命令审批策略。 */
-export function resolveCommandApprovalMode(
-  env: NodeJS.ProcessEnv = process.env,
-): RuntimeCommandApprovalMode {
-  const value = nonEmpty(env.KOTANA_COMMAND_APPROVAL_MODE) ?? "reject-all";
-
-  if (value === "reject-all" || value === "approve-all") {
-    return value;
-  }
-
-  throw new Error(
-    `Invalid KOTANA_COMMAND_APPROVAL_MODE value: ${value}. Expected "reject-all" or "approve-all".`,
   );
 }
 
@@ -109,8 +88,6 @@ export function loadRuntimeConfig(
   return {
     environment,
     dataDir: resolveDataDirectory({ ...options, environment }),
-    commandApprovalMode:
-      options.commandApprovalMode ?? resolveCommandApprovalMode(options.env),
   };
 }
 

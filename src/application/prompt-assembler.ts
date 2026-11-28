@@ -1,20 +1,19 @@
 import { DEFAULT_PERSONA, type Persona } from "../domain/persona.js";
+import type { SessionKind } from "../domain/session.js";
 import type { Memory } from "../domain/memory.js";
 import type { Mode } from "../domain/mode.js";
-import type { Skill } from "../domain/skill.js";
 import type { Task } from "../domain/task.js";
-import { isSkillAvailableInMode } from "../domain/skill.js";
 
 /** 组装系统提示所需的最小上下文。 */
 export interface PromptAssemblerInput {
   /** 当前运行模式。 */
   readonly mode: Mode;
+  /** 当前会话用途；伴侣聊天不会把工作任务带入提示。 */
+  readonly sessionKind?: SessionKind;
   /** 本轮检索到的长期记忆。 */
   readonly memories?: readonly Memory[];
   /** 当前处于运行中或暂停中的任务。 */
   readonly tasks?: readonly Task[];
-  /** 已注册的全部技能；按模式过滤由装配器负责。 */
-  readonly skills?: readonly Skill[];
   /** 人格设置；缺省时使用内置的「大肥鱼」。 */
   readonly persona?: Persona;
 }
@@ -49,17 +48,16 @@ export class LocalPromptAssembler implements PromptAssembler {
   assemble(input: PromptAssemblerInput): string {
     const sections: string[] = [
       this.renderIdentity(input.persona ?? DEFAULT_PERSONA),
-      this.renderMode(input.mode),
+      input.sessionKind === "companion"
+        ? this.renderCompanionMode()
+        : this.renderMode(input.mode),
     ];
 
     const memories = this.renderMemories(input.memories);
     if (memories) sections.push(memories);
 
-    const tasks = this.renderTasks(input.tasks);
+    const tasks = input.sessionKind === "companion" ? "" : this.renderTasks(input.tasks);
     if (tasks) sections.push(tasks);
-
-    const skills = this.renderSkills(input.skills, input.mode);
-    if (skills) sections.push(skills);
 
     sections.push(
       "回答使用 Markdown：代码用围栏代码块并标注语言，列表用于并列信息，不要用表格排版闲聊内容。",
@@ -82,6 +80,15 @@ export class LocalPromptAssembler implements PromptAssembler {
     );
 
     return lines.join("\n");
+  }
+
+  /** 长期聊天的语气与边界；工作任务在其他会话中继续，不在这里打扰用户。 */
+  private renderCompanionMode(): string {
+    return [
+      "当前是与用户长期保留的一对一聊天。",
+      "保持自然、亲近和简短；不要主动切换到工作，也不要因为其他会话中的任务打断当前聊天。",
+      "只有用户在本会话明确提出时，才讨论或建议创建工作任务。",
+    ].join("\n");
   }
 
   /** 模式决定语气与主动程度；工作模式尚未开放。 */
@@ -128,22 +135,5 @@ export class LocalPromptAssembler implements PromptAssembler {
     });
 
     return ["用户正在处理的任务：", ...lines].join("\n");
-  }
-
-  /** 技能按当前模式过滤；未声明 modes 的技能视为所有模式可用。 */
-  private renderSkills(skills: readonly Skill[] | undefined, mode: Mode): string {
-    const available = (skills ?? []).filter(
-      (skill) => isSkillAvailableInMode(skill, mode) && Boolean(skill.instructions?.trim()),
-    );
-    if (available.length === 0) return "";
-
-    const sections = available.map((skill) => {
-      const title = skill.description
-        ? `### ${skill.name}：${skill.description}`
-        : `### ${skill.name}`;
-      return `${title}\n${skill.instructions!.trim()}`;
-    });
-
-    return ["当前启用的技能指令：", ...sections].join("\n");
   }
 }

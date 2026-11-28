@@ -1,5 +1,6 @@
 import { RuntimeCancellationError } from "../application/runtime-service.js";
 import { RuntimeFacade } from "../application/runtime-facade.js";
+import type { StewardTaskInput } from "../application/steward-service.js";
 import type { RuntimeComponents } from "../runtime/create-runtime.js";
 import type {
   ChatInput,
@@ -12,16 +13,16 @@ import type { CreateMemoryInput, MemoryStatus, UpdateMemoryInput } from "../doma
 import type { CreateRuntimeCommandInput, RuntimeCommand } from "../domain/runtime-command.js";
 import type { Mode } from "../domain/mode.js";
 import type { CreateSessionInput } from "../domain/session.js";
-import type { CreateSkillInput } from "../domain/skill.js";
 import type { CreateTaskInput } from "../domain/task.js";
 import type { RunLogFilter } from "../ports/run-logger.js";
 import type {
   PetCompanionStatus,
   PetSayOptions,
+  PetSettings,
+  PetUpdateInfo,
+  PetUpdateResult,
   PetWorkState,
-} from "../ports/pet-companion.js";
-import type { PetUpdateInfo, PetUpdateResult } from "../ports/pet-updater.js";
-import type { PetSettings } from "../ports/pet-settings.js";
+} from "@ty-toolbox/pet";
 
 /** 从 Runtime 组装结果创建一个本地门面。 */
 export function createRuntimeFacade(runtime: RuntimeComponents): RuntimeFacade {
@@ -59,6 +60,10 @@ export class LocalKotanaTransport implements KotanaTransport {
 
   createSession(input: CreateSessionInput = {}) {
     return this.facade.createSession(input);
+  }
+
+  getOrCreateCompanionSession() {
+    return this.facade.getOrCreateCompanionSession();
   }
 
   getSession(sessionId: string) {
@@ -129,6 +134,10 @@ export class LocalKotanaTransport implements KotanaTransport {
     return this.facade.resumeTask(taskId);
   }
 
+  dispatchTask(input: StewardTaskInput) {
+    return this.facade.dispatchTask(input);
+  }
+
   createCommand(input: CreateRuntimeCommandInput) {
     return this.facade.createCommand(input);
   }
@@ -139,22 +148,6 @@ export class LocalKotanaTransport implements KotanaTransport {
 
   queryLogs(filter?: RunLogFilter) {
     return this.facade.queryLogs(filter);
-  }
-
-  listSkills() {
-    return this.facade.listSkills();
-  }
-
-  listTools() {
-    return this.facade.listTools();
-  }
-
-  createSkill(input: CreateSkillInput) {
-    return this.facade.createSkill(input);
-  }
-
-  removeSkill(name: string) {
-    return this.facade.removeSkill(name);
   }
 
   getPetStatus(): Promise<PetCompanionStatus> {

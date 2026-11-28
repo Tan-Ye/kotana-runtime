@@ -1,19 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { startQrConnect } from "@tencent-connect/qqbot-connector";
+import QRCode from "qrcode";
+import { writeQqCredentials } from "../adapters/channels/qq-credentials.js";
 import { loadDotEnv } from "../runtime/dotenv.js";
+import { startQqChannel, type RunningQqChannel } from "../runtime/qq-channel.js";
+import { startQqOutbox, type RunningQqOutbox } from "../runtime/qq-outbox.js";
 import {
   createLocalKotanaClient,
   type LocalKotanaClient,
 } from "../sdk/index.js";
-import type { RuntimeCommand } from "../domain/runtime-command.js";
-import type {
-  RuntimeCommandApproval,
-  RuntimeCommandApprover,
-} from "../ports/runtime-command-approver.js";
-import type { PetUpdateInfo } from "../ports/pet-updater.js";
-import type { PetSettings } from "../ports/pet-settings.js";
+import type { PetSettings, PetUpdateInfo } from "@ty-toolbox/pet";
 
 /**
  * 桌面壳的 Node 宿主进程。
@@ -46,54 +46,6 @@ interface BackendChatEvent {
   readonly event: unknown;
 }
 
-/** Node → 桌面壳的审批事件。 */
-interface BackendApprovalEvent {
-  readonly kind: "approval";
-  readonly runId: string;
-  readonly command: RuntimeCommand;
-  readonly requestedAt: string;
-}
-
-/** 后端进程中等待 UI 决定的命令审批器。 */
-class RemoteCommandApprover implements RuntimeCommandApprover {
-  /** 尚未完成的审批请求。 */
-  private readonly pending = new Map<
-    string,
-    { readonly resolve: (approval: RuntimeCommandApproval) => void }
-  >();
-
-  /** 发送审批请求，并等待桌面 UI 决定。 */
-  approve(command: RuntimeCommand): Promise<RuntimeCommandApproval> {
-    const promise = new Promise<RuntimeCommandApproval>((resolve) => {
-      this.pending.set(command.id, { resolve });
-    });
-
-    writeLine({
-      kind: "approval",
-      runId: currentRunId,
-      command,
-      requestedAt: new Date().toISOString(),
-    } satisfies BackendApprovalEvent);
-    return promise;
-  }
-
-  /** 接收桌面壳转发的 UI 审批结果。 */
-  decide(
-    commandId: string,
-    status: RuntimeCommandApproval["status"],
-    reason?: string,
-  ): void {
-    const pending = this.pending.get(commandId);
-    if (!pending) return;
-    this.pending.delete(commandId);
-    pending.resolve({
-      commandId,
-      status,
-      ...(reason ? { reason } : {}),
-    });
-  }
-}
-
 /** 当前正在执行的交互 ID；单个宿主进程只服务一个桌面请求流。 */
 let currentRunId = "";
 
@@ -101,15 +53,27 @@ let currentRunId = "";
 let client: LocalKotanaClient;
 /** 当前聊天请求的取消控制器。 */
 const controllers = new Map<string, AbortController>();
-/** UI 审批器；Provider 配置切换时会复用。 */
-const commandApprover = new RemoteCommandApprover();
+/** 当前在跑的 QQ 私聊通道；没绑定时为 null。 */
+let qqChannel: RunningQqChannel | null = null;
+/** QQ 主动推送队列轮询器。 */
+let qqOutbox: RunningQqOutbox | null = null;
+/** QQ 扫码绑定会话状态。 */
+let qqBindState: "idle" | "pending" | "bound" | "failed" = "idle";
+/** 扫码失败原因。 */
+let qqBindError = "";
+/** 取消当前扫码轮询。 */
+let stopQqBind: (() => void) | null = null;
 
 /** 启动 JSONL 桌面宿主，直到 stdin 关闭。 */
 export async function runDesktopHost(): Promise<void> {
   // 开发环境从仓库根目录读取 .env；API Key 只进入进程内 Provider 配置。
   loadDotEnv({ path: resolve(process.cwd(), ".env") });
-  client = createLocalKotanaClient({ commandApprover });
+  client = createLocalKotanaClient();
   installExitHandlers();
+  // QQ 通道按本地凭据自动连接；没绑定或连不上都不阻塞桌面启动。
+  void startQqChannelIfConfigured();
+  // 采集器随管家一起起来；已在跑（登录自启）就跳过。
+  void startActivityCollector();
 
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of input) {
@@ -145,12 +109,191 @@ export async function runDesktopHost(): Promise<void> {
   process.exit(0);
 }
 
-/** 退出前收尾：关桌宠，失败也不阻塞退出。 */
+/** 退出前收尾：关桌宠、停 QQ 通道，失败也不阻塞退出。 */
 async function shutdownPetOnExit(): Promise<void> {
+  stopQqOutbox();
+
+  if (qqChannel !== null) {
+    await qqChannel.router.stop().catch(() => undefined);
+    qqChannel = null;
+  }
+
   try {
     await client.shutdownPet();
   } catch {
     // 退出阶段不报错，进程马上就要结束了。
+  }
+}
+
+/** 停掉 outbox 轮询。 */
+function stopQqOutbox(): void {
+  qqOutbox?.stop();
+  qqOutbox = null;
+}
+
+/** 拉起行为采集器；已在运行时什么都不做，失败也不阻塞桌面启动。 */
+async function startActivityCollector(): Promise<void> {
+  try {
+    await client.getRuntimeComponents().activityCollector.start();
+  } catch {
+    // 采集器不可用时管家照常工作，只是没有新的行为数据。
+  }
+}
+
+/** 按本地凭据启动 QQ 私聊通道；已启动或未绑定时什么也不做。 */
+async function startQqChannelIfConfigured(): Promise<void> {
+  if (qqChannel !== null) {
+    return;
+  }
+
+  const runtime = client.getRuntimeComponents();
+
+  try {
+    qqChannel = await startQqChannel({
+      dataDir: runtime.config.dataDir,
+      runtimeService: runtime.runtimeService,
+      sessionService: runtime.sessionService,
+      log: (level, message) => {
+        if (level !== "info") {
+          console.error(`[qq] ${message}`);
+        }
+      },
+    });
+  } catch (error) {
+    qqChannel = null;
+    console.error(`[qq] 启动失败：${formatError(error)}`);
+    return;
+  }
+
+  if (qqChannel === null) {
+    return;
+  }
+
+  // 通道连上后开始消费 butler 等外部进程写进来的主动推送队列。
+  qqOutbox = startQqOutbox({
+    filePath: join(runtime.config.dataDir, "outbox", "qq.jsonl"),
+    send: (text) => {
+      const channel = qqChannel;
+
+      if (channel === null) {
+        throw new Error("QQ 通道没有在跑");
+      }
+
+      return channel.channel.sendToOwner(text);
+    },
+    log: (level, message) => {
+      console.error(`[qq] ${message}`);
+    },
+  });
+}
+
+/** Provider 重建后 QQ 通道要把旧的 Runtime 换掉，否则对话走的是旧依赖图。 */
+async function restartQqChannel(): Promise<void> {
+  stopQqOutbox();
+
+  if (qqChannel !== null) {
+    await qqChannel.router.stop().catch(() => undefined);
+    qqChannel = null;
+  }
+
+  await startQqChannelIfConfigured();
+}
+
+/** 生成 QQ 绑定二维码，返回可直接显示的 data URL；扫码成功后自动连接。 */
+async function startQqBind(): Promise<{ url: string }> {
+  stopQqBind?.();
+  qqBindState = "pending";
+  qqBindError = "";
+  // 扫码结果由 onSuccess 异步写盘并重启通道，这里等到二维码 URL 就返回。
+  const connectUrl = await new Promise<string>((resolveConnect, rejectConnect) => {
+    let settled = false;
+    const finish = (error?: Error, url?: string): void => {
+      if (settled) return;
+      settled = true;
+      if (error) rejectConnect(error);
+      else resolveConnect(url ?? "");
+    };
+    stopQqBind = startQrConnect(
+      {
+        onQrDisplayed: (url: string) => {
+          finish(undefined, url);
+        },
+        onQrExpired: () => undefined,
+        onSuccess: (credentials) => {
+          const first = credentials[0];
+          if (!first) {
+            qqBindState = "failed";
+            qqBindError = "扫码结果为空";
+            return;
+          }
+          void (async () => {
+            try {
+              const runtime = client.getRuntimeComponents();
+              await writeQqCredentials(runtime.config.dataDir, {
+                appId: first.appId,
+                appSecret: first.appSecret,
+                ...(first.userOpenid ? { allowOpenid: first.userOpenid } : {}),
+              });
+              await restartQqChannel();
+              qqBindState = "bound";
+            } catch (error) {
+              qqBindState = "failed";
+              qqBindError = formatError(error);
+            }
+          })();
+        },
+        onFailure: (error) => {
+          qqBindState = "failed";
+          qqBindError = error.message;
+          finish(error);
+        },
+      },
+      { displayQrCodeToConsole: false, source: "kotana" },
+    );
+  });
+  const dataUrl = await QRCode.toDataURL(connectUrl, { margin: 1, width: 240 });
+  return { url: dataUrl };
+}
+
+/** 查询扫码进度，供桌宠轮询。 */
+function qqBindStatus(): { readonly state: string; readonly error?: string } {
+  return qqBindError ? { state: qqBindState, error: qqBindError } : { state: qqBindState };
+}
+
+/** 派发记录落盘路径：`<dataDir>/steward/dispatches.jsonl`。 */
+function stewardRecordPath(): string {
+  return join(client.getRuntimeComponents().config.dataDir, "steward", "dispatches.jsonl");
+}
+
+/** 把一次派活的验收报告追加进派发记录。 */
+function appendStewardRecord(report: unknown): void {
+  try {
+    const file = stewardRecordPath();
+    mkdirSync(join(file, ".."), { recursive: true });
+    appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), report })}\n`, "utf8");
+  } catch (error) {
+    // 落盘失败不影响派活结果，但要留痕。
+    process.stderr.write(`写入派发记录失败：${formatError(error)}\n`);
+  }
+}
+
+/** 读取最近的派发记录，供主界面查看任务。 */
+function readStewardRecords(limit: number): readonly unknown[] {
+  try {
+    const content = readFileSync(stewardRecordPath(), "utf8");
+    const lines = content.split(/\r?\n/u).filter((line) => line.trim() !== "");
+    const slice = lines.slice(Math.max(0, lines.length - limit));
+    const records: unknown[] = [];
+    for (const line of slice) {
+      try {
+        records.push(JSON.parse(line));
+      } catch {
+        // 坏行跳过。
+      }
+    }
+    return records.reverse();
+  } catch {
+    return [];
   }
 }
 
@@ -187,8 +330,6 @@ async function dispatch(method: string, payload: unknown): Promise<unknown> {
     case "metadata.get":
       return {
         provider: client.getProviderConfig(),
-        skills: client.listSkills(),
-        tools: client.listTools(),
       };
     case "chat.complete":
       return client.chat(readChatInput(payload));
@@ -197,17 +338,18 @@ async function dispatch(method: string, payload: unknown): Promise<unknown> {
     case "chat.cancel":
       cancelChat(readRunId(payload), readOptionalString(payload, "reason"));
       return { runId: readRunId(payload) };
-    case "command.decide":
-      commandApprover.decide(
-        readString(payload, "commandId"),
-        readString(payload, "status") as RuntimeCommandApproval["status"],
-        readOptionalString(payload, "reason"),
+    case "provider.update": {
+      const result = await client.updateProviderConfig(
+        payload as Parameters<LocalKotanaClient["updateProviderConfig"]>[0],
       );
-      return null;
-    case "provider.update":
-      return client.updateProviderConfig(payload as Parameters<LocalKotanaClient["updateProviderConfig"]>[0]);
+      // Runtime 依赖图被重建，QQ 通道要切到新图。
+      void restartQqChannel();
+      return result;
+    }
     case "session.create":
       return client.createSession(payload ?? {});
+    case "session.companion":
+      return client.getOrCreateCompanionSession();
     case "session.get":
       return client.getSession(readString(payload, "sessionId"));
     case "session.list":
@@ -255,14 +397,30 @@ async function dispatch(method: string, payload: unknown): Promise<unknown> {
       );
     case "task.resume":
       return client.resumeTask(readString(payload, "taskId"));
+    case "steward.dispatch": {
+      const report = await client.dispatchTask(
+        payload as Parameters<LocalKotanaClient["dispatchTask"]>[0],
+      );
+      appendStewardRecord(report);
+      return report;
+    }
+    case "steward.history":
+      return readStewardRecords(readOptionalNumber(payload, "limit") ?? 30);
+    case "insight.daily": {
+      const raw = readOptionalString(payload, "date");
+      const dateMs = raw === undefined ? Date.now() : parseLocalDate(raw);
+      return client.getRuntimeComponents().insightSource.daily(dateMs);
+    }
+    case "insight.range": {
+      const from = Date.parse(readRequiredString(readObject(payload).from, "from"));
+      const to = Date.parse(readRequiredString(readObject(payload).to, "to"));
+      if (Number.isNaN(from) || Number.isNaN(to)) throw new Error("时间区间格式无法识别");
+      return client.getRuntimeComponents().insightSource.range(from, to);
+    }
     case "command.execute": {
       const object = readObject(payload);
       return client.executeCommand(object.command as Parameters<LocalKotanaClient["executeCommand"]>[0]);
     }
-    case "skill.create":
-      return client.createSkill(payload as Parameters<LocalKotanaClient["createSkill"]>[0]);
-    case "skill.remove":
-      return client.removeSkill(readString(payload, "name"));
     case "pet.status":
       return client.getPetStatus();
     case "pet.start":
@@ -288,8 +446,26 @@ async function dispatch(method: string, payload: unknown): Promise<unknown> {
       return client.getPetSettings();
     case "pet.updateSettings":
       return client.updatePetSettings(readPetSettings(payload));
+    case "pet.prefs.get":
+      return readBuiltinPetPrefs();
+    case "pet.prefs.set":
+      return writeBuiltinPetPrefs(readObject(payload).settings);
     case "logs.query":
       return client.queryLogs((payload ?? undefined) as Parameters<LocalKotanaClient["queryLogs"]>[0]);
+    case "collector.status":
+      return client.getRuntimeComponents().activityCollector.status();
+    case "collector.start":
+      return client.getRuntimeComponents().activityCollector.start();
+    case "collector.stop":
+      return client.getRuntimeComponents().activityCollector.stop();
+    case "collector.pause":
+      return client.getRuntimeComponents().activityCollector.pause();
+    case "collector.resume":
+      return client.getRuntimeComponents().activityCollector.resume();
+    case "qq.bind.start":
+      return startQqBind();
+    case "qq.bind.status":
+      return qqBindStatus();
     default:
       throw new Error(`桌面后端不支持请求：${method}`);
   }
@@ -413,6 +589,141 @@ function readPetSettings(value: unknown): PetSettings {
   return settings as PetSettings;
 }
 
+/** 内置桌宠（Tauri 窗口）自己的显示偏好；与外部 dsh-pet 的 config 分开存。 */
+interface BuiltinPetPrefs {
+  appearance: {
+    scale: number;
+    corner: "bottom-right" | "bottom-left" | "top-right" | "top-left";
+    alwaysOnTop: boolean;
+    bubbleFontSize: number;
+  };
+  behavior: {
+    idleActions: boolean;
+    idleIntervalMin: number;
+    clickReact: boolean;
+    dragAnimation: boolean;
+  };
+  speech: {
+    bubbleDurationSec: number;
+    chatter: boolean;
+    chatterIntervalMin: number;
+    chatterLines: string[];
+  };
+}
+
+const BUILTIN_PET_CORNERS = ["bottom-right", "bottom-left", "top-right", "top-left"] as const;
+
+/** 默认偏好：与 web/public/pet/settings.js 的 DEFAULTS 保持一致。 */
+function defaultBuiltinPetPrefs(): BuiltinPetPrefs {
+  return {
+    appearance: { scale: 100, corner: "bottom-right", alwaysOnTop: true, bubbleFontSize: 15 },
+    behavior: { idleActions: true, idleIntervalMin: 3, clickReact: true, dragAnimation: true },
+    speech: { bubbleDurationSec: 6, chatter: true, chatterIntervalMin: 6, chatterLines: [] },
+  };
+}
+
+function builtinPetPrefsPath(): string {
+  return join(client.getRuntimeComponents().config.dataDir, "pet", "prefs.json");
+}
+
+/** 把任意输入清洗成合法偏好；缺字段或类型不对就落回默认值。 */
+function mergeBuiltinPetPrefs(value: unknown): BuiltinPetPrefs {
+  const fallback = defaultBuiltinPetPrefs();
+  const root = value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const section = (name: string): Record<string, unknown> => {
+    const item = root[name];
+    return item !== null && typeof item === "object" ? (item as Record<string, unknown>) : {};
+  };
+
+  const appearance = section("appearance");
+  const behavior = section("behavior");
+  const speech = section("speech");
+  const corner =
+    BUILTIN_PET_CORNERS.find((item) => item === appearance.corner) ?? fallback.appearance.corner;
+  const lines = Array.isArray(speech.chatterLines)
+    ? speech.chatterLines
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((item) => item.trim())
+        .slice(0, 60)
+    : fallback.speech.chatterLines;
+
+  return {
+    appearance: {
+      scale: clampFinite(appearance.scale, 80, 140, fallback.appearance.scale),
+      corner,
+      alwaysOnTop:
+        typeof appearance.alwaysOnTop === "boolean"
+          ? appearance.alwaysOnTop
+          : fallback.appearance.alwaysOnTop,
+      bubbleFontSize: clampFinite(
+        appearance.bubbleFontSize,
+        13,
+        18,
+        fallback.appearance.bubbleFontSize,
+      ),
+    },
+    behavior: {
+      idleActions:
+        typeof behavior.idleActions === "boolean"
+          ? behavior.idleActions
+          : fallback.behavior.idleActions,
+      idleIntervalMin: clampFinite(
+        behavior.idleIntervalMin,
+        1,
+        30,
+        fallback.behavior.idleIntervalMin,
+      ),
+      clickReact:
+        typeof behavior.clickReact === "boolean" ? behavior.clickReact : fallback.behavior.clickReact,
+      dragAnimation:
+        typeof behavior.dragAnimation === "boolean"
+          ? behavior.dragAnimation
+          : fallback.behavior.dragAnimation,
+    },
+    speech: {
+      bubbleDurationSec: clampFinite(
+        speech.bubbleDurationSec,
+        2,
+        30,
+        fallback.speech.bubbleDurationSec,
+      ),
+      chatter: typeof speech.chatter === "boolean" ? speech.chatter : fallback.speech.chatter,
+      chatterIntervalMin: clampFinite(
+        speech.chatterIntervalMin,
+        1,
+        120,
+        fallback.speech.chatterIntervalMin,
+      ),
+      chatterLines: lines,
+    },
+  };
+}
+
+/** 四舍五入并夹到区间内；非数字回落默认值。 */
+function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function readBuiltinPetPrefs(): { settings: BuiltinPetPrefs; dataDir: string } {
+  const dataDir = client.getRuntimeComponents().config.dataDir;
+  let stored: unknown = null;
+  try {
+    stored = JSON.parse(readFileSync(builtinPetPrefsPath(), "utf8"));
+  } catch {
+    stored = null;
+  }
+  return { settings: mergeBuiltinPetPrefs(stored), dataDir };
+}
+
+function writeBuiltinPetPrefs(value: unknown): { settings: BuiltinPetPrefs; dataDir: string } {
+  const settings = mergeBuiltinPetPrefs(value);
+  const path = builtinPetPrefsPath();
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(settings, null, 2), "utf8");
+  return { settings, dataDir: client.getRuntimeComponents().config.dataDir };
+}
+
 function readPetUpdateInfo(value: unknown): PetUpdateInfo | undefined {  const object = readObject(value);
   const info = object.info;
   if (!info || typeof info !== "object") return undefined;
@@ -430,6 +741,37 @@ function readPetUpdateInfo(value: unknown): PetUpdateInfo | undefined {  const o
   };
 }
 
+/** 读取布尔字段。 */
+function readBoolean(value: unknown, field: string): boolean {
+  const item = readObject(value)[field];
+
+  if (typeof item !== "boolean") {
+    throw new Error(`字段 ${field} 必须是布尔值`);
+  }
+
+  return item;
+}
+
+/** 读取可选数字字段。 */
+function readOptionalNumber(value: unknown, field: string): number | undefined {
+  const item = readObject(value)[field];
+  return typeof item === "number" && Number.isFinite(item) ? item : undefined;
+}
+
+/** 把 `YYYY-MM-DD` 或 ISO 时间解析成本地时间戳。 */
+function parseLocalDate(text: string): number {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(text.trim());
+  if (match) {
+    const [, year, month, day] = match;
+    return new Date(Number(year), Number(month) - 1, Number(day)).getTime();
+  }
+  const parsed = Date.parse(text);
+  if (Number.isNaN(parsed)) {
+    throw new Error(`日期格式无法识别：${text}`);
+  }
+  return parsed;
+}
+
 /** 将未知输入限制为普通对象。 */
 function readObject(value: unknown): Record<string, any> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -439,7 +781,7 @@ function readObject(value: unknown): Record<string, any> {
 }
 
 /** 输出一行 JSON；API Key 不会出现在任何主动输出的结果中。 */
-function writeLine(value: BackendResponse | BackendChatEvent | BackendApprovalEvent): void {
+function writeLine(value: BackendResponse | BackendChatEvent): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 

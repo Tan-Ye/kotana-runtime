@@ -32,22 +32,20 @@ node dist/cli/entry.js help
 - `tests/adapters/persistence/file-write-queue.test.ts`
 - 现有文件存储和日志测试
 
-## 工具调用边界
+## 执行边界（派活）
 
-- 未注册工具：返回 `TOOL_NOT_FOUND`。
-- 参数不符合注册时 Schema：返回 `INVALID_ARGUMENTS`，处理函数不会执行。
-- 未获授权的能力：返回 `PERMISSION_DENIED`，处理函数不会执行。
-- 超过默认或工具专属超时：返回 `TIMEOUT`，并向工具发出 abort 信号。
-- 外部 `AbortSignal` 取消：返回 `CANCELLED`，并向工具发出 abort 信号。
-- 调用开始前已经取消：处理函数不会执行。
-- 工具权限默认只有 `safe`；文件、网络和进程能力必须显式配置。
+- Runtime 自身不再提供工具调度：`ToolDispatcher`、`SkillRegistry`、命令审批器已在瘦身第 2 批移除。
+- 需要读写文件或跑命令时，派给 `dsh headless`，由它按自己的沙箱规则执行。
+- 越出工作区的操作在 headless 里 fail-closed，原文：`sandbox escalation to "danger-full-access" requires approval, but no approval channel is available`，文件不会被创建。
+- 命令执行只剩记忆命令（`memory.create` / `memory.update` / `memory.archive`），直接执行、不弹审批，失败记为 `command.failed`。
+- 派活结果由 `classifyHeadlessResult()` 归为 done / failed / needs-approval / timed-out。
 
 对应测试：
 
-- `tests/adapters/skills/in-memory-tool-dispatcher.test.ts`
-- `tests/adapters/skills/in-memory-skill-registry.test.ts`
+- `tests/adapters/execution/dsh-headless-executor.test.ts`
+- `tests/application/steward-service.test.ts`
 
-注意：工具取消是协作式取消。Runtime 能够停止等待并发出信号，但不能强制终止已经运行的任意 JavaScript 函数；未来的 Rust 或系统工具必须在进程边界自行实现取消和权限校验。
+注意：派活是进程边界，超时由 `taskkill /T /F` 整棵进程树终止；Runtime 不尝试在进程内部协作式取消别人。
 
 ## CLI 验收
 

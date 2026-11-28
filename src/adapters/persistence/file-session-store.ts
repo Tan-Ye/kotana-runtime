@@ -238,6 +238,7 @@ function isSessionDocument(value: unknown): value is SessionDocument {
 
   return (
     typeof value.session.id === "string" &&
+    (value.session.kind === undefined || value.session.kind === "standard" || value.session.kind === "companion") &&
     (value.session.status === "active" || value.session.status === "closed") &&
     Array.isArray(value.session.messages) &&
     typeof value.session.createdAt === "string" &&

@@ -1,18 +1,28 @@
-import { LocalCommandApprover } from "../adapters/approvals/local-command-approver.js";
+import { DshHeadlessExecutor } from "../adapters/execution/dsh-headless-executor.js";
+import { CollectorProcess } from "../adapters/activity/collector-process.js";
+import { ButlerInsight } from "../adapters/insight/butler-insight.js";
+import type { ActivityCollector } from "../ports/activity-collector.js";
+import type { InsightSource } from "../ports/insight-source.js";
 import { FileRunLogger } from "../adapters/logging/file-run-logger.js";
 import { FileWriteQueue } from "../adapters/persistence/file-write-queue.js";
 import { FileRuntimeStateStore } from "../adapters/persistence/file-runtime-state-store.js";
 import { FileMemoryStore } from "../adapters/persistence/file-memory-store.js";
 import { FileSessionStore } from "../adapters/persistence/file-session-store.js";
-import { FileSkillStore } from "../adapters/persistence/file-skill-store.js";
 import { DeepSeekProvider } from "../adapters/providers/deepseek-provider.js";
 import { OpenAICompatibleProvider } from "../adapters/providers/openai-compatible-provider.js";
 import { FakeProvider } from "../adapters/providers/fake-provider.js";
-import { InMemorySkillRegistry } from "../adapters/skills/in-memory-skill-registry.js";
-import { InMemoryToolDispatcher } from "../adapters/skills/in-memory-tool-dispatcher.js";
-import { DshPetCompanion } from "../adapters/pet/dsh-pet-companion.js";
-import { PetCompanionService } from "../application/pet-companion-service.js";
-import { PetChatterService } from "../application/pet-chatter-service.js";
+import {
+  DshPetCompanion,
+  DshPetSettingsStore,
+  DshPetUpdater,
+  PetChatterService,
+  PetCompanionService,
+  bundledPetVersion,
+  loadPetCompanionConfig,
+  type PetCompanion,
+  type PetSettingsStore,
+  type PetUpdater,
+} from "@ty-toolbox/pet";
 import { DEFAULT_PERSONA } from "../domain/persona.js";
 import { createMessage } from "../domain/message.js";
 import { MemoryService } from "../application/memory-service.js";
@@ -24,8 +34,8 @@ import {
 import { RuntimeCommandService } from "../application/runtime-command-service.js";
 import { RuntimeFacade } from "../application/runtime-facade.js";
 import { RuntimeService } from "../application/runtime-service.js";
+import { StewardService } from "../application/steward-service.js";
 import { SessionService } from "../application/session-service.js";
-import { SkillService } from "../application/skill-service.js";
 import { EmbeddingMemoryRanker } from "../application/embedding-memory-ranker.js";
 import { TopicMemoryRanker } from "../application/topic-memory-ranker.js";
 import { SiliconFlowEmbeddingProvider } from "../adapters/embeddings/siliconflow-embedding-provider.js";
@@ -34,26 +44,13 @@ import {
   type EmbeddingConfig,
 } from "./embedding-config.js";
 import type { MemoryRanker } from "../ports/memory-ranker.js";
-import { DshPetUpdater } from "../adapters/pet/dsh-pet-updater.js";
-import { DshPetSettingsStore } from "../adapters/pet/dsh-pet-settings.js";
-import type { PetCompanion } from "../ports/pet-companion.js";
-import type { PetUpdater } from "../ports/pet-updater.js";
-import type { PetSettingsStore } from "../ports/pet-settings.js";
-import { bundledPetVersion, loadPetCompanionConfig } from "./pet-companion-config.js";
-import type { SkillStore } from "../ports/skill-store.js";
 import type { MemoryStore } from "../ports/memory-store.js";
 import type { Provider } from "../ports/provider.js";
+import type { AgentExecutor } from "../ports/agent-executor.js";
 import type { ProviderConfig } from "../ports/provider-config.js";
 import type { RunLogger } from "../ports/run-logger.js";
-import type {
-  RuntimeCommandApprovalMode,
-  RuntimeCommandApprover,
-} from "../ports/runtime-command-approver.js";
 import type { RuntimeStateStore } from "../ports/runtime-state-store.js";
-import type { ToolDispatcher } from "../ports/tool-dispatcher.js";
-import type { ToolPermission } from "../domain/tool-permission.js";
 import type { SessionStore } from "../ports/session-store.js";
-import type { SkillRegistry } from "../ports/skill-registry.js";
 import { loadRuntimeConfig, type RuntimeConfig } from "./config.js";
 import { loadProviderConfig, validateProviderConfig } from "./provider-config.js";
 
@@ -77,10 +74,6 @@ export interface CreateRuntimeOptions {
   readonly embeddingConfig?: EmbeddingConfig;
   /** 运行日志；未提供时使用本地 JSONL 文件日志。 */
   readonly runLogger?: RunLogger;
-  /** 技能注册表；未提供时使用进程内注册表。 */
-  readonly skillRegistry?: SkillRegistry;
-  /** 技能持久化实现；未提供时使用本地文件技能存储。 */
-  readonly skillStore?: SkillStore;
   /** 桌宠伴侣实现；未提供时按 `<dataDir>/pet/companion.json` 创建 dsh-pet 适配器。 */
   readonly petCompanion?: PetCompanion;
   /** 桌宠更新器；未提供时从 GitHub Releases 拉取。 */
@@ -89,20 +82,16 @@ export interface CreateRuntimeOptions {
   readonly petSettingsStore?: PetSettingsStore;
   /** 提示装配器；未提供时使用本地默认实现。 */
   readonly promptAssembler?: PromptAssembler;
-  /** 命令审批器；未提供时使用本地策略审批器。 */
-  readonly commandApprover?: RuntimeCommandApprover;
-  /** 工具调度器；未提供时基于 skillRegistry 创建进程内实现。 */
-  readonly toolDispatcher?: ToolDispatcher;
-  /** 覆盖配置中的本地命令审批策略。 */
-  readonly commandApprovalMode?: RuntimeCommandApprovalMode;
+  /** 执行代理（下属）实现；未提供时使用 dsh headless。 */
+  readonly agentExecutor?: AgentExecutor;
+  /** 行为采集器控制；未提供时使用进程级命令控制 BehaviorCollector。 */
+  readonly activityCollector?: ActivityCollector;
+  /** 行为分析（日报/区间）；未提供时加载 butler 的分析函数。 */
+  readonly insightSource?: InsightSource;
+  /** 派活时下属的工作目录；未提供时使用当前进程目录。 */
+  readonly stewardWorkDir?: string;
   /** 注入统一的当前时间函数。 */
   readonly now?: () => string;
-  /** 单次交互允许的最大工具调用轮次。 */
-  readonly maxToolRounds?: number;
-  /** 工具默认超时时间，单位为毫秒。 */
-  readonly toolTimeoutMs?: number;
-  /** Runtime 允许工具使用的能力权限。 */
-  readonly allowedToolPermissions?: readonly ToolPermission[];
 }
 
 /** 已完成依赖组装的 Runtime 组件。 */
@@ -129,12 +118,6 @@ export interface RuntimeComponents {
   readonly embeddingConfig: EmbeddingConfig | undefined;
   /** 运行日志。 */
   readonly runLogger: RunLogger;
-  /** 技能注册表。 */
-  readonly skillRegistry: SkillRegistry;
-  /** 技能持久化存储。 */
-  readonly skillStore: SkillStore;
-  /** 技能增删应用服务。 */
-  readonly skillService: SkillService;
   /** 桌宠伴侣。 */
   readonly petCompanion: PetCompanion;
   /** 桌宠更新器。 */
@@ -143,14 +126,18 @@ export interface RuntimeComponents {
   readonly petSettingsStore: PetSettingsStore;
   /** 桌宠应用服务。 */
   readonly petCompanionService: PetCompanionService;
-  /** 工具调度器。 */
-  readonly toolDispatcher: ToolDispatcher;
   /** Mode / Task 应用服务。 */
   readonly modeTaskService: ModeTaskService;
-  /** 命令审批和执行应用服务。 */
+  /** 命令执行应用服务。 */
   readonly runtimeCommandService: RuntimeCommandService;
   /** Runtime 主应用服务。 */
   readonly runtimeService: RuntimeService;
+  /** 管家编排服务：装工单、派活、验收、生成汇报话术。 */
+  readonly stewardService: StewardService;
+  /** 行为采集器控制（启动/暂停/继续/停止）。 */
+  readonly activityCollector: ActivityCollector;
+  /** 行为分析（butler 的日报与区间回放）。 */
+  readonly insightSource: InsightSource;
   /** Runtime 对外稳定门面，供 SDK 和 UI 复用。 */
   readonly facade: RuntimeFacade;
 }
@@ -204,19 +191,6 @@ export function createRuntime(
       dataDir: config.dataDir,
       writeQueue: fileWriteQueue,
     });
-  const skillRegistry = options.skillRegistry ?? new InMemorySkillRegistry();
-  const skillStore =
-    options.skillStore ??
-    new FileSkillStore({ dataDir: config.dataDir, writeQueue: fileWriteQueue });
-  const skillService = new SkillService({
-    store: skillStore,
-    registry: skillRegistry,
-  });
-  // 只有注册表由本函数创建时才从磁盘装载技能；
-  // 调用方显式传入注册表时，视为它自己负责装配内容。
-  if (!options.skillRegistry) {
-    skillService.initialize();
-  }
   const petCompanion = options.petCompanion ?? createPetCompanion(config);
   // 随包分发的桌宠版本号从目录名里解析，更新器用它显示「当前版本」。
   const petBundledVersion = bundledPetVersion(process.env.KOTANA_PET_BUNDLED_EXE);
@@ -241,29 +215,13 @@ export function createRuntime(
       dataDir: config.dataDir,
       ...(petConfig.exePath === undefined ? {} : { exePath: petConfig.exePath }),
     });
-  const toolDispatcher =
-    options.toolDispatcher ??
-    new InMemoryToolDispatcher(skillRegistry, {
-      ...(options.toolTimeoutMs === undefined
-        ? {}
-        : { timeoutMs: options.toolTimeoutMs }),
-      ...(options.allowedToolPermissions === undefined
-        ? {}
-        : { allowedPermissions: options.allowedToolPermissions }),
-    });
   const modeTaskService = new ModeTaskService({
     stateStore: runtimeStateStore,
     ...(now ? { now } : {}),
   });
-  const commandApprover =
-    options.commandApprover ??
-    new LocalCommandApprover({
-      mode: options.commandApprovalMode ?? config.commandApprovalMode,
-    });
   const runtimeCommandService = new RuntimeCommandService({
     modeTaskService,
     memoryService,
-    approver: commandApprover,
     runLogger,
     ...(now ? { now } : {}),
   });
@@ -278,8 +236,6 @@ export function createRuntime(
     sessionStore,
     sessionService,
     provider,
-    skillRegistry,
-    toolDispatcher,
     runLogger,
     runtimeStateReader: modeTaskService,
     runtimeCommandService,
@@ -287,9 +243,16 @@ export function createRuntime(
     memoryRanker,
     promptAssembler: options.promptAssembler ?? new LocalPromptAssembler(),
     ...(now ? { now } : {}),
-    ...(options.maxToolRounds === undefined
-      ? {}
-      : { maxToolRounds: options.maxToolRounds }),
+  });
+  const agentExecutor = options.agentExecutor ?? new DshHeadlessExecutor();
+  // 采集与分析都是「用到才动」的组件：这里只组装，不启动进程、不读数据库。
+  const activityCollector = options.activityCollector ?? new CollectorProcess();
+  const insightSource = options.insightSource ?? new ButlerInsight();
+  // 管家只负责派活和验收；工作目录显式给出，避免下属跑到别的地方。
+  const stewardService = new StewardService({
+    executor: agentExecutor,
+    cwd: options.stewardWorkDir ?? process.cwd(),
+    ...(now ? { now } : {}),
   });
   const facade = new RuntimeFacade({
     runtimeService,
@@ -298,13 +261,12 @@ export function createRuntime(
     memoryRanker,
     modeTaskService,
     runtimeCommandService,
-    skillRegistry,
-    skillService,
     petCompanionService,
     petSettingsStore,
     ...(petChatterService === undefined ? {} : { petChatterService }),
     runLogger,
     providerConfig,
+    stewardService,
   });
 
   return {
@@ -319,17 +281,16 @@ export function createRuntime(
     memoryRanker,
     embeddingConfig,
     runLogger,
-    skillRegistry,
-    skillStore,
-    skillService,
     petCompanion,
     petUpdater,
     petCompanionService,
     petSettingsStore,
-    toolDispatcher,
     modeTaskService,
     runtimeCommandService,
     runtimeService,
+    stewardService,
+    activityCollector,
+    insightSource,
     facade,
   };
 }

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { FakeProvider } from "../../src/adapters/providers/fake-provider.js";
+import type { AgentTask } from "../../src/ports/agent-executor.js";
 import { createRuntime } from "../../src/runtime/create-runtime.js";
 
 const temporaryDirectories: string[] = [];
@@ -35,7 +36,6 @@ describe("createRuntime", () => {
       config: {
         environment: "development",
         dataDir,
-        commandApprovalMode: "approve-all",
       },
       provider,
       now: () => "2026-11-21T04:00:00.000Z",
@@ -82,7 +82,6 @@ describe("createRuntime", () => {
       config: {
         environment: "development",
         dataDir,
-        commandApprovalMode: "reject-all",
       },
       providerConfig,
       now: () => "2026-11-22T00:00:00.000Z",
@@ -96,6 +95,46 @@ describe("createRuntime", () => {
 
     const files = await collectFileContents(dataDir);
     expect(files.join("\n")).not.toContain(providerConfig.apiKey);
+  });
+
+  it("注入执行代理后，门面可以派活并拿到验收报告", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-runtime-"));
+    temporaryDirectories.push(dataDir);
+    const dispatched: AgentTask[] = [];
+    const runtime = createRuntime({
+      config: {
+        environment: "development",
+        dataDir,
+      },
+      providerConfig: {
+        provider: "fake",
+        model: "local-test-model",
+        timeoutMs: 5_000,
+      },
+      stewardWorkDir: "D:/code-tasks",
+      agentExecutor: {
+        run: async (task) => {
+          dispatched.push(task);
+          return {
+            outcome: "done",
+            text: "完成：查完了",
+            events: [],
+            exitCode: 0,
+            durationMs: 5,
+          };
+        },
+      },
+    });
+
+    const report = await runtime.facade.dispatchTask({
+      text: "查一下下午在干嘛",
+    });
+
+    expect(report.outcome).toBe("done");
+    expect(report.speech).toBe("干完了：查完了");
+    expect(dispatched[0]?.cwd).toBe("D:/code-tasks");
+    expect(dispatched[0]?.prompt).toContain("查一下下午在干嘛");
+    expect(runtime.stewardService).toBeDefined();
   });
 });
 

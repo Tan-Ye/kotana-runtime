@@ -53,13 +53,25 @@ void store.init();
 UI 已覆盖：
 
 - 会话创建、切换、关闭和流式聊天
-- 流式取消、工具活动和错误提示
-- 休闲/工作模式切换
-- 任务创建、开始、暂停和恢复
-- 本地记忆搜索和创建
+- 「新对话」下方固定显示长期保留的「聊天」会话；它使用固定 ID 写入本地文件，工作会话和聊天上下文彼此隔离
+- 流式取消和错误提示
+- 本地记忆搜索、创建和归档
 - Provider 设置输入；API Key 只在内存中使用
-- 模型命令人工审批
+- 运行日志查看
+- 桌宠启停、设置、说话与碎碎念
+- 深浅色主题
 
-命令审批由 `web/src/components/approval.tsx` 渲染、`KotanaStore.decideApproval()` 提交
-`kotana_command_decide`。Runtime 在等待审批期间不会执行命令，UI 点击批准或拒绝后才会继续，
-因此 UI 不会绕过 Runtime 的权限边界。
+模型命令由 `RuntimeCommandService` 直接执行，界面不再有审批环节。
+
+## 派活通道
+
+`RuntimeFacade.dispatchTask()` 是界面和 SDK 共用的派活入口：
+
+```ts
+const report = await facade.dispatchTask(
+  { text: "检查昨天的采集数据", source: "user" },
+  (event) => console.log(event.kind),
+);
+```
+
+命令行已经接通（`/task <要做的事> [--work-dir <目录>]`），界面入口还没做。派活链路的细节见 [steward-orchestration.md](steward-orchestration.md)。

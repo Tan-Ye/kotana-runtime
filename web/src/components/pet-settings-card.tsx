@@ -9,7 +9,7 @@ import type {
   PetScreenCorner,
   PetSettings,
   PetVoiceSettings,
-} from "../../../src/ports/pet-settings.js";
+} from "@ty-toolbox/pet";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useStore } from "@/lib/store-context";

@@ -3,7 +3,9 @@ import { createMessage } from "../../src/domain/message.js";
 import {
   appendMessage,
   closeSession,
+  createCompanionSession,
   createSession,
+  isCompanionSession,
 } from "../../src/domain/session.js";
 
 describe("会话领域模型", () => {
@@ -74,6 +76,29 @@ describe("会话领域模型", () => {
     const closed = closeSession(session, "2026-11-18T04:02:00.000Z");
 
     expect(closeSession(closed, "2026-11-18T05:00:00.000Z")).toBe(closed);
+  });
+
+  it("创建固定 ID 的长期聊天会话", () => {
+    const session = createCompanionSession({
+      createdAt: "2026-11-18T04:00:00.000Z",
+    });
+
+    expect(session).toMatchObject({
+      id: "kotana-companion",
+      title: "聊天",
+      kind: "companion",
+      status: "active",
+    });
+    expect(isCompanionSession(session)).toBe(true);
+  });
+
+  it("旧版固定 ID 会话也能识别为长期聊天", () => {
+    const session = createSession({
+      id: "kotana-companion",
+      createdAt: "2026-11-18T04:00:00.000Z",
+    });
+
+    expect(isCompanionSession(session)).toBe(true);
   });
 
   it("拒绝无效的会话创建时间", () => {

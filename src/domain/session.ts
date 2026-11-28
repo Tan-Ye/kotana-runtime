@@ -5,12 +5,23 @@ import { normalizeIsoTimestamp } from "./time.js";
 /** 会话当前是否仍然接受新的消息。 */
 export type SessionStatus = "active" | "closed";
 
+/** 会话用途；普通会话用于工作内容，伴侣会话用于长期保留的一对一聊天。 */
+export type SessionKind = "standard" | "companion";
+
+/** 长期保留的伴侣聊天会话使用的稳定 ID。 */
+export const COMPANION_SESSION_ID = "kotana-companion" as const;
+
+/** 长期保留的伴侣聊天会话标题。 */
+export const COMPANION_SESSION_TITLE = "聊天" as const;
+
 /** 创建会话时允许传入的字段。 */
 export interface CreateSessionInput {
   /** 测试或数据迁移时可指定稳定 ID。 */
   id?: string;
   /** 便于用户识别会话的可选标题。 */
   title?: string;
+  /** 会话用途；省略时创建普通会话。 */
+  kind?: SessionKind;
   /** 测试或数据迁移时可指定创建时间。 */
   createdAt?: string;
   /** 与模型无关的会话元数据。 */
@@ -26,6 +37,8 @@ export interface Session {
   readonly id: string;
   /** 可选的用户可读标题。 */
   readonly title?: string;
+  /** 会话用途；旧版文件没有该字段时视为普通会话。 */
+  readonly kind?: SessionKind;
   /** 会话状态。 */
   readonly status: SessionStatus;
   /** 按创建顺序排列的会话消息。 */
@@ -46,12 +59,30 @@ export function createSession(input: CreateSessionInput = {}): Session {
   return {
     id: input.id?.trim() || createDomainId(),
     ...(title ? { title } : {}),
+    ...(input.kind && input.kind !== "standard" ? { kind: input.kind } : {}),
     status: "active",
     messages: [],
     createdAt,
     updatedAt: createdAt,
     ...(input.metadata ? { metadata: input.metadata } : {}),
   };
+}
+
+/** 创建长期保留的一对一聊天会话。 */
+export function createCompanionSession(
+  input: Omit<CreateSessionInput, "id" | "title" | "kind"> = {},
+): Session {
+  return createSession({
+    ...input,
+    id: COMPANION_SESSION_ID,
+    title: COMPANION_SESSION_TITLE,
+    kind: "companion",
+  });
+}
+
+/** 判断一个会话是否为长期保留的伴侣聊天会话。 */
+export function isCompanionSession(session: Session): boolean {
+  return session.kind === "companion" || session.id === COMPANION_SESSION_ID;
 }
 
 /**

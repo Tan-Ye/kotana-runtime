@@ -23,15 +23,13 @@ export {
   type ChatRunHandle,
   type ChatStreamEvent,
   type ChatTextDeltaEvent,
-  type ChatToolCompletedEvent,
-  type ChatToolStartedEvent,
   type KotanaTransport,
   type ProviderSettingsInput,
   type SdkMessage,
   type SdkMessageInput,
 } from "./types.js";
 
-export type { ProviderConfigView, SkillView, ToolView } from "../application/runtime-facade.js";
+export type { ProviderConfigView } from "../application/runtime-facade.js";
 
 /** 导出 Tauri IPC Transport 类型；SDK 不直接依赖 Tauri 包。 */
 export {

@@ -1,6 +1,8 @@
 import {
   closeSession as closeSessionDomain,
+  createCompanionSession,
   createSession as createSessionDomain,
+  isCompanionSession,
   type CreateSessionInput,
   type Session,
 } from "../domain/session.js";
@@ -50,9 +52,40 @@ export class SessionService {
     return this.options.sessionStore.list();
   }
 
+  /**
+   * 获取长期保留的一对一聊天会话；首次使用时自动创建。
+   * 伴侣会话使用固定 ID，应用重启后仍然会回到同一份本地文件。
+   */
+  async getOrCreateCompanion(): Promise<Session> {
+    const sessions = await this.options.sessionStore.list();
+    const existing = sessions.find((session) => isCompanionSession(session));
+
+    if (existing) {
+      if (existing.status === "closed") {
+        throw new Error("长期聊天会话已关闭，无法继续使用");
+      }
+      return existing;
+    }
+
+    const session = createCompanionSession({ createdAt: this.now() });
+    try {
+      await this.options.sessionStore.create(session);
+      return session;
+    } catch (error) {
+      // 兼容多个入口同时首次打开时的先创建者获胜。
+      const created = await this.options.sessionStore.get(session.id);
+      if (created && isCompanionSession(created)) return created;
+      throw error;
+    }
+  }
+
   /** 关闭一个会话，并持久化关闭后的快照。 */
   async close(sessionId: string): Promise<Session> {
     const session = await this.getRequiredSession(sessionId);
+    if (isCompanionSession(session)) {
+      throw new Error("长期聊天会话不能关闭");
+    }
+
     const closed = closeSessionDomain(session, this.now());
 
     if (closed !== session) {
