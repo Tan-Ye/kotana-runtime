@@ -19,14 +19,16 @@ import type {
 import { TopicMemoryRanker } from "./topic-memory-ranker.js";
 import type { RunLogFilter, RunLogger } from "../ports/run-logger.js";
 import type {
+  PetChatterService,
+  PetCompanionService,
   PetCompanionStatus,
   PetSayOptions,
+  PetSettings,
+  PetSettingsStore,
+  PetUpdateInfo,
+  PetUpdateResult,
   PetWorkState,
-} from "../ports/pet-companion.js";
-import type { PetCompanionService } from "./pet-companion-service.js";
-import type { PetChatterService } from "./pet-chatter-service.js";
-import type { PetUpdateInfo, PetUpdateResult } from "../ports/pet-updater.js";
-import type { PetSettings, PetSettingsStore } from "../ports/pet-settings.js";
+} from "@ty-toolbox/pet";
 import type {
   RuntimeCommandExecutionContext,
   RuntimeCommandExecutionResult,

@@ -13,8 +13,7 @@ import {
   createLocalKotanaClient,
   type LocalKotanaClient,
 } from "../sdk/index.js";
-import type { PetUpdateInfo } from "../ports/pet-updater.js";
-import type { PetSettings } from "../ports/pet-settings.js";
+import type { PetSettings, PetUpdateInfo } from "@ty-toolbox/pet";
 
 /**
  * 桌面壳的 Node 宿主进程。

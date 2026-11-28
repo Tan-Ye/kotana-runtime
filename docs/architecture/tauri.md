@@ -95,11 +95,11 @@ WebView2 的 user data folder 如果不特殊处理，会落在 `%LOCALAPPDATA%\
 Kotana 自己不再创建第二个 WebView：
 
 - 主窗口是唯一的 WebView，`capabilities/default.json` 的 `windows` 只有 `["main"]`。
-- 桌面形象交给外部桌宠 dsh-pet（独立进程，不是 Tauri 窗口）。Kotana 通过 `src/ports/pet-companion.ts` 端口调用它：启动时随机挑一个回环调试端口（`--remote-debugging-port`），从它页面 `configUrl` 读出真实 HTTP 端口，再用 `src/adapters/pet/cdp.ts` 在它自己的渲染页里 `fetch`，完成「取锁 → `broadcast` 一句台词 → 释放锁」。写接口要求令牌，令牌由 dsh-pet 的 `installDesktopAuth` 自动注入页面，Kotana 不保存、也不猜端口。
+- 桌面形象交给外部桌宠 dsh-pet（独立进程，不是 Tauri 窗口）。Kotana 通过 npm 包 `@ty-toolbox/pet` 的 `PetCompanion` 端口调用它：启动时随机挑一个回环调试端口（`--remote-debugging-port`），从它页面 `configUrl` 读出真实 HTTP 端口，再用包内 `cdp` 模块（`evaluatePetPage` / `findPetPage`）在它自己的渲染页里 `fetch`，完成「取锁 → `broadcast` 一句台词 → 释放锁」。写接口要求令牌，令牌由 dsh-pet 的 `installDesktopAuth` 自动注入页面，Kotana 不保存、也不猜端口。
 - 启动前会解包 `<桌宠目录>/resources/app.asar` 成 `resources/app`，并把原包改名成 `app.asar.bak-kotana`。原因是 Electron 43 的 `createReadStream` 打不开 asar 里的文件，桌宠的 `/thumb/*` 会直接断连接，表现成「窗口在但全透明」；Electron 又优先加载 `app.asar`，所以必须改名。官方没有关闭 asar 读取的接口。
 - `<dataDir>/pet/owned.json` 记录 `{schemaVersion,pid,debugPort,port,startedAt}`：宿主重启后靠它认领已经在跑的桌宠，避免重复拉起；关闭时按 pid 做进程树杀（Windows 用 `taskkill /PID <pid> /T /F`），结束不掉才报错。
 - 桌宠的窗口样式、拖拽、右键菜单、动画都由它自己负责，Kotana 不注入 UI，也不解析它的素材与记忆。
-- 碎碎念是 Kotana 自己加的：`PetChatterService` 在桌宠启动后随机等 3–8 分钟说一句，主要说本地台词池，每 4 句让模型按当前人格现编一句；桌宠退出或连续失败 3 次就停。`KOTANA_PET_CHATTER=off` 可关闭。
+- 碎碎念是 Kotana 自己加的：包内 `PetChatterService` 在桌宠启动后随机等 3–8 分钟说一句，主要说本地台词池，每 4 句让模型按当前人格现编一句；桌宠退出或连续失败 3 次就停。`KOTANA_PET_CHATTER=off` 可关闭。
 - 之前的内置悬浮窗（label `pet`、`<dataDir>/runtime/pet-window.json`、`kotana_pet_toggle` / `kotana_main_focus`）已删除；旧数据文件即使残留也不会被读取。
 
 ## 托盘、关窗与自启
@@ -140,6 +140,12 @@ Rust → WebView kotana://chat-event
 - Rust `cargo test`（实例守卫、数据目录解析、随包桌宠路径解析）
 - `pnpm tauri:build`，成功生成 Windows MSI 与 NSIS 安装包
 - 开发环境下桌宠的启动、asar 解包、说话、关闭与「不重复启动」实测通过（`owned.json` + CDP）
+- `@ty-toolbox/pet` 真实链路：用 `createRuntime()` 组装后对 dsh-pet 0.4.9 跑 `startPet → sayPet → petWork → 设置读写 → stopPet`，全部通过；进程与 `owned.json` 均已回收
+
+已知问题：
+
+- `@ty-toolbox/pet@0.1.0` 的 `clearWork()` 在 dsh-pet 对 `DELETE /work-status` 返回 204 空 body 时会抛 `Unexpected end of JSON input`；当前 Kotana 没有调用该 API，待包 0.1.1 修复。
+- `bundledPetVersion()` 返回 `0.4.9-win-x64` 而不是 `0.4.9`，只影响界面「当前版本」显示，更新判断不受影响。
 
 尚未验证：
 

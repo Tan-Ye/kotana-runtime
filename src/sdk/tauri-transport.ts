@@ -12,10 +12,11 @@ import type { ProviderConfigView } from "../application/runtime-facade.js";
 import type {
   PetCompanionStatus,
   PetSayOptions,
+  PetSettings,
+  PetUpdateInfo,
+  PetUpdateResult,
   PetWorkState,
-} from "../ports/pet-companion.js";
-import type { PetUpdateInfo, PetUpdateResult } from "../ports/pet-updater.js";
-import type { PetSettings } from "../ports/pet-settings.js";
+} from "@ty-toolbox/pet";
 import type {
   ChatInput,
   ChatResult,

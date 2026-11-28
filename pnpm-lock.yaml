@@ -181,6 +181,9 @@ importers:
       '@tencent-connect/qqbot-nodejs':
         specifier: ^1.0.6
         version: 1.0.6
+      '@ty-toolbox/pet':
+        specifier: ^0.1.0
+        version: 0.1.0
       qrcode:
         specifier: ^1.5.4
         version: 1.5.4
@@ -1260,6 +1263,10 @@ packages:
         optional: true
       silk-wasm:
         optional: true
+
+  '@ty-toolbox/pet@0.1.0':
+    resolution: {integrity: sha512-B4xTOuEGxQpq8HDiHEjnYMHMXteQ63VvtXPrecOTaU4pjV+XVJgLg4oPg68bJcYtTV2Ll4iCd0KDouMPZz+yNw==}
+    engines: {node: '>=22'}
 
   '@types/babel__core@7.20.5':
     resolution: {integrity: sha512-qoQprZvz5wQFJwMDqeseRXWv3rqMvhgpbXFfVyWhbx9X47POIA6i/+dXefEmZKoAgOaTdaIgNSMqMIU61yRyzA==}
@@ -3059,6 +3066,8 @@ snapshots:
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
+
+  '@ty-toolbox/pet@0.1.0': {}
 
   '@types/babel__core@7.20.5':
     dependencies:

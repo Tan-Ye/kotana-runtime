@@ -23,7 +23,7 @@ import {
 import { useKotanaSnapshot, type SettingsSection } from "@/lib/store";
 import { useStore } from "@/lib/store-context";
 import { readAutostart, setAutostart } from "@/lib/autostart";
-import type { PetUpdateInfo } from "../../../src/ports/pet-updater.js";
+import type { PetUpdateInfo } from "@ty-toolbox/pet";
 import { PetSettingsCard } from "@/components/pet-settings-card";
 import { PERSONAS, resolvePersona } from "@/lib/persona";
 import { cn } from "@/lib/utils";

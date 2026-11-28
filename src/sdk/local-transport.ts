@@ -18,10 +18,11 @@ import type { RunLogFilter } from "../ports/run-logger.js";
 import type {
   PetCompanionStatus,
   PetSayOptions,
+  PetSettings,
+  PetUpdateInfo,
+  PetUpdateResult,
   PetWorkState,
-} from "../ports/pet-companion.js";
-import type { PetUpdateInfo, PetUpdateResult } from "../ports/pet-updater.js";
-import type { PetSettings } from "../ports/pet-settings.js";
+} from "@ty-toolbox/pet";
 
 /** 从 Runtime 组装结果创建一个本地门面。 */
 export function createRuntimeFacade(runtime: RuntimeComponents): RuntimeFacade {

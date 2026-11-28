@@ -9,10 +9,11 @@ import type { RunLogFilter } from "../ports/run-logger.js";
 import type {
   PetCompanionStatus,
   PetSayOptions,
+  PetSettings,
+  PetUpdateInfo,
+  PetUpdateResult,
   PetWorkState,
-} from "../ports/pet-companion.js";
-import type { PetUpdateInfo, PetUpdateResult } from "../ports/pet-updater.js";
-import type { PetSettings } from "../ports/pet-settings.js";
+} from "@ty-toolbox/pet";
 import type { RuntimeCommandExecutionResult } from "../application/runtime-command-service.js";
 import type { StewardReport, StewardTaskInput } from "../application/steward-service.js";
 import type {

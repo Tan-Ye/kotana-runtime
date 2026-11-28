@@ -11,9 +11,18 @@ import { FileSessionStore } from "../adapters/persistence/file-session-store.js"
 import { DeepSeekProvider } from "../adapters/providers/deepseek-provider.js";
 import { OpenAICompatibleProvider } from "../adapters/providers/openai-compatible-provider.js";
 import { FakeProvider } from "../adapters/providers/fake-provider.js";
-import { DshPetCompanion } from "../adapters/pet/dsh-pet-companion.js";
-import { PetCompanionService } from "../application/pet-companion-service.js";
-import { PetChatterService } from "../application/pet-chatter-service.js";
+import {
+  DshPetCompanion,
+  DshPetSettingsStore,
+  DshPetUpdater,
+  PetChatterService,
+  PetCompanionService,
+  bundledPetVersion,
+  loadPetCompanionConfig,
+  type PetCompanion,
+  type PetSettingsStore,
+  type PetUpdater,
+} from "@ty-toolbox/pet";
 import { DEFAULT_PERSONA } from "../domain/persona.js";
 import { createMessage } from "../domain/message.js";
 import { MemoryService } from "../application/memory-service.js";
@@ -35,12 +44,6 @@ import {
   type EmbeddingConfig,
 } from "./embedding-config.js";
 import type { MemoryRanker } from "../ports/memory-ranker.js";
-import { DshPetUpdater } from "../adapters/pet/dsh-pet-updater.js";
-import { DshPetSettingsStore } from "../adapters/pet/dsh-pet-settings.js";
-import type { PetCompanion } from "../ports/pet-companion.js";
-import type { PetUpdater } from "../ports/pet-updater.js";
-import type { PetSettingsStore } from "../ports/pet-settings.js";
-import { bundledPetVersion, loadPetCompanionConfig } from "./pet-companion-config.js";
 import type { MemoryStore } from "../ports/memory-store.js";
 import type { Provider } from "../ports/provider.js";
 import type { AgentExecutor } from "../ports/agent-executor.js";
