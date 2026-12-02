@@ -44,6 +44,16 @@ export class PetRuntime {
     this.options = options;
   }
 
+  /** 已启动桌宠的本机 HTTP 端口；未启动或跳过启动时返回 undefined。 */
+  get port(): number | undefined {
+    return this.running?.port;
+  }
+
+  /** 已启动桌宠的菜单能力令牌；未启动或旧版桌宠未写出时返回 undefined。 */
+  get token(): string | undefined {
+    return this.running?.token;
+  }
+
   /** 检测、更新并启动桌宠；重复调用只启动一次。 */
   async start(): Promise<void> {
     if (this.starting) return this.starting;
@@ -88,6 +98,7 @@ export class PetRuntime {
       void checkForPetUpdateInBackground({
         dataDir: this.options.dataDir,
         currentVersion: install.version,
+        currentRoot: install.root,
         env,
         log: this.options.log,
       }).catch((error: unknown) => {

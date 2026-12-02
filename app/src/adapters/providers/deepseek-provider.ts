@@ -76,6 +76,9 @@ export class DeepSeekProvider implements Provider {
   /** Provider 的稳定名称。 */
   readonly name: string;
 
+  /** 出现在错误文案里的显示名。 */
+  private readonly displayName: string;
+
   /** 未设置 baseUrl 时使用的默认 API 地址。 */
   private readonly defaultBaseUrl: string;
 
@@ -103,19 +106,13 @@ export class DeepSeekProvider implements Provider {
     const displayName = options.displayName ?? "DeepSeek";
 
     this.name = providerName;
+    this.displayName = displayName;
     this.defaultBaseUrl = options.defaultBaseUrl ?? DEFAULT_BASE_URL;
 
     if (options.config.provider !== providerName) {
       throw new DeepSeekProviderError(
         "configuration",
         `${displayName} Provider 配置的 provider 必须是 ${providerName}：${options.config.provider}`,
-      );
-    }
-
-    if (!options.config.apiKey) {
-      throw new DeepSeekProviderError(
-        "configuration",
-        `${displayName} Provider 缺少 apiKey`,
       );
     }
 
@@ -192,6 +189,7 @@ export class DeepSeekProvider implements Provider {
 
   /** 执行一次流式 HTTP 请求。 */
   private async *streamOnce(request: ProviderRequest): AsyncIterable<ProviderStreamEvent> {
+    this.ensureApiKey();
     await this.rateLimiter.acquire(request.signal);
     const controller = new AbortController();
     const signal = combineAbortSignals(request.signal, controller.signal);
@@ -258,6 +256,7 @@ export class DeepSeekProvider implements Provider {
 
   /** 执行一次不带重试的 HTTP 请求。 */
   private async completeOnce(request: ProviderRequest): Promise<ProviderResponse> {
+    this.ensureApiKey();
     await this.rateLimiter.acquire(request.signal);
     const controller = new AbortController();
     let timedOut = false;
@@ -313,6 +312,21 @@ export class DeepSeekProvider implements Provider {
       );
     } finally {
       clearTimeout(timeout);
+    }
+  }
+
+  /**
+   * 在真正发起模型请求前校验 API Key。
+   *
+   * 构造阶段允许缺少 Key，这样没有配置的 Runtime 仍能启动并打开设置中心；
+   * 只有用户真正调用模型时才返回可读的配置错误。
+   */
+  private ensureApiKey(): void {
+    if (!this.config.apiKey) {
+      throw new DeepSeekProviderError(
+        "configuration",
+        `${this.displayName} Provider 缺少 apiKey，请在值班台设置中心配置后重启 Runtime`,
+      );
     }
   }
 

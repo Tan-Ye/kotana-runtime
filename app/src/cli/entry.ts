@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runHeadless } from "./headless.js";
 import { runCli } from "./main.js";
 
 /** Kotana CLI 的顶层子命令。 */
-export type KotanaCommand = "cli" | "help";
+export type KotanaCommand = "cli" | "run" | "help";
 
 /** 解析 kotana 的顶层命令，并保留子命令参数。 */
 export function parseKotanaCommand(
@@ -14,6 +15,10 @@ export function parseKotanaCommand(
 
   if (!first || first === "cli") {
     return { command: "cli", args: first ? rest : [] };
+  }
+
+  if (first === "run") {
+    return { command: "run", args: rest };
   }
 
   if (first === "help" || first === "--help" || first === "-h") {
@@ -28,10 +33,12 @@ export const KOTANA_HELP = `Kotana 本地运行时
 
 用法：
   kotana cli [选项]
+  kotana run [选项]
   kotana help
 
 当前子命令：
   cli                   启动本地交互式 Runtime
+  run                   启动无头常驻 Runtime（供启动器使用）
   help                  显示帮助
 `;
 
@@ -43,6 +50,11 @@ export async function runKotana(
 
   if (parsed.command === "help") {
     process.stdout.write(KOTANA_HELP);
+    return;
+  }
+
+  if (parsed.command === "run") {
+    await runHeadless(parsed.args);
     return;
   }
 

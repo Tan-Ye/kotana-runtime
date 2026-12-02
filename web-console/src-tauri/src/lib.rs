@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::env;
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process;
@@ -61,6 +61,32 @@ fn is_read_only_method(method: &str) -> bool {
     READ_ONLY_METHODS.contains(&method)
 }
 
+/// 启动器控制面允许值班台调用的方法与路径。
+///
+/// 与启动器 `launcher_server.rs` 的端点保持一致；值班台只是转发，
+/// 不直接读写 `config.json` 或 Windows 凭据。
+const LAUNCHER_ENDPOINTS: &[(&str, &str)] = &[
+    ("GET", "/status"),
+    ("POST", "/settings"),
+    ("POST", "/runtime/start"),
+    ("POST", "/runtime/stop"),
+    ("POST", "/runtime/restart"),
+    ("POST", "/web/start"),
+    ("POST", "/qq/bind"),
+    ("GET", "/qq/status"),
+    ("POST", "/quit"),
+];
+
+/// 判断启动器请求是否在白名单内。
+fn is_allowed_launcher_request(method: &str, path: &str) -> bool {
+    LAUNCHER_ENDPOINTS
+        .iter()
+        .any(|(allowed_method, allowed_path)| *allowed_method == method && *allowed_path == path)
+}
+
+/// 启动器控制接口的超时。
+const LAUNCHER_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// 启动模式。
 #[derive(Debug, PartialEq, Eq)]
 enum LaunchMode {
@@ -79,6 +105,8 @@ struct LaunchOptions {
     data_dir: PathBuf,
     /// 本次启动要执行的动作。
     mode: LaunchMode,
+    /// 由启动器管理时不创建托盘，关闭主窗口只隐藏。
+    no_tray: bool,
 }
 
 /// 解析命令行参数。
@@ -87,10 +115,12 @@ struct LaunchOptions {
 fn parse_launch_args(args: impl IntoIterator<Item = String>) -> Result<LaunchOptions, String> {
     let mut data_dir: Option<PathBuf> = None;
     let mut mode = LaunchMode::Run;
+    let mut no_tray = false;
     let mut iter = args.into_iter();
 
     while let Some(argument) = iter.next() {
         match argument.as_str() {
+            "--no-tray" => no_tray = true,
             "--data-dir" => {
                 let value = iter
                     .next()
@@ -121,7 +151,11 @@ fn parse_launch_args(args: impl IntoIterator<Item = String>) -> Result<LaunchOpt
     }
 
     let data_dir = data_dir.ok_or_else(|| "缺少 --data-dir <绝对路径>".to_string())?;
-    Ok(LaunchOptions { data_dir, mode })
+    Ok(LaunchOptions {
+        data_dir,
+        mode,
+        no_tray,
+    })
 }
 
 /// 与 Kotana 之间的桥接状态。
@@ -191,7 +225,10 @@ impl InstanceGuard {
                     });
                     match bound {
                         Ok(listener) => {
-                            return Ok(Some(InstanceGuard { lock_path, listener }))
+                            return Ok(Some(InstanceGuard {
+                                lock_path,
+                                listener,
+                            }))
                         }
                         Err(error) => {
                             let _ = std::fs::remove_file(&lock_path);
@@ -436,6 +473,7 @@ pub fn run() {
     };
 
     let data_dir = options.data_dir.clone();
+    let no_tray = options.no_tray;
     let mut context = tauri::generate_context!();
     // WebView2 默认把 webview 缓存写到 %LOCALAPPDATA%\<identifier>；
     // 按「运行数据统一放在数据目录」的约定，把它下沉到 <dataDir>/web-console/webview。
@@ -455,22 +493,33 @@ pub fn run() {
             let bridge: BridgeState = Arc::new(Bridge::new());
             start_stdin_reader(app.handle().clone(), Arc::clone(&bridge));
             app.manage(bridge);
-            let tray_ready = match create_tray(app.handle(), &data_dir) {
-                Ok(()) => true,
-                Err(error) => {
-                    eprintln!("创建托盘图标失败：{error}");
-                    append_log(
-                        &data_dir.join("web-console").join("tray.log"),
-                        &format!("创建托盘失败：{error}"),
-                    );
-                    false
+            // 设置中心通过这个状态定位启动器控制文件。
+            app.manage(data_dir.clone());
+            let tray_ready = if no_tray {
+                false
+            } else {
+                match create_tray(app.handle(), &data_dir) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        eprintln!("创建托盘图标失败：{error}");
+                        append_log(
+                            &data_dir.join("web-console").join("tray.log"),
+                            &format!("创建托盘失败：{error}"),
+                        );
+                        false
+                    }
                 }
             };
-            track_main_window_close(app.handle(), tray_ready);
+            // 启动器管理的值班台即使没有托盘，关闭窗口也只隐藏。
+            track_main_window_close(app.handle(), tray_ready || no_tray);
+            // 主窗口在 tauri.conf.json 里默认隐藏（避免首帧白屏），拉起后必须主动显示；
+            // 否则 Runtime/启动器启动的值班台只在进程里存在，用户看不到窗口。
+            focus_main_window(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             kotana_request,
+            launcher_request,
             kotana_app_exit,
         ])
         .run(context)
@@ -529,16 +578,178 @@ async fn kotana_request(
     request(state.inner(), &method, payload)
 }
 
+/// 转发一条启动器控制请求；仅设置中心使用，路径由白名单限定。
+#[tauri::command(rename_all = "camelCase")]
+async fn launcher_request(
+    data_dir: tauri::State<'_, PathBuf>,
+    method: String,
+    path: String,
+    payload: Option<Value>,
+) -> Result<Value, String> {
+    if !is_allowed_launcher_request(&method, &path) {
+        return Err(format!("启动器接口不在白名单：{method} {path}"));
+    }
+
+    launcher_request_inner(data_dir.inner(), &method, &path, payload)
+}
+
+/// 启动器控制文件（与启动器 `control.rs` 的 `ControlFile` 一致）。
+#[derive(serde::Deserialize)]
+struct LauncherControlFile {
+    #[serde(rename = "schemaVersion")]
+    schema_version: u32,
+    port: u16,
+    token: String,
+}
+
+/// 读取 `<dataDir>/launcher/control.json`。
+fn read_launcher_control(data_dir: &Path) -> Result<LauncherControlFile, String> {
+    let path = data_dir.join("launcher").join("control.json");
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err("Kotana 启动器未运行，请先启动 kotana-launcher.exe。".to_string());
+        }
+        Err(error) => {
+            return Err(format!(
+                "读取启动器控制文件失败（{}）：{error}",
+                path.display()
+            ));
+        }
+    };
+
+    let file: LauncherControlFile = serde_json::from_str(&content)
+        .map_err(|error| format!("启动器控制文件不是有效 JSON（{}）：{error}", path.display()))?;
+
+    if file.schema_version != 1 || file.port == 0 || file.token.trim().is_empty() {
+        return Err(format!("启动器控制文件内容不完整（{}）", path.display()));
+    }
+
+    Ok(file)
+}
+
+/// 发送启动器请求并解包 `{ok,data|error}` 信封。
+fn launcher_request_inner(
+    data_dir: &Path,
+    method: &str,
+    path: &str,
+    payload: Option<Value>,
+) -> Result<Value, String> {
+    let file = read_launcher_control(data_dir)?;
+    let body = match payload {
+        Some(value) => {
+            serde_json::to_vec(&value).map_err(|error| format!("编码启动器请求失败：{error}"))?
+        }
+        None => Vec::new(),
+    };
+
+    let (status, raw) = launcher_exchange(&file, method, path, &body)?;
+    let envelope: Value = serde_json::from_slice(&raw)
+        .map_err(|error| format!("启动器返回的不是有效 JSON：{error}"))?;
+
+    if (200..300).contains(&status) && envelope.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(envelope.get("data").cloned().unwrap_or(Value::Null));
+    }
+
+    let message = envelope
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("启动器返回未知错误");
+
+    Err(message.to_string())
+}
+
+/// 完成一次本机 HTTP 往返。
+fn launcher_exchange(
+    file: &LauncherControlFile,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<(u16, Vec<u8>), String> {
+    let address = SocketAddr::from(([127, 0, 0, 1], file.port));
+    let mut stream = TcpStream::connect_timeout(&address, LAUNCHER_TIMEOUT).map_err(|error| {
+        format!(
+            "无法连接 Kotana 启动器（端口 {}）：{error}。请确认启动器正在运行。",
+            file.port
+        )
+    })?;
+    stream
+        .set_read_timeout(Some(LAUNCHER_TIMEOUT))
+        .map_err(|error| format!("设置启动器读取超时失败：{error}"))?;
+    stream
+        .set_write_timeout(Some(LAUNCHER_TIMEOUT))
+        .map_err(|error| format!("设置启动器写入超时失败：{error}"))?;
+
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         Authorization: Bearer {token}\r\n\
+         Accept: application/json\r\n\
+         Content-Type: application/json\r\n\
+         Connection: close\r\n\
+         Content-Length: {length}\r\n\
+         \r\n",
+        port = file.port,
+        token = file.token,
+        length = body.len(),
+    );
+
+    stream
+        .write_all(request.as_bytes())
+        .and_then(|_| stream.write_all(body))
+        .map_err(|error| format!("写入启动器请求失败：{error}"))?;
+
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|error| format!("读取启动器响应失败：{error}"))?;
+
+    parse_http_response(&raw)
+}
+
+/// 解析 HTTP 响应，返回状态码与响应体。
+fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    let header_end = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or_else(|| "启动器响应缺少 HTTP 头结束标记".to_string())?;
+
+    let header = String::from_utf8_lossy(&raw[..header_end]);
+    let mut lines = header.split("\r\n");
+    let status_line = lines
+        .next()
+        .ok_or_else(|| "启动器响应缺少状态行".to_string())?;
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or_else(|| format!("无法解析启动器状态行：{status_line}"))?;
+
+    let mut content_length: Option<usize> = None;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse::<usize>().ok();
+            }
+        }
+    }
+
+    let body = raw[header_end + 4..].to_vec();
+    match content_length {
+        Some(length) if body.len() < length => Err("启动器响应不完整".to_string()),
+        Some(length) => Ok((status, body[..length].to_vec())),
+        None => Ok((status, body)),
+    }
+}
+
 /// 通过 JSONL 向父进程 Kotana 发送请求并同步等待响应。
 fn request(bridge: &BridgeState, method: &str, payload: Value) -> Result<Value, String> {
     if !wait_connected(bridge, Duration::from_millis(HANDSHAKE_TIMEOUT_MS)) {
         return Err("未连接到 Kotana，请通过 CLI /web start 启动".to_string());
     }
 
-    let request_id = format!(
-        "web-{}",
-        bridge.next_id.fetch_add(1, Ordering::SeqCst) + 1
-    );
+    let request_id = format!("web-{}", bridge.next_id.fetch_add(1, Ordering::SeqCst) + 1);
     let (sender, receiver) = mpsc::channel();
     bridge
         .pending
@@ -651,10 +862,7 @@ fn resolve_response(
 }
 
 /// 通知所有等待中的请求：Kotana 已经断开。
-fn fail_pending(
-    pending: &Mutex<HashMap<String, Sender<Result<Value, String>>>>,
-    message: &str,
-) {
+fn fail_pending(pending: &Mutex<HashMap<String, Sender<Result<Value, String>>>>, message: &str) {
     let Ok(mut requests) = pending.lock() else {
         return;
     };
@@ -669,10 +877,7 @@ mod tests {
 
     /// 每个用例使用独立的临时目录，避免并发测试互相干扰。
     fn temp_instance_dir(name: &str) -> PathBuf {
-        let dir = env::temp_dir().join(format!(
-            "kotana-console-{name}-{}",
-            std::process::id()
-        ));
+        let dir = env::temp_dir().join(format!("kotana-console-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -723,15 +928,13 @@ mod tests {
         let missing = parse_launch_args(Vec::<String>::new()).unwrap_err();
         assert!(missing.contains("--data-dir"), "{missing}");
 
-        let relative = parse_launch_args(vec!["--data-dir".to_string(), "data".to_string()])
-            .unwrap_err();
+        let relative =
+            parse_launch_args(vec!["--data-dir".to_string(), "data".to_string()]).unwrap_err();
         assert!(relative.contains("绝对路径"), "{relative}");
 
-        let options = parse_launch_args(vec![
-            "--data-dir".to_string(),
-            "D:/kotana/data".to_string(),
-        ])
-        .expect("解析绝对路径失败");
+        let options =
+            parse_launch_args(vec!["--data-dir".to_string(), "D:/kotana/data".to_string()])
+                .expect("解析绝对路径失败");
         assert_eq!(options.mode, LaunchMode::Run);
         assert_eq!(options.data_dir, PathBuf::from("D:/kotana/data"));
     }
@@ -759,10 +962,7 @@ mod tests {
         let pending: Mutex<HashMap<String, Sender<Result<Value, String>>>> =
             Mutex::new(HashMap::new());
         let (sender, receiver) = mpsc::channel();
-        pending
-            .lock()
-            .unwrap()
-            .insert("web-1".to_string(), sender);
+        pending.lock().unwrap().insert("web-1".to_string(), sender);
 
         resolve_response(
             &pending,
@@ -783,10 +983,7 @@ mod tests {
         let pending: Mutex<HashMap<String, Sender<Result<Value, String>>>> =
             Mutex::new(HashMap::new());
         let (sender, receiver) = mpsc::channel();
-        pending
-            .lock()
-            .unwrap()
-            .insert("web-2".to_string(), sender);
+        pending.lock().unwrap().insert("web-2".to_string(), sender);
 
         resolve_response(
             &pending,
@@ -838,5 +1035,109 @@ mod tests {
         ] {
             assert!(!is_read_only_method(method), "{method} 不应当被放行");
         }
+    }
+
+    #[test]
+    fn no_tray_flag_is_parsed() {
+        let options = parse_launch_args(vec![
+            "--data-dir".to_string(),
+            "D:/kotana/data".to_string(),
+            "--no-tray".to_string(),
+        ])
+        .expect("解析 --no-tray 失败");
+
+        assert!(options.no_tray);
+    }
+
+    #[test]
+    fn launcher_whitelist_rejects_unknown_requests() {
+        assert!(is_allowed_launcher_request("GET", "/status"));
+        assert!(is_allowed_launcher_request("POST", "/settings"));
+        assert!(is_allowed_launcher_request("POST", "/runtime/restart"));
+        assert!(!is_allowed_launcher_request("POST", "/status"));
+        assert!(!is_allowed_launcher_request("GET", "/settings"));
+        assert!(!is_allowed_launcher_request("POST", "/runtime/delete"));
+        assert!(!is_allowed_launcher_request("POST", "/quit/all"));
+    }
+
+    #[test]
+    fn launcher_request_reports_missing_launcher() {
+        let dir = temp_instance_dir("launcher-missing");
+
+        let error = launcher_request_inner(&dir, "GET", "/status", None).unwrap_err();
+
+        assert!(error.contains("启动器未运行"), "{error}");
+    }
+
+    #[test]
+    fn launcher_request_unwraps_success_envelope() {
+        let dir = temp_instance_dir("launcher-success");
+        std::fs::create_dir_all(dir.join("launcher")).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(
+            dir.join("launcher").join("control.json"),
+            format!(
+                r#"{{"schemaVersion":1,"pid":1,"port":{port},"token":"secret","startedAt":"now"}}"#
+            ),
+        )
+        .unwrap();
+
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer);
+            let body = r#"{"ok":true,"data":{"configured":true}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+
+        let data = launcher_request_inner(&dir, "GET", "/status", None).unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(data["configured"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launcher_request_surfaces_error_envelope() {
+        let dir = temp_instance_dir("launcher-error");
+        std::fs::create_dir_all(dir.join("launcher")).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(
+            dir.join("launcher").join("control.json"),
+            format!(
+                r#"{{"schemaVersion":1,"pid":1,"port":{port},"token":"secret","startedAt":"now"}}"#
+            ),
+        )
+        .unwrap();
+
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer);
+            let body = r#"{"ok":false,"error":"未配置 API Key"}"#;
+            let response = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+
+        let error = launcher_request_inner(&dir, "POST", "/runtime/start", None).unwrap_err();
+        handle.join().unwrap();
+
+        assert_eq!(error, "未配置 API Key");
+    }
+
+    #[test]
+    fn http_response_requires_header_terminator() {
+        assert!(parse_http_response(b"not http").is_err());
     }
 }

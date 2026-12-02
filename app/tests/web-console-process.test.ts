@@ -54,7 +54,7 @@ function createHarness(
   }),
 ) {
   const child = new FakeChild();
-  const spawn = vi.fn(() => {
+  const spawn = vi.fn((..._args: unknown[]) => {
     queueMicrotask(() => child.emit("spawn"));
     return child as unknown as ChildProcess;
   });
@@ -94,6 +94,25 @@ describe("WebConsoleProcess", () => {
       kind: "hello",
       schemaVersion: 1,
     });
+  });
+
+  it("KOTANA_WEB_CONSOLE_NO_TRAY=1 时追加 --no-tray", async () => {
+    const previous = process.env.KOTANA_WEB_CONSOLE_NO_TRAY;
+    process.env.KOTANA_WEB_CONSOLE_NO_TRAY = "1";
+
+    try {
+      const harness = createHarness();
+      await harness.instance.start();
+
+      const args = harness.spawn.mock.calls[0]?.[1] as string[] | undefined;
+      expect(args).toEqual(["--data-dir", process.cwd(), "--no-tray"]);
+    } finally {
+      if (previous === undefined) {
+        delete process.env.KOTANA_WEB_CONSOLE_NO_TRAY;
+      } else {
+        process.env.KOTANA_WEB_CONSOLE_NO_TRAY = previous;
+      }
+    }
   });
 
   it("把请求转给接口层并写回响应", async () => {

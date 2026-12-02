@@ -6,19 +6,22 @@ import { MemoryView } from "@/components/memory-view";
 import { OrdersView } from "@/components/orders-view";
 import { OverviewView } from "@/components/overview-view";
 import { Rail, type RailCounts } from "@/components/rail";
+import { SettingsView } from "@/components/settings-view";
 import { SoftwareView } from "@/components/software-view";
 import { Topbar } from "@/components/topbar";
 import { WhaleAvatar } from "@/components/whale-avatar";
+import { createLauncherTransport } from "@/lib/launcher-transport";
 import { buildOrders, summarizeDay } from "@/lib/orders";
 import { callableItems } from "@/lib/software";
 import { useKotanaSnapshot } from "@/lib/store";
 import { useStore } from "@/lib/store-context";
 import type { ViewName } from "@/lib/views";
 
-/** 值班台外壳：顶栏、值房导航、五个只读视图与备用对话抽屉。 */
+/** 值班台外壳：顶栏、值房导航、只读视图与设置中心。 */
 export function App() {
   const store = useStore();
   const snapshot = useKotanaSnapshot(store);
+  const launcher = useMemo(() => createLauncherTransport(), []);
   const [view, setView] = useState<ViewName>("overview");
   const [chatOpen, setChatOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -26,6 +29,25 @@ export function App() {
   useEffect(() => {
     void store.init();
   }, [store]);
+
+  // 首次运行且尚未配置 Provider 时，直接进入设置中心。
+  useEffect(() => {
+    let active = true;
+
+    launcher
+      .status()
+      .then((status) => {
+        if (!active || status.configured) return;
+        setView((current) => (current === "overview" ? "settings" : current));
+      })
+      .catch(() => {
+        // 启动器未运行时保持普通视图，设置页会给出可读错误。
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [launcher]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -61,6 +83,7 @@ export function App() {
     logs: snapshot.logs.length,
     collector: snapshot.collector?.todayTotal ?? null,
     software: snapshot.software ? callableItems(snapshot.software).length : null,
+    settings: null,
   };
 
   return (
@@ -134,6 +157,8 @@ export function App() {
               onScan={() => void store.scanSoftware()}
             />
           ) : null}
+
+          {view === "settings" ? <SettingsView /> : null}
         </main>
       </div>
 

@@ -17,6 +17,8 @@ export interface RunningPet {
   readonly pid: number;
   readonly port: number;
   readonly version: string;
+  /** 桌宠写出的能力令牌；旧版本未写出时为 undefined。 */
+  readonly token: string | undefined;
   stop(): Promise<void>;
 }
 
@@ -37,6 +39,13 @@ interface PetRuntimeState {
   readonly pid: number;
   readonly port: number;
   readonly version: string;
+}
+
+/** dsh-pet 写出的独立运行状态；Kotana 只读取端口与令牌。 */
+interface PetStandaloneState {
+  readonly pid?: number;
+  readonly port?: number;
+  readonly token?: string;
 }
 
 /** 桌宠健康检查响应。 */
@@ -89,10 +98,12 @@ export async function startPet(options: StartPetOptions): Promise<RunningPet> {
       saved.version === options.install.version
     ) {
       options.log("info", `复用已运行的桌宠：pid ${saved.pid}，端口 ${saved.port}`);
+      const token = await readPetToken(petHome, saved.pid, saved.port);
       return createRunningPet({
         pid: saved.pid,
         port: saved.port,
         version: saved.version,
+        token,
         dataDir: options.dataDir,
         runtimeFile,
         log: options.log,
@@ -185,10 +196,17 @@ export async function startPet(options: StartPetOptions): Promise<RunningPet> {
   });
   options.log("info", `桌宠已就绪：pid ${ready.pid}，端口 ${ready.port}，版本 ${version}`);
 
+  // /health 就绪与状态文件落盘之间有几毫秒空档；短暂等待令牌，读不到也不阻止启动。
+  const token = await readPetToken(petHome, ready.pid, ready.port);
+  if (token === undefined) {
+    options.log("warn", "未能读取桌宠菜单令牌，右键菜单可能无法注册；请确认桌宠已重新打包。");
+  }
+
   return createRunningPet({
     pid: ready.pid,
     port: ready.port,
     version,
+    token,
     dataDir: options.dataDir,
     runtimeFile,
     log: options.log,
@@ -327,6 +345,7 @@ function createRunningPet(options: {
   readonly pid: number;
   readonly port: number;
   readonly version: string;
+  readonly token: string | undefined;
   readonly dataDir: string;
   readonly runtimeFile: string;
   readonly log: StartPetOptions["log"];
@@ -374,6 +393,7 @@ function createRunningPet(options: {
     pid: options.pid,
     port: options.port,
     version: options.version,
+    token: options.token,
     async stop(): Promise<void> {
       if (stopping) return;
       stopping = true;
@@ -422,6 +442,41 @@ async function killProcessTree(pid: number): Promise<void> {
 /** 桌宠运行状态文件。 */
 function petRuntimeFile(dataDir: string): string {
   return join(dataDir, "pet", "runtime.json");
+}
+
+/**
+ * 读取桌宠写出的能力令牌。
+ *
+ * dsh-pet 的 standalone CLI 与应用入口都会把端口和令牌写入
+ * `standalone-runtime.json`；只接受 pid/port 匹配的记录，避免拿到旧进程的令牌。
+ * 文件可能比 `/health` 晚几毫秒落盘，因此最多等待 3 秒。
+ */
+async function readPetToken(
+  petHome: string,
+  pid: number,
+  port: number,
+): Promise<string | undefined> {
+  const file = join(petHome, "dsh-pet", "standalone-runtime.json");
+  const deadline = Date.now() + 3_000;
+
+  while (Date.now() < deadline) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8")) as PetStandaloneState;
+      if (
+        parsed.pid === pid &&
+        parsed.port === port &&
+        typeof parsed.token === "string" &&
+        parsed.token.length > 0
+      ) {
+        return parsed.token;
+      }
+    } catch {
+      // 文件尚未写入；继续等待。
+    }
+    await delay(100);
+  }
+
+  return undefined;
 }
 
 /** 读取上次启动状态。 */

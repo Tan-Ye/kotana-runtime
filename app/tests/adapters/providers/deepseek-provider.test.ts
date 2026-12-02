@@ -102,6 +102,31 @@ describe("DeepSeekProvider 重试", () => {
     );
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+  it("缺少 apiKey 时仍可构造，调用模型时才报配置错误", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const provider = new DeepSeekProvider({
+      config: {
+        provider: "deepseek",
+        model: "deepseek-chat",
+        timeoutMs: 1_000,
+        maxRetries: 0,
+        retryDelayMs: 0,
+      },
+      fetch,
+    });
+
+    await expect(provider.complete(request)).rejects.toMatchObject({
+      kind: "configuration",
+      message: expect.stringContaining("缺少 apiKey"),
+    });
+
+    const iterator = provider.stream(request)[Symbol.asyncIterator]();
+    await expect(iterator.next()).rejects.toMatchObject({
+      kind: "configuration",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("在并发请求之间应用 Provider 限流", async () => {
     const fetch = vi
       .fn<typeof globalThis.fetch>()

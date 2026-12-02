@@ -1,0 +1,2 @@
+// 托盘图标资源；ID 1 与 tray.rs 里的 LoadIconW 参数对应。
+1 ICON "icons/icon.ico"

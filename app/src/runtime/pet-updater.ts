@@ -27,6 +27,8 @@ type PetUpdateLog = (level: "info" | "warn" | "error", message: string) => void;
 export interface PetUpdateOptions {
   readonly dataDir: string;
   readonly currentVersion: string;
+  /** 当前运行的桌宠安装目录；用于识别 Kotana 定制构建。 */
+  readonly currentRoot: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly log: PetUpdateLog;
 }
@@ -46,6 +48,13 @@ interface PetRelease {
 export async function checkForPetUpdateInBackground(options: PetUpdateOptions): Promise<void> {
   const env = options.env ?? process.env;
   if (env.KOTANA_PET_UPDATE?.trim() === "off") return;
+
+  // 上游安装包里没有值班台一级菜单补丁；直接覆盖会让桌宠菜单回到原样。
+  // 配置了自定义更新源（例如维护自己的 fork）时仍允许更新。
+  if (!env.KOTANA_PET_UPDATE_API?.trim() && hasKotanaPatches(options.currentRoot)) {
+    options.log("info", "当前桌宠包含 Kotana 定制菜单，跳过上游在线更新。");
+    return;
+  }
 
   const current = normalizePetVersion(options.currentVersion);
   if (!current || current === "unknown") return;
@@ -136,6 +145,11 @@ export async function applyPendingPetUpdate(
       { cause: error },
     );
   }
+}
+
+/** 安装目录里是否存在 Kotana 定制标记（由 app/scripts/pet.mjs 写入）。 */
+function hasKotanaPatches(root: string): boolean {
+  return existsSync(join(root, "kotana-patches.json"));
 }
 
 /** 拉取最新 Release 信息。 */

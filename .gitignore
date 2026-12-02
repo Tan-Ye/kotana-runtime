@@ -14,10 +14,15 @@ coverage/
 # 日志
 *.log
 
-# Tauri / Vite 生成目录
+# Tauri / Vite / Cargo 生成目录
 web-console/src-tauri/target/
 web-console/src-tauri/gen/
 web-console/dist-web/
+launcher/target/
+launcher/.test-tmp/
+
+# 便携包输出
+dist-portable/
 # 本地设计探索产物（三方向演示与截图），不入库
 web-console/web/design-demos/
 ui-dist/

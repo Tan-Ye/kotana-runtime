@@ -304,6 +304,131 @@ async function ensureAsarAssetReadFix() {
   return true;
 }
 
+/** menu.js 中出现这段标记就说明值班台一级菜单补丁已生效。 */
+const KOTANA_MENU_FIX_MARKER = "KOTANA_MENU_TOP_LEVEL";
+
+/**
+ * 给 dsh-pet 桌面端右键菜单打补丁：把 `kotana` owner 的第三方菜单项放进一级。
+ *
+ * dsh-pet 的第三方菜单固定收在「更多」下，而 Kotana 的值班台开关需要一级入口。
+ * 这里只调整菜单树的拼装：点击仍走官方 `third-party` 通道（POST /menu/click），
+ * 注册、轮询和注销都由 Kotana 通过 `/menu/item`、`/menu/events` 完成。
+ *
+ * @returns 是否修改了源码；修改后必须重新打包。
+ */
+async function ensureKotanaTopMenuFix() {
+  const file = join(sourceRoot, "runtime", "electron-helper", "sprite", "menu.js");
+  if (!existsSync(file)) {
+    throw new Error(`找不到 dsh-pet 桌面菜单源码：${file}`);
+  }
+
+  const source = await readFile(file, "utf8");
+  if (source.includes(KOTANA_MENU_FIX_MARKER)) {
+    return false;
+  }
+
+  const toolsAnchor = "    const tools = [";
+  const moreAnchor = "    const more = S.buildMoreBranch(this.menuItems);";
+  const treeAnchor =
+    "    const tree = tools.concat(S.buildMenuTree(this.animations), tail, more ? [more] : []);";
+  if (
+    !source.includes(toolsAnchor) ||
+    !source.includes(moreAnchor) ||
+    !source.includes(treeAnchor)
+  ) {
+    throw new Error(
+      "dsh-pet 菜单结构已变化，无法自动打值班台一级菜单补丁；请更新 app/scripts/pet.mjs。",
+    );
+  }
+
+  const injection = [
+    "    // KOTANA_MENU_TOP_LEVEL：kotana owner 的菜单项固定放一级，不进入「更多」。",
+    "    const kotanaMenu = (this.menuItems || [])",
+    "      .filter((item) => item && item.owner === 'kotana')",
+    "      .map((item) => ({ label: item.label, action: 'third-party', owner: item.owner }));",
+    "",
+  ].join("\n");
+
+  let patched = source.replace(toolsAnchor, `${injection}${toolsAnchor}`);
+  patched = patched.replace(
+    moreAnchor,
+    "    const more = S.buildMoreBranch((this.menuItems || []).filter((item) => !item || item.owner !== 'kotana'));",
+  );
+  patched = patched.replace(
+    treeAnchor,
+    "    const tree = kotanaMenu.concat(tools, S.buildMenuTree(this.animations), tail, more ? [more] : []);",
+  );
+
+  await writeFile(file, patched, "utf8");
+  // 源码变了，旧 dist 不能再用；版本标记删掉后必定重新打包。
+  await rm(distMarker, { force: true });
+  console.log("已给 dsh-pet 打上值班台一级菜单补丁。");
+  return true;
+}
+
+/** 应用入口出现这段标记就说明运行状态补丁已经打过。 */
+const KOTANA_RUNTIME_STATE_MARKER = "KOTANA_RUNTIME_STATE";
+
+/**
+ * 给 dsh-pet 应用入口补上运行状态落盘。
+ *
+ * dsh-pet 的 standalone CLI 会把端口与能力令牌写入 standalone-runtime.json，
+ * 但 Electron 应用入口只把令牌交给渲染端和 Helper，外部进程拿不到。
+ * Kotana 需要按同一格式读取令牌，才能在 `/menu/item` 这类写接口上通过鉴权。
+ *
+ * @returns 是否修改了源码；修改后必须重新打包。
+ */
+async function ensureKotanaRuntimeStateFix() {
+  const file = join(sourceRoot, "src", "app", "main.ts");
+  if (!existsSync(file)) {
+    throw new Error(`找不到 dsh-pet 应用入口：${file}`);
+  }
+
+  const source = await readFile(file, "utf8");
+  if (source.includes(KOTANA_RUNTIME_STATE_MARKER)) {
+    return false;
+  }
+
+  const importAnchor =
+    "import { createStandaloneContext, type RegisteredRoute } from '../standalone/context.ts';";
+  const originAnchor =
+    "  const origin = `http://127.0.0.1:${port}`;\n  log(`本机服务 ${origin}`);";
+  const quitAnchor = "    void logger.flush();";
+  if (
+    !source.includes(importAnchor) ||
+    !source.includes(originAnchor) ||
+    !source.includes(quitAnchor)
+  ) {
+    throw new Error(
+      "dsh-pet 应用入口结构已变化，无法自动打运行状态补丁；请更新 app/scripts/pet.mjs。",
+    );
+  }
+
+  const runtimeImport =
+    "import { writeStandaloneRuntime } from '../standalone/runtime-state.ts';";
+  const runtimeBlock = [
+    "  // KOTANA_RUNTIME_STATE：把端口与能力令牌交给本机启动器，",
+    "  // 与 standalone CLI 的 standalone-runtime.json 保持同一格式。",
+    "  const releaseRuntime = writeStandaloneRuntime(dshHomeDir(), {",
+    "    port,",
+    "    token: security.token,",
+    "    settingsUrl: security.authenticatedUrl(origin),",
+    "    pluginRoot: packageRoot,",
+    "  });",
+    "",
+  ].join("\n");
+
+  let patched = source.replace(importAnchor, `${importAnchor}\n${runtimeImport}`);
+  patched = patched.replace(originAnchor, `${originAnchor}\n${runtimeBlock}`);
+  patched = patched.replace(quitAnchor, `    releaseRuntime();\n${quitAnchor}`);
+
+  await writeFile(file, patched, "utf8");
+  // 源码变了，旧 dist 不能再用；删掉版本标记，下一次必定重新打包。
+  await rm(distMarker, { force: true });
+  console.log("已给 dsh-pet 应用入口打上运行状态补丁。");
+  return true;
+}
+
 /** 运行外部命令并继承输出。 */
 async function run(command, args, cwd, options = {}) {
   await new Promise((resolvePromise, reject) => {
@@ -324,11 +449,20 @@ async function run(command, args, cwd, options = {}) {
 async function build(force) {
   await fetchSource();
   const patched = await ensureAsarAssetReadFix();
+  const menuPatched = await ensureKotanaTopMenuFix();
+  const runtimePatched = await ensureKotanaRuntimeStateFix();
 
   const version = await readSourceVersion();
   const builtVersion = await readMarker(distMarker);
   let rebuilt = false;
-  if (!force && !patched && builtVersion === version && isValidApp(distApp)) {
+  if (
+    !force &&
+    !patched &&
+    !menuPatched &&
+    !runtimePatched &&
+    builtVersion === version &&
+    isValidApp(distApp)
+  ) {
     console.log(`桌宠已是 ${version}，跳过打包。`);
   } else {
     rebuilt = true;
@@ -363,6 +497,13 @@ async function build(force) {
       "utf8",
     );
   }
+
+  // 定制标记随安装目录一起复制：在线更新看到它就跳过上游版本，避免覆盖菜单补丁。
+  await writeFile(
+    join(distApp, "kotana-patches.json"),
+    `${JSON.stringify({ menu: "web-console-top-level" }, null, 2)}\n`,
+    "utf8",
+  );
 
   // 本版本号没变时也可能重新打包（比如刚打补丁），随包资源必须跟着刷新。
   await stage(rebuilt);

@@ -27,8 +27,11 @@ import { QqChannelProcess } from "../adapters/channels/qq-channel-process.js";
 import { WebConsoleProcess } from "../adapters/web-console/web-console-process.js";
 import { createRuntime } from "../runtime/create-runtime.js";
 import { createWebConsoleService } from "../runtime/web-console-service.js";
+import { loadRuntimeConfig } from "../runtime/config.js";
 import { loadDotEnv } from "../runtime/dotenv.js";
+import { acquireInstanceLock } from "../runtime/instance-lock.js";
 import { PetRuntime } from "../runtime/pet-runtime.js";
+import { PetMenuClient } from "../runtime/pet-menu-client.js";
 import { CLI_HELP, parseCliArgs } from "./options.js";
 import type { RuntimeRunResult, RuntimeStreamEvent } from "../application/runtime-service.js";
 
@@ -43,8 +46,10 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
 
   loadDotEnv({ path: options.envFile });
 
+  const config = loadRuntimeConfig();
   const readline = createInterface({ input, output });
   const runtime = createRuntime({
+    config,
     ...(options.workDir === undefined ? {} : { stewardWorkDir: options.workDir }),
   });
   const petRuntime = new PetRuntime({
@@ -76,6 +81,42 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       }
     },
   });
+  // 单实例：第二个 Kotana（哪怕来自另一个终端）直接退出，避免重复连接 QQ。
+  // 放在外部进程启动之前获取，前面的组装失败不会留下锁文件。
+  const instanceLock = await acquireInstanceLock({ dataDir: config.dataDir });
+  // 桌宠右键一级菜单里的值班台开关：文案随运行状态切换，点击即开/关。
+  let petMenu: PetMenuClient | undefined;
+  let webMenuBusy = false;
+
+  /** 把当前值班台状态同步到桌宠菜单文案。 */
+  const syncWebMenu = async (): Promise<void> => {
+    if (petMenu === undefined) return;
+    const status = await webConsole.status();
+    await petMenu.setLabels([status.running ? "关闭值班台" : "打开值班台"]);
+  };
+
+  /** 桌宠菜单点击：按真实状态切换，不依赖菜单文案。 */
+  const handleWebMenuClick = async (): Promise<void> => {
+    if (webMenuBusy) return;
+    webMenuBusy = true;
+
+    try {
+      const status = await webConsole.status();
+      if (status.running) {
+        await webConsole.stop();
+        output.write("值班台已关闭。\n");
+      } else {
+        const started = await webConsole.start();
+        output.write(`值班台已启动：${started.exePath}\n`);
+      }
+    } catch (error) {
+      output.write(`[web] ${getErrorMessage(error)}\n`);
+    } finally {
+      webMenuBusy = false;
+      await syncWebMenu().catch(() => undefined);
+    }
+  };
+
   let qqRouter: ChannelRouter | null = null;
 
   const qqLog = (level: string, message: string) => {
@@ -103,6 +144,21 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   try {
     // 桌宠是 Kotana 的唯一表达出口：启动失败时直接抛出，由顶层入口以非零码退出。
     await petRuntime.start();
+
+    // 桌宠启动后注册右键一级菜单项；桌宠未启动（如 KOTANA_PET_AUTOSTART=off）时跳过。
+    const petPort = petRuntime.port;
+    if (petPort !== undefined) {
+      petMenu = new PetMenuClient({
+        port: petPort,
+        ...(petRuntime.token === undefined ? {} : { token: petRuntime.token }),
+        log: (level, message) => {
+          if (level !== "info") output.write(`[web] ${message}\n`);
+        },
+      });
+      await syncWebMenu().catch(() => undefined);
+      petMenu.start(() => handleWebMenuClick());
+    }
+
     output.write("Kotana Runtime CLI 已启动。输入 /help 查看命令，输入 /exit 退出。\n");
 
     // QQ 外接工具按需常驻：未绑定时也留着进程，供 /qq bind 使用。
@@ -226,6 +282,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       if (command === "/web" || command.startsWith("/web ")) {
         try {
           await handleWebCommand(command, webConsole);
+          await syncWebMenu().catch(() => undefined);
         } catch (error) {
           output.write(`错误：${getErrorMessage(error)}\n`);
         }
@@ -247,6 +304,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   } finally {
     readline.close();
 
+    // 先注销菜单再关桌宠：桌宠退出后注销请求必然失败。
+    await petMenu?.stop();
     await petRuntime.stop();
 
     if (qqRouter !== null) {
@@ -257,6 +316,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
 
     // 值班台跟随 Kotana 启停：只关闭自己拉起的实例。
     await webConsole.dispose();
+
+    await instanceLock.release();
   }
 }
 

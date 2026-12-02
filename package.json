@@ -18,6 +18,11 @@
     "console:dev": "pnpm --dir web-console tauri:dev",
     "console:build": "pnpm --dir web-console build",
     "console:build:debug": "pnpm --dir web-console build:debug",
+    "launcher:dev": "node launcher/scripts/dev.mjs",
+    "launcher:build": "cargo build --manifest-path launcher/Cargo.toml --release",
+    "launcher:build:debug": "cargo build --manifest-path launcher/Cargo.toml",
+    "launcher:test": "cargo test --manifest-path launcher/Cargo.toml",
+    "pack:portable": "node launcher/scripts/pack.mjs",
     "pet:build": "pnpm --dir app pet:build",
     "pet:stage": "pnpm --dir app pet:stage",
     "pet:check": "pnpm --dir app pet:check"

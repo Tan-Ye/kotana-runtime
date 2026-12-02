@@ -5,7 +5,8 @@ export type ViewName =
   | "memory"
   | "logs"
   | "collector"
-  | "software";
+  | "software"
+  | "settings";
 
 /** 视图标题，供导航和页面头复用。 */
 export const VIEW_TITLES: Record<ViewName, string> = {
@@ -15,4 +16,5 @@ export const VIEW_TITLES: Record<ViewName, string> = {
   logs: "运行日志",
   collector: "采集",
   software: "软件",
+  settings: "设置",
 };

@@ -47,6 +47,7 @@ import type { RuntimeStateStore } from "../ports/runtime-state-store.js";
 import type { SessionStore } from "../ports/session-store.js";
 import { loadRuntimeConfig, type RuntimeConfig } from "./config.js";
 import { loadProviderConfig, validateProviderConfig } from "./provider-config.js";
+import { loadProviderSettings } from "./settings.js";
 
 /** Runtime 组装入口的可选依赖。 */
 export interface CreateRuntimeOptions {
@@ -208,8 +209,10 @@ export function createRuntime(
     ...(now ? { now } : {}),
   });
   // 无论配置来自环境变量还是设置面板，都在 Runtime 边界统一校验并复制。
+  // 设置文件只提供非敏感字段；认证密钥仍从环境变量读取，不落盘。
   const providerConfig = validateProviderConfig(
-    options.providerConfig ?? loadProviderConfig(),
+    options.providerConfig ??
+      loadProviderConfig({ file: loadProviderSettings(config.dataDir) }),
   );
   const provider = options.provider ?? createConfiguredProvider(providerConfig);
   const runtimeService = new RuntimeService({

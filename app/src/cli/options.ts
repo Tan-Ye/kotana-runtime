@@ -75,6 +75,19 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
   };
 }
 
+/** 无头模式帮助文本。 */
+export const RUN_HELP = `Kotana Runtime 无头常驻模式
+
+用法：
+  kotana run
+  kotana run --env-file <path>
+  kotana run --work-dir <path>
+
+说明：
+  不创建交互提示，启动桌宠、QQ 和值班台控制接口后常驻运行。
+  控制接口信息写入数据目录下的 control.json；退出由信号或控制接口触发。
+`;
+
 /** CLI 帮助文本。 */
 export const CLI_HELP = `Kotana Runtime 本地 CLI
 

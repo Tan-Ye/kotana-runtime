@@ -59,6 +59,22 @@ describe("Provider 配置", () => {
     });
   });
 
+  it("设置文件优先级最低，环境变量覆盖文件值，密钥不从文件读取", () => {
+    const config = loadProviderConfig({
+      env: { KOTANA_MODEL: "env-model" },
+      file: {
+        provider: "deepseek",
+        model: "file-model",
+        baseUrl: "https://file.example.test",
+      },
+    });
+
+    expect(config.provider).toBe("deepseek");
+    expect(config.model).toBe("env-model");
+    expect(config.baseUrl).toBe("https://file.example.test");
+    expect(config.apiKey).toBeUndefined();
+  });
+
   it.each([
     [
       "provider",

@@ -17,11 +17,12 @@ agent-scanner/         工具：本机可用 agent 与本地模型服务检测�
 app/                   Kotana Runtime 骨架与工具集成方（源码、测试、文档）
 behavior-collector/    工具：行为采集器（.NET 进程）
 butler/                工具：行为分析库（Node 纯函数库）
+launcher/              工具：轻量 Rust 启动器（纯 Win32 托盘、本机控制 API、便携包）
 persistent-memory/     库：持久化记忆、排序与嵌入适配器（workspace 包）
 qq-channel/            工具：QQ 外接进程（连接、凭据、扫码、outbox；stdio JSONL）
 software-scanner/      工具：本机软件检测（可调用软件 + 常见 GUI 安装，用途、调用方式、替代方案）
 task-analyzer/         工具：派活任务文字分析（类型、复杂度、建议岗位）
-web-console/           工具：值班台（Tauri 壳 + React 只读页面；由 Kotana 启停与供数）
+web-console/           工具：值班台（Tauri 壳 + React 页面；业务数据只读，设置中心可写；由 Kotana 启停与供数）
 dsh-pet-main/          本地桌宠源码（按 pet.source.json 拉取，不入库）
 pet.source.json        桌宠源码固定仓库与 tag
 docs/                  工具 API 暴露规范
@@ -40,7 +41,7 @@ docs/                  工具 API 暴露规范
 - 源码注释使用中文。
 - 运行数据与源码分离，使用 `KOTANA_DATA_DIR` 覆盖数据目录。
 - 开发环境默认使用 `app/.kotana-dev/`，正式环境默认使用安装目录下的 `data/`。
-- Rust 只用于 `web-console` 的 Tauri 壳、IPC 桥接和后续独立外部工具；不能把 Rust 类型带入 Runtime 核心领域层。
+- Rust 用于 `web-console` 的 Tauri 壳、`launcher/` 轻量启动器（纯 Win32，不使用 Tauri/WebView2）和后续独立外部工具；不能把 Rust 类型带入 Runtime 核心领域层。
 
 ## 架构边界
 
@@ -94,6 +95,9 @@ runtime → application/ports/adapters/domain
 pnpm typecheck
 pnpm test
 pnpm build
+pnpm launcher:build:debug
+cargo test --manifest-path launcher/Cargo.toml
+cargo test --manifest-path web-console/src-tauri/Cargo.toml
 ```
 
 根目录脚本会转发到 `app/`。也可以进入 `app/` 直接执行同样的命令。
@@ -132,15 +136,27 @@ NODE_OPTIONS="--require <仓库绝对路径>/app/.kotana-dev/scripts/vitest-sand
 - SDK 稳定门面、LocalKotanaTransport
 - `web-console` 独立值班台工具（Tauri 壳 + React 页面，任务、记忆、日志、采集、软件、只读对话历史）
 - `/web start|stop|status`：Kotana 负责值班台启停；`WebConsoleService` 通过子进程 JSONL 提供 16 项只读数据接口
+- 桌宠右键一级菜单的「打开/关闭值班台」：Kotana 通过桌宠第三方菜单 API 注册、长轮询点击并切换值班台，文案随运行状态同步
+- `kotana run`：无头常驻模式，不创建 readline，启动桌宠、QQ、值班台控制接口后常驻；日志写入 `<dataDir>/logs/kotana.log`
+- Runtime 单实例锁：`<dataDir>/runtime.lock` 记录 pid，第二个 Kotana（CLI 或无头模式）带可读原因退出；僵尸锁按 pid 存活状态自动清理
+- `<dataDir>/config.json`：Provider 非敏感设置（provider/model/baseUrl），优先级低于环境变量；API Key 不写入该文件
+- 本机控制接口：无头模式在 `control.json` 写入端口与 Bearer 令牌，提供状态、值班台启停、QQ 扫码绑定（SVG 二维码）和退出接口
+- 没有 API Key 时 Runtime 仍正常启动；Provider 延迟到真正调用模型时才返回可读的配置错误
+- `launcher/` 轻量启动器：纯 Win32 托盘、单实例、设置与凭据管理、Runtime 启停；控制 API 写入 `<dataDir>/launcher/control.json`
+- 值班台设置中心：保存 Provider/模型/BaseUrl/API Key、启停与重启 Runtime、QQ 扫码绑定；保存后提示手动重启
+- 值班台 `--no-tray`：由启动器管理时不创建托盘，关闭窗口只隐藏；再次打开值班台会聚焦已有窗口
+- `pnpm pack:portable`：组装 `node.exe + kotana-launcher.exe + app + pet + web-console + data` 便携包
 
 ## 当前约束
 
-- 值班台刻意不提供写入入口（派活、建任务、写记忆、改 Provider、QQ 绑定都只在 CLI 中）；值班台对话只展示历史，主通道是 QQ。
-- 值班台是独立工具：不读文件、不直接调用 collector/butler/software-scanner；数据由 Kotana 的 `WebConsoleService` 从 Runtime 端口提供，启停由 CLI `/web` 控制。
+- 值班台业务数据保持只读（派活、建任务、写记忆仍在 CLI/QQ）；设置中心是唯一写入入口，通过启动器控制面修改 Provider/模型/BaseUrl/API Key、启停 Runtime 和 QQ 绑定。值班台对话只展示历史，主通道是 QQ。
+- 值班台是独立工具：业务数据不读文件、不直接调用 collector/butler/software-scanner；数据由 Kotana 的 `WebConsoleService` 从 Runtime 端口提供，启停由 CLI `/web` 或启动器控制。设置中心只通过 Tauri 壳的 `launcher_request` 访问启动器，不直接读写 `config.json` 或凭据。
 - 桌宠是 Kotana 唯一表达出口：CLI 启动时必须拉起桌宠，启动失败则整个 Kotana 退出。值班台不负责桌宠。
 - 桌宠源码不入库，只保留 `pet.source.json` 的固定仓库与 tag；开发环境缺失或版本不一致时自动拉源码打包，生产环境只使用随包版本或在线更新。
+- 值班台一级菜单由 `app/scripts/pet.mjs` 在打包时给 dsh-pet 注入补丁；带 `kotana-patches.json` 的定制构建默认跳过上游在线更新，避免菜单被覆盖；配置 `KOTANA_PET_UPDATE_API` 指向自有源时仍可更新。
 - watch 自动派单与派发记录落盘尚未实现。
 - agent 岗位与任务分析已经参与派活选择：先按建议岗位匹配，没有匹配时回退 dsh，再回退第一个可真实调用的 agent；软件清单随工单下发。真实调用目前覆盖 dsh、Claude Code、Antigravity。
 - 连接测试只验证命令或服务可达，不发起模型对话；真实调用只发生在 `/agents test <id>`，执行前必须在 CLI 确认，不能自动触发。Antigravity 的 `agentapi new-conversation` 是否返回文本取决于客户端版本；Gemini 桌面版只展示，不可通过 CLI 调用。
 - `/tools` 默认只展示可调用软件，`--include-uncallable` 展示目录内的不可调用软件，`--all` 追加注册表里未收录的其他已安装程序（只给名称、版本、发布者、路径，不编造功能）；注册表只用于定位已配置 GUI 软件的安装目录，不受扫描盘限制；扫描盘控制额外的文件系统搜索，默认系统盘；未安装软件只给替代方案，不自动安装。
-- Provider 密钥环持久化尚未实现，API Key 只存在进程内。
+- Provider 凭据由启动器写入 Windows 凭据管理器（目标名 `Kotana/provider/<provider>`）；`data/config.json` 只保存非敏感设置。Provider 密钥环持久化仍未实现。
+- 启动器与便携包已实现：`pnpm launcher:build` 构建 `kotana-launcher.exe`，`pnpm pack:portable` 组装便携包；仍未提供安装器、开机自启与自动更新。无头模式在便携包里由启动器注入环境变量与可选 API Key。

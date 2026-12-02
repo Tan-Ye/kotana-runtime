@@ -14,6 +14,7 @@ const NAV: readonly {
   { view: "logs", glyph: "≡", label: "运行日志" },
   { view: "collector", glyph: "◔", label: "采集" },
   { view: "software", glyph: "▤", label: "软件" },
+  { view: "settings", glyph: "⚙", label: "设置" },
 ];
 
 /** 左侧值房导航：工作台、通道与只读说明。 */
@@ -88,7 +89,7 @@ export function Rail({
       </div>
       <div className="flex items-center gap-2 px-2.5 py-[3px] text-[11px] text-desk-ink-2 max-[760px]:hidden">
         <i aria-hidden="true" className="size-[5px] rounded-full bg-desk-line-2" />
-        QQ 通道 · 由 CLI 管理
+        QQ 通道 · 设置中心绑定
       </div>
       <div className="flex items-center gap-2 px-2.5 py-[3px] text-[11px] text-desk-ink-2 max-[760px]:hidden">
         <i aria-hidden="true" className="size-[5px] rounded-full bg-desk-teal" />
@@ -99,7 +100,7 @@ export function Rail({
         <p className="text-[11px] leading-4 tracking-[.06em] text-[#8b9792]">
           Kotana 0.1 · 本地值房
           <br />
-          只读数据看板
+          数据只读 · 设置中心可写
         </p>
       </div>
     </aside>

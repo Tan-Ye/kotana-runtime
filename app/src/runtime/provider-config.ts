@@ -1,4 +1,5 @@
 import type { ProviderConfig } from "../ports/provider-config.js";
+import type { ProviderSettings } from "./settings.js";
 
 /** Provider 配置解析选项。 */
 export interface ProviderConfigOptions {
@@ -22,6 +23,8 @@ export interface ProviderConfigOptions {
   readonly rateLimitWindowMs?: number;
   /** 读取配置的环境变量；未提供时使用当前进程环境变量。 */
   readonly env?: NodeJS.ProcessEnv;
+  /** 从 `<dataDir>/config.json` 读取的非敏感设置；优先级低于环境变量。 */
+  readonly file?: ProviderSettings;
 }
 
 /** Provider 配置校验失败时抛出的错误。 */
@@ -128,19 +131,28 @@ export function validateProviderConfig(value: ProviderConfig): ProviderConfig {
 }
 
 /**
- * 从显式选项和环境变量解析 Provider 配置。
+ * 从显式选项、环境变量和设置文件解析 Provider 配置。
  *
- * 显式选项优先于环境变量；API 密钥只保留在内存配置中，不能写入
- * 会话、记忆或运行日志文件。
+ * 优先级为显式选项 > 环境变量 > `<dataDir>/config.json` > 默认值；
+ * API 密钥只保留在内存配置中，不能写入会话、记忆或运行日志文件。
  */
 export function loadProviderConfig(
   options: ProviderConfigOptions = {},
 ): ProviderConfig {
   const env = options.env ?? process.env;
-  const provider = nonEmpty(options.provider) ?? nonEmpty(env.KOTANA_PROVIDER) ?? "fake";
-  const model = nonEmpty(options.model) ?? nonEmpty(env.KOTANA_MODEL);
+  const file = options.file;
+  const provider =
+    nonEmpty(options.provider) ??
+    nonEmpty(env.KOTANA_PROVIDER) ??
+    nonEmpty(file?.provider) ??
+    "fake";
+  const model =
+    nonEmpty(options.model) ?? nonEmpty(env.KOTANA_MODEL) ?? nonEmpty(file?.model);
   const apiKey = nonEmpty(options.apiKey) ?? nonEmpty(env.KOTANA_API_KEY);
-  const baseUrl = nonEmpty(options.baseUrl) ?? nonEmpty(env.KOTANA_BASE_URL);
+  const baseUrl =
+    nonEmpty(options.baseUrl) ??
+    nonEmpty(env.KOTANA_BASE_URL) ??
+    nonEmpty(file?.baseUrl);
   const timeoutMs = options.timeoutMs ?? nonEmpty(env.KOTANA_PROVIDER_TIMEOUT_MS);
   const maxRetries = options.maxRetries ?? nonEmpty(env.KOTANA_PROVIDER_MAX_RETRIES);
   const retryDelayMs = options.retryDelayMs ?? nonEmpty(env.KOTANA_PROVIDER_RETRY_DELAY_MS);

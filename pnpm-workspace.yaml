@@ -2,6 +2,7 @@ packages:
   - agent-scanner
   - app
   - butler
+  - launcher
   - persistent-memory
   - qq-channel
   - software-scanner

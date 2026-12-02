@@ -121,7 +121,13 @@ export class WebConsoleProcess {
       );
     }
 
-    const child = this.spawn(exePath, ["--data-dir", this.dataDir], {
+    const args = ["--data-dir", this.dataDir];
+    // 启动器管理值班台时不创建托盘，避免出现第二个托盘图标。
+    if (isEnabledFlag(process.env.KOTANA_WEB_CONSOLE_NO_TRAY)) {
+      args.push("--no-tray");
+    }
+
+    const child = this.spawn(exePath, args, {
       cwd: dirname(exePath),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
@@ -399,4 +405,10 @@ function defaultRun(
 /** 统一转换未知错误。 */
 function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** 环境变量开关：1 或 true 视为开启。 */
+function isEnabledFlag(value: string | undefined): boolean {
+  const normalized = value?.trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
 }
