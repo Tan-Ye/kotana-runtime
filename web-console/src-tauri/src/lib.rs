@@ -1,0 +1,842 @@
+//! Kotana 值班台：只读展示壳。
+//!
+//! 这个进程只做三件事：显示窗口与托盘、把 WebView 的只读查询转给父进程 Kotana、
+//! 在父进程退出或主动停止时结束自己。它不读数据文件，不启动 Node，
+//! 也不调用 collector / butler / software-scanner。
+//!
+//! 边界：
+//! - 数据由 Kotana 的 `WebConsoleService` 通过子进程 stdin/stdout 提供；
+//! - `kotana_request` 只放行 16 个只读方法，其余请求在壳这一层直接拒绝；
+//! - 工具自有状态只写 `<dataDir>/web-console/`。
+
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::env;
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
+use tauri::Manager;
+
+/// 托盘图标 id，用于日志与排障。
+const TRAY_ID: &str = "kotana-console-tray";
+
+/// 等待 Kotana 握手的上限。
+const HANDSHAKE_TIMEOUT_MS: u64 = 10_000;
+
+/// 桌面端允许的只读方法；不在表里的请求一律拒绝。
+///
+/// 与 Kotana 侧 `web-console-service.ts` 的白名单保持一致：
+/// 值班台只展示数据，写入由 CLI 和兄弟工具完成。
+const READ_ONLY_METHODS: &[&str] = &[
+    "metadata.get",
+    "state.get",
+    "session.list",
+    "session.get",
+    "memory.get",
+    "memory.list",
+    "memory.search",
+    "task.get",
+    "task.list",
+    "steward.history",
+    "insight.daily",
+    "insight.range",
+    "logs.query",
+    "collector.status",
+    "software.list",
+    "software.scan",
+];
+
+/// 判断一个方法是否属于桌面端只读白名单。
+fn is_read_only_method(method: &str) -> bool {
+    READ_ONLY_METHODS.contains(&method)
+}
+
+/// 启动模式。
+#[derive(Debug, PartialEq, Eq)]
+enum LaunchMode {
+    /// 创建窗口。
+    Run,
+    /// 输出运行状态后退出。
+    Status,
+    /// 请求已有实例退出。
+    Quit,
+}
+
+/// 解析后的启动参数。
+#[derive(Debug)]
+struct LaunchOptions {
+    /// Kotana 显式传入的数据目录；值班台只在其下的 `web-console/` 写自有状态。
+    data_dir: PathBuf,
+    /// 本次启动要执行的动作。
+    mode: LaunchMode,
+}
+
+/// 解析命令行参数。
+///
+/// `--data-dir` 必须是绝对路径；缺失或非法时直接报错，不猜默认目录。
+fn parse_launch_args(args: impl IntoIterator<Item = String>) -> Result<LaunchOptions, String> {
+    let mut data_dir: Option<PathBuf> = None;
+    let mut mode = LaunchMode::Run;
+    let mut iter = args.into_iter();
+
+    while let Some(argument) = iter.next() {
+        match argument.as_str() {
+            "--data-dir" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "参数 --data-dir 需要一个值".to_string())?;
+                if value.trim().is_empty() {
+                    return Err("参数 --data-dir 不能为空".to_string());
+                }
+                let path = PathBuf::from(&value);
+                if !path.is_absolute() {
+                    return Err(format!("参数 --data-dir 必须是绝对路径：{value}"));
+                }
+                data_dir = Some(path);
+            }
+            "--status" => {
+                if mode == LaunchMode::Quit {
+                    return Err("--status 与 --quit 不能同时使用".to_string());
+                }
+                mode = LaunchMode::Status;
+            }
+            "--quit" => {
+                if mode == LaunchMode::Status {
+                    return Err("--status 与 --quit 不能同时使用".to_string());
+                }
+                mode = LaunchMode::Quit;
+            }
+            other => return Err(format!("未知参数：{other}")),
+        }
+    }
+
+    let data_dir = data_dir.ok_or_else(|| "缺少 --data-dir <绝对路径>".to_string())?;
+    Ok(LaunchOptions { data_dir, mode })
+}
+
+/// 与 Kotana 之间的桥接状态。
+struct Bridge {
+    /// 等待 Kotana 响应的请求表。
+    pending: Mutex<HashMap<String, Sender<Result<Value, String>>>>,
+    /// 发往 Kotana 的 stdout。
+    output: Mutex<std::io::Stdout>,
+    /// 请求编号。
+    next_id: AtomicU64,
+    /// 是否已经收到 Kotana 的握手。
+    connected: Mutex<bool>,
+}
+
+impl Bridge {
+    /// 创建桥接状态。
+    fn new() -> Self {
+        Self {
+            pending: Mutex::new(HashMap::new()),
+            output: Mutex::new(std::io::stdout()),
+            next_id: AtomicU64::new(0),
+            connected: Mutex::new(false),
+        }
+    }
+}
+
+/// Tauri 管理的桥接状态。
+type BridgeState = Arc<Bridge>;
+
+/// 单实例守卫。
+///
+/// 第一个进程独占创建锁文件，并在本机回环地址上等待聚焦/退出请求；
+/// 后面的进程读到锁文件后把请求发给第一个进程，然后退出。
+/// 这样两个进程不会同时创建 webview 去抢同一个 WebView2 user data folder。
+struct InstanceGuard {
+    /// 锁文件路径。
+    lock_path: PathBuf,
+    /// 接收后续实例请求的监听器。
+    listener: TcpListener,
+}
+
+impl InstanceGuard {
+    /// 尝试成为第一个实例。
+    ///
+    /// - `Ok(Some(_))`：拿到锁，可以继续启动；
+    /// - `Ok(None)`：已有实例在运行，并且已经通知它聚焦窗口，当前进程应退出。
+    fn acquire(instance_dir: &Path) -> std::io::Result<Option<InstanceGuard>> {
+        std::fs::create_dir_all(instance_dir)?;
+        let lock_path = instance_dir.join("instance.json");
+
+        for attempt in 0..2 {
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(mut file) => {
+                    // 监听端口或写锁文件失败时要把锁文件清掉，避免留下新的僵尸锁。
+                    let bound = TcpListener::bind(("127.0.0.1", 0)).and_then(|listener| {
+                        let port = listener.local_addr()?.port();
+                        writeln!(
+                            file,
+                            "{}",
+                            json!({ "pid": std::process::id(), "port": port })
+                        )?;
+                        Ok(listener)
+                    });
+                    match bound {
+                        Ok(listener) => {
+                            return Ok(Some(InstanceGuard { lock_path, listener }))
+                        }
+                        Err(error) => {
+                            let _ = std::fs::remove_file(&lock_path);
+                            return Err(error);
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if notify_existing_instance(&lock_path, "focus") {
+                        return Ok(None);
+                    }
+                    // 锁文件来自异常退出的进程（端口连不上），清掉后重试一次。
+                    if attempt == 1 {
+                        return Ok(None);
+                    }
+                    let _ = std::fs::remove_file(&lock_path);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        Ok(None)
+    }
+}
+
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.lock_path);
+    }
+}
+
+/// 读取锁文件里的 pid 与端口。
+fn read_lock(lock_path: &Path) -> Option<(u64, u16)> {
+    let text = std::fs::read_to_string(lock_path).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let pid = value.get("pid").and_then(Value::as_u64)?;
+    let port = u16::try_from(value.get("port").and_then(Value::as_u64)?).ok()?;
+    Some((pid, port))
+}
+
+/// 已有实例是否真的在运行：锁文件存在且端口可连接。
+fn instance_running(lock_path: &Path) -> Option<(u64, u16)> {
+    let (pid, port) = read_lock(lock_path)?;
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&address, Duration::from_millis(300)).ok()?;
+    Some((pid, port))
+}
+
+/// 通知已有实例；成功返回 true。
+fn notify_existing_instance(lock_path: &Path, message: &str) -> bool {
+    let Some((_, port)) = read_lock(lock_path) else {
+        return false;
+    };
+
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    match TcpStream::connect_timeout(&address, Duration::from_millis(300)) {
+        Ok(mut stream) => stream.write_all(format!("{message}\n").as_bytes()).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// 在新线程里处理后续实例发来的聚焦/退出请求。
+fn serve_instance_requests(listener: TcpListener, app: tauri::AppHandle) {
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() {
+                continue;
+            }
+            match line.trim() {
+                "focus" => focus_main_window(&app),
+                "quit" => {
+                    app.exit(0);
+                    return;
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+/// 把主窗口从最小化恢复并带到前台。
+fn focus_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+/// 接管主窗口的关闭行为。
+///
+/// 应用有托盘常驻，关窗口只是收起来：主窗口隐藏、进程继续跑。
+/// 真正退出只能走托盘菜单里的「退出值班台」或 Kotana 停止。
+///
+/// 托盘没建好时不拦截关闭：窗口一藏起来就没有任何入口能把它叫回来，
+/// 这种状态下宁可直接退出。
+fn track_main_window_close(app: &tauri::AppHandle, tray_ready: bool) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+
+    let window_handle = window.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            if tray_ready {
+                api.prevent_close();
+                let _ = window_handle.hide();
+            }
+        }
+    });
+}
+
+/// 托盘图标的内置副本。
+///
+/// 正常走 exe 内嵌图标资源（`default_window_icon()`），但那一步取不到值时
+/// 托盘会以「无图标」方式创建，表现就是任务栏上什么都看不见。这里嵌入
+/// 一份 PNG 兜底，保证图标至少有来源。
+const FALLBACK_TRAY_ICON: &[u8] = include_bytes!("../icons/32x32.png");
+
+/// 把一条带时间戳的日志追加到文件。
+fn append_log(path: &Path, message: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
+        return;
+    };
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .unwrap_or_default();
+    let _ = writeln!(file, "[{seconds}] {message}");
+}
+
+/// 创建托盘图标：常驻运行的入口。
+///
+/// 关掉主窗口以后用户需要一个地方把界面叫回来，托盘就是那个地方；
+/// 没有它，后台进程只能靠任务管理器结束。
+fn create_tray(app: &tauri::AppHandle, data_dir: &Path) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "打开主界面", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出值班台", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&show, &separator, &quit])?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("Kotana 值班台")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => focus_main_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                focus_main_window(tray.app_handle());
+            }
+        });
+
+    let default_icon = app.default_window_icon().cloned();
+    let icon_source = if default_icon.is_some() {
+        "exe"
+    } else {
+        "bundled"
+    };
+    let icon = default_icon.or_else(|| tauri::image::Image::from_bytes(FALLBACK_TRAY_ICON).ok());
+    if let Some(icon) = icon {
+        builder = builder.icon(icon);
+    } else {
+        append_log(
+            &data_dir.join("web-console").join("tray.log"),
+            "托盘图标缺失：exe 内嵌图标与内置 PNG 都不可用，托盘将不可见",
+        );
+    }
+
+    let tray = builder.build(app)?;
+    // TrayIcon 是引用计数句柄，交给应用状态长期持有，
+    // 避免句柄被回收后图标从任务栏消失。
+    let visible = tray.set_visible(true).is_ok();
+    app.manage(tray);
+    append_log(
+        &data_dir.join("web-console").join("tray.log"),
+        &format!(
+            "托盘已创建：id={TRAY_ID} 图标来源={icon_source} 强制可见={visible} pid={}",
+            std::process::id()
+        ),
+    );
+    Ok(())
+}
+
+/// 启动值班台。
+pub fn run() {
+    let options = match parse_launch_args(env::args().skip(1)) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("Kotana 值班台启动失败：{error}");
+            process::exit(2);
+        }
+    };
+
+    let instance_dir = options.data_dir.join("web-console");
+    let lock_path = instance_dir.join("instance.json");
+
+    match options.mode {
+        LaunchMode::Status => {
+            print_status(&options.data_dir, &lock_path);
+            return;
+        }
+        LaunchMode::Quit => {
+            quit_instance(&lock_path);
+            return;
+        }
+        LaunchMode::Run => {}
+    }
+
+    if let Err(error) = std::fs::create_dir_all(&instance_dir) {
+        eprintln!(
+            "无法创建值班台数据目录（{}）：{error}",
+            instance_dir.display()
+        );
+        process::exit(1);
+    }
+
+    let mut guard = match InstanceGuard::acquire(&instance_dir) {
+        Ok(Some(guard)) => Some(guard),
+        Ok(None) => return,
+        Err(error) => {
+            append_log(
+                &instance_dir.join("startup.log"),
+                &format!("单实例检查失败，按普通启动继续：{error}"),
+            );
+            None
+        }
+    };
+
+    let data_dir = options.data_dir.clone();
+    let mut context = tauri::generate_context!();
+    // WebView2 默认把 webview 缓存写到 %LOCALAPPDATA%\<identifier>；
+    // 按「运行数据统一放在数据目录」的约定，把它下沉到 <dataDir>/web-console/webview。
+    context.config_mut().app.app_directories_override =
+        Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
+            local_data: Some(data_dir.join("web-console").join("webview")),
+            ..Default::default()
+        }));
+
+    tauri::Builder::default()
+        .setup(move |app| {
+            if let Some(guard) = guard.take() {
+                let listener = guard.listener.try_clone()?;
+                app.manage(guard);
+                serve_instance_requests(listener, app.handle().clone());
+            }
+            let bridge: BridgeState = Arc::new(Bridge::new());
+            start_stdin_reader(app.handle().clone(), Arc::clone(&bridge));
+            app.manage(bridge);
+            let tray_ready = match create_tray(app.handle(), &data_dir) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!("创建托盘图标失败：{error}");
+                    append_log(
+                        &data_dir.join("web-console").join("tray.log"),
+                        &format!("创建托盘失败：{error}"),
+                    );
+                    false
+                }
+            };
+            track_main_window_close(app.handle(), tray_ready);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            kotana_request,
+            kotana_app_exit,
+        ])
+        .run(context)
+        .expect("启动 Kotana 值班台失败");
+}
+
+/// 输出运行状态；不创建窗口，也不影响已有实例。
+fn print_status(data_dir: &Path, lock_path: &Path) {
+    let exe = env::current_exe()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let data_dir = data_dir.to_string_lossy().into_owned();
+    let value = match instance_running(lock_path) {
+        Some((pid, _port)) => json!({
+            "schemaVersion": 1,
+            "running": true,
+            "dataDir": data_dir,
+            "pid": pid,
+            "exe": exe,
+        }),
+        None => json!({
+            "schemaVersion": 1,
+            "running": false,
+            "dataDir": data_dir,
+            "exe": exe,
+        }),
+    };
+    println!("{value}");
+}
+
+/// 请求已有实例退出；未运行时清理僵尸锁。
+fn quit_instance(lock_path: &Path) {
+    if instance_running(lock_path).is_some() {
+        let _ = notify_existing_instance(lock_path, "quit");
+    } else {
+        let _ = std::fs::remove_file(lock_path);
+    }
+}
+
+/// 退出整个值班台；悬浮窗的右键菜单与页面按钮用它做真正的退出。
+#[tauri::command]
+fn kotana_app_exit(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+/// 转发一条只读请求；写入方法在壳这一层直接拒绝。
+#[tauri::command(rename_all = "camelCase")]
+async fn kotana_request(
+    state: tauri::State<'_, BridgeState>,
+    method: String,
+    payload: Value,
+) -> Result<Value, String> {
+    if !is_read_only_method(&method) {
+        return Err(format!("桌面端只读，拒绝写入请求：{method}"));
+    }
+    request(state.inner(), &method, payload)
+}
+
+/// 通过 JSONL 向父进程 Kotana 发送请求并同步等待响应。
+fn request(bridge: &BridgeState, method: &str, payload: Value) -> Result<Value, String> {
+    if !wait_connected(bridge, Duration::from_millis(HANDSHAKE_TIMEOUT_MS)) {
+        return Err("未连接到 Kotana，请通过 CLI /web start 启动".to_string());
+    }
+
+    let request_id = format!(
+        "web-{}",
+        bridge.next_id.fetch_add(1, Ordering::SeqCst) + 1
+    );
+    let (sender, receiver) = mpsc::channel();
+    bridge
+        .pending
+        .lock()
+        .map_err(|_| "请求表锁已损坏".to_string())?
+        .insert(request_id.clone(), sender);
+
+    let line = serde_json::to_string(&json!({
+        "kind": "request",
+        "id": request_id,
+        "method": method,
+        "payload": payload,
+    }))
+    .map_err(|error| format!("编码请求失败：{error}"))?;
+
+    {
+        let mut output = bridge
+            .output
+            .lock()
+            .map_err(|_| "输出锁已损坏".to_string())?;
+        if let Err(error) = writeln!(output, "{line}").and_then(|_| output.flush()) {
+            if let Ok(mut pending) = bridge.pending.lock() {
+                pending.remove(&request_id);
+            }
+            return Err(format!("写入 Kotana 失败：{error}"));
+        }
+    }
+
+    receiver
+        .recv()
+        .map_err(|_| "Kotana 未返回请求结果".to_string())?
+}
+
+/// 等待 Kotana 握手；超时返回 false。
+fn wait_connected(bridge: &BridgeState, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if bridge.connected.lock().map(|value| *value).unwrap_or(false) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// 读取 Kotana 写入 stdin 的 JSONL，处理握手与响应。
+fn start_stdin_reader(app: tauri::AppHandle, bridge: BridgeState) {
+    thread::spawn(move || {
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            if line.trim().is_empty() {
+                continue;
+            }
+            handle_console_line(&bridge, &line);
+        }
+
+        // 父进程关闭 stdin 表示 Kotana 已退出；值班台跟随退出。
+        fail_pending(&bridge.pending, "Kotana 已退出");
+        app.exit(0);
+    });
+}
+
+/// 处理一行来自 Kotana 的消息。
+fn handle_console_line(bridge: &Bridge, line: &str) {
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        return;
+    };
+
+    match value.get("kind").and_then(Value::as_str) {
+        Some("hello") => {
+            if let Ok(mut connected) = bridge.connected.lock() {
+                *connected = true;
+            }
+        }
+        Some("response") => resolve_response(&bridge.pending, &value),
+        _ => {}
+    }
+}
+
+/// 解析一行响应，唤醒对应的等待方。
+fn resolve_response(
+    pending: &Mutex<HashMap<String, Sender<Result<Value, String>>>>,
+    value: &Value,
+) {
+    let Some(request_id) = value.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let Ok(mut requests) = pending.lock() else {
+        return;
+    };
+    let Some(sender) = requests.remove(request_id) else {
+        return;
+    };
+
+    if value.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+        let _ = sender.send(Ok(value.get("result").cloned().unwrap_or(Value::Null)));
+    } else {
+        let message = value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Kotana 请求失败")
+            .to_string();
+        let _ = sender.send(Err(message));
+    }
+}
+
+/// 通知所有等待中的请求：Kotana 已经断开。
+fn fail_pending(
+    pending: &Mutex<HashMap<String, Sender<Result<Value, String>>>>,
+    message: &str,
+) {
+    let Ok(mut requests) = pending.lock() else {
+        return;
+    };
+    for (_, sender) in requests.drain() {
+        let _ = sender.send(Err(message.to_string()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 每个用例使用独立的临时目录，避免并发测试互相干扰。
+    fn temp_instance_dir(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!(
+            "kotana-console-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn second_instance_is_rejected_and_lock_released_on_drop() {
+        let dir = temp_instance_dir("second");
+
+        let first = InstanceGuard::acquire(&dir)
+            .expect("首次获取单实例锁失败")
+            .expect("第一个实例应当拿到锁");
+        assert!(
+            InstanceGuard::acquire(&dir)
+                .expect("第二个实例检查失败")
+                .is_none(),
+            "已有实例运行时不应再拿到锁"
+        );
+
+        drop(first);
+        assert!(
+            InstanceGuard::acquire(&dir)
+                .expect("释放后重新获取失败")
+                .is_some(),
+            "锁释放后应当可以重新启动"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_lock_file_is_taken_over() {
+        let dir = temp_instance_dir("stale");
+        std::fs::create_dir_all(&dir).expect("创建实例目录失败");
+        // 写一个连不上的端口，模拟上次异常退出遗留的僵尸锁。
+        std::fs::write(dir.join("instance.json"), "{\"pid\":1,\"port\":1}")
+            .expect("写入僵尸锁失败");
+
+        let guard = InstanceGuard::acquire(&dir)
+            .expect("检查僵尸锁失败")
+            .expect("应当接管僵尸锁");
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn data_dir_is_required_and_must_be_absolute() {
+        let missing = parse_launch_args(Vec::<String>::new()).unwrap_err();
+        assert!(missing.contains("--data-dir"), "{missing}");
+
+        let relative = parse_launch_args(vec!["--data-dir".to_string(), "data".to_string()])
+            .unwrap_err();
+        assert!(relative.contains("绝对路径"), "{relative}");
+
+        let options = parse_launch_args(vec![
+            "--data-dir".to_string(),
+            "D:/kotana/data".to_string(),
+        ])
+        .expect("解析绝对路径失败");
+        assert_eq!(options.mode, LaunchMode::Run);
+        assert_eq!(options.data_dir, PathBuf::from("D:/kotana/data"));
+    }
+
+    #[test]
+    fn status_and_quit_are_mutually_exclusive() {
+        let result = parse_launch_args(vec![
+            "--data-dir".to_string(),
+            "D:/kotana/data".to_string(),
+            "--status".to_string(),
+            "--quit".to_string(),
+        ]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn hello_marks_bridge_connected() {
+        let bridge = Bridge::new();
+        handle_console_line(&bridge, r#"{"kind":"hello","schemaVersion":1}"#);
+        assert!(*bridge.connected.lock().unwrap());
+    }
+
+    #[test]
+    fn response_line_resolves_pending_request() {
+        let pending: Mutex<HashMap<String, Sender<Result<Value, String>>>> =
+            Mutex::new(HashMap::new());
+        let (sender, receiver) = mpsc::channel();
+        pending
+            .lock()
+            .unwrap()
+            .insert("web-1".to_string(), sender);
+
+        resolve_response(
+            &pending,
+            &json!({
+                "kind": "response",
+                "id": "web-1",
+                "ok": true,
+                "result": { "tasks": [] },
+            }),
+        );
+
+        let result = receiver.recv().unwrap().unwrap();
+        assert_eq!(result["tasks"], json!([]));
+    }
+
+    #[test]
+    fn error_response_is_returned_as_error() {
+        let pending: Mutex<HashMap<String, Sender<Result<Value, String>>>> =
+            Mutex::new(HashMap::new());
+        let (sender, receiver) = mpsc::channel();
+        pending
+            .lock()
+            .unwrap()
+            .insert("web-2".to_string(), sender);
+
+        resolve_response(
+            &pending,
+            &json!({
+                "kind": "response",
+                "id": "web-2",
+                "ok": false,
+                "error": "任务不存在",
+            }),
+        );
+
+        let error = receiver.recv().unwrap().unwrap_err();
+        assert_eq!(error, "任务不存在");
+    }
+
+    #[test]
+    fn read_only_whitelist_blocks_writes() {
+        for method in [
+            "metadata.get",
+            "state.get",
+            "session.list",
+            "memory.list",
+            "task.list",
+            "task.get",
+            "steward.history",
+            "insight.daily",
+            "insight.range",
+            "logs.query",
+            "collector.status",
+            "software.list",
+            "software.scan",
+        ] {
+            assert!(is_read_only_method(method), "{method} 应当被放行");
+        }
+
+        for method in [
+            "chat.start",
+            "chat.cancel",
+            "chat.complete",
+            "provider.update",
+            "memory.create",
+            "memory.archive",
+            "task.create",
+            "task.start",
+            "steward.dispatch",
+            "command.execute",
+            "collector.start",
+            "qq.bind.start",
+        ] {
+            assert!(!is_read_only_method(method), "{method} 不应当被放行");
+        }
+    }
+}

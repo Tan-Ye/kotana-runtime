@@ -1,0 +1,20 @@
+{
+  "name": "task-analyzer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "分析派活任务文本，输出任务类型、复杂度与建议岗位",
+  "exports": {
+    ".": "./src/index.js",
+    "./entry": "./src/main.js"
+  },
+  "bin": {
+    "task-analyzer": "./src/main.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

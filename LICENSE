@@ -23,6 +23,6 @@ SOFTWARE.
 ---
 
 注意：本许可证只覆盖 Kotana Runtime 自有代码与文档，不覆盖任何第三方素材。
-大肥鱼（鲸鱼娘）形象为 CC BY-NC-SA 4.0（禁止商业使用），外部桌宠 dsh-pet
-的素材授权跟随其角色形象授权。完整说明见 NOTICE.md 与
+大肥鱼（鲸鱼娘）形象为 CC BY-NC-SA 4.0（禁止商业使用）。本地 Pet 应用
+不随包分发，其素材授权见该应用自身仓库的声明。完整说明见 NOTICE.md 与
 web/public/personas/CREDITS.md。

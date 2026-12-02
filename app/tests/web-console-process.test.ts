@@ -1,0 +1,195 @@
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import type { ChildProcess } from "node:child_process";
+import { describe, expect, it, vi } from "vitest";
+import {
+  WebConsoleProcess,
+  type WebConsoleRun,
+  type WebConsoleSpawn,
+} from "../src/adapters/web-console/web-console-process.js";
+
+/** 假的值班台子进程：用 PassThrough 模拟 stdin/stdout/stderr。 */
+class FakeChild extends EventEmitter {
+  readonly pid = 4321;
+  exitCode: number | null = null;
+  killed = false;
+  readonly stdin = new PassThrough();
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+
+  /** 结束进程。 */
+  finish(code: number | null): void {
+    if (this.exitCode !== null) {
+      return;
+    }
+    this.exitCode = code;
+    this.emit("exit", code, null);
+  }
+
+  /** 模拟强杀。 */
+  kill(): boolean {
+    this.killed = true;
+    this.finish(0);
+    return true;
+  }
+}
+
+/** 收集流里的完整行。 */
+function collectLines(stream: PassThrough): string[] {
+  const lines: string[] = [];
+  let buffer = "";
+  stream.on("data", (chunk: Buffer) => {
+    buffer += chunk.toString("utf8");
+    const parts = buffer.split("\n");
+    buffer = parts.pop() ?? "";
+    lines.push(...parts.filter((line) => line.trim() !== ""));
+  });
+  return lines;
+}
+
+/** 测试夹具。 */
+function createHarness(
+  handler: (method: string, payload: unknown) => Promise<unknown> = async () => ({
+    ok: true,
+  }),
+) {
+  const child = new FakeChild();
+  const spawn = vi.fn(() => {
+    queueMicrotask(() => child.emit("spawn"));
+    return child as unknown as ChildProcess;
+  });
+  const run = vi.fn(async () => ({
+    stdout: JSON.stringify({
+      schemaVersion: 1,
+      running: false,
+      exePath: process.execPath,
+    }),
+    stderr: "",
+  }));
+  const lines = collectLines(child.stdin);
+
+  const instance = new WebConsoleProcess({
+    dataDir: process.cwd(),
+    exePath: process.execPath,
+    handler,
+    spawn: spawn as unknown as WebConsoleSpawn,
+    run: run as unknown as WebConsoleRun,
+  });
+
+  return { child, spawn, run, lines, instance, handler };
+}
+
+describe("WebConsoleProcess", () => {
+  it("启动后写入握手", async () => {
+    const harness = createHarness();
+
+    const status = await harness.instance.start();
+    expect(status.running).toBe(true);
+    expect(harness.spawn).toHaveBeenCalledOnce();
+
+    await vi.waitFor(() => {
+      expect(harness.lines).toHaveLength(1);
+    });
+    expect(JSON.parse(harness.lines[0] ?? "")).toEqual({
+      kind: "hello",
+      schemaVersion: 1,
+    });
+  });
+
+  it("把请求转给接口层并写回响应", async () => {
+    const handler = vi.fn(async (method: string) => ({ method }));
+    const harness = createHarness(handler);
+    await harness.instance.start();
+
+    harness.child.stdout.write(
+      `${JSON.stringify({
+        kind: "request",
+        id: "web-1",
+        method: "task.list",
+        payload: null,
+      })}\n`,
+    );
+
+    await vi.waitFor(() => {
+      expect(harness.lines).toHaveLength(2);
+    });
+    expect(JSON.parse(harness.lines[1] ?? "")).toEqual({
+      kind: "response",
+      id: "web-1",
+      ok: true,
+      result: { method: "task.list" },
+    });
+    expect(handler).toHaveBeenCalledWith("task.list", null);
+  });
+
+  it("接口层报错时写回错误响应", async () => {
+    const harness = createHarness(async () => {
+      throw new Error("任务不存在");
+    });
+    await harness.instance.start();
+
+    harness.child.stdout.write(
+      `${JSON.stringify({
+        kind: "request",
+        id: "web-2",
+        method: "task.get",
+        payload: { taskId: "missing" },
+      })}\n`,
+    );
+
+    await vi.waitFor(() => {
+      expect(harness.lines).toHaveLength(2);
+    });
+    expect(JSON.parse(harness.lines[1] ?? "")).toEqual({
+      kind: "response",
+      id: "web-2",
+      ok: false,
+      error: "任务不存在",
+    });
+  });
+
+  it("已在运行时拒绝重复启动", async () => {
+    const run = vi.fn(async () => ({
+      stdout: JSON.stringify({
+        schemaVersion: 1,
+        running: true,
+        dataDir: process.cwd(),
+        pid: 99,
+        exePath: process.execPath,
+      }),
+      stderr: "",
+    }));
+    const instance = new WebConsoleProcess({
+      dataDir: process.cwd(),
+      exePath: process.execPath,
+      handler: async () => null,
+      run: run as unknown as WebConsoleRun,
+    });
+
+    await expect(instance.start()).rejects.toThrow("值班台已在运行");
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("stop 关闭子进程 stdin 并等待退出", async () => {
+    const harness = createHarness();
+    await harness.instance.start();
+
+    const stopping = harness.instance.stop();
+    harness.child.finish(0);
+    await stopping;
+
+    expect(harness.child.stdin.writableEnded).toBe(true);
+  });
+
+  it("dispose 只处理自己拉起的实例且可重复调用", async () => {
+    const harness = createHarness();
+    await harness.instance.start();
+
+    const disposing = harness.instance.dispose();
+    harness.child.finish(0);
+    await disposing;
+    await expect(harness.instance.dispose()).resolves.toBeUndefined();
+    // 只调用过启动前的 `--status`，dispose 不会再发 `--quit`。
+    expect(harness.run).toHaveBeenCalledOnce();
+  });
+});

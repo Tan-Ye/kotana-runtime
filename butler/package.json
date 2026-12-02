@@ -1,0 +1,27 @@
+{
+  "name": "butler",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "个人助理的时间线分析器：通过 BehaviorCollector 查询接口取数，输出任意区间回放与日报",
+  "exports": {
+    ".": {
+      "types": "./src/lib.d.ts",
+      "default": "./src/lib.js"
+    },
+    "./lib": {
+      "types": "./src/lib.d.ts",
+      "default": "./src/lib.js"
+    },
+    "./entry": "./src/index.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "kinds": "node src/index.js kinds",
+    "range": "node src/index.js range",
+    "daily": "node src/index.js daily"
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "name": "kotana-runtime",
+  "version": "0.1.0",
+  "description": "A local-first, model-agnostic personal agent runtime.",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": {
+    "kotana": "./dist/cli/entry.js"
+  },
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "dev": "tsx src/index.ts",
+    "kotana": "tsx src/cli/entry.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "pet:build": "node scripts/pet.mjs build",
+    "pet:stage": "node scripts/pet.mjs stage",
+    "pet:check": "node scripts/pet.mjs check"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@12.21.0",
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/qrcode": "^1.5.6",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.5"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./sdk": {
+      "types": "./dist/sdk/index.d.ts",
+      "import": "./dist/sdk/index.js"
+    }
+  },
+  "dependencies": {
+    "agent-scanner": "workspace:*",
+    "persistent-memory": "workspace:*",
+    "qq-channel": "workspace:*",
+    "software-scanner": "workspace:*",
+    "task-analyzer": "workspace:*",
+    "qrcode": "^1.5.4"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "name": "qq-channel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Kotana 的 QQ 外接工具：WebSocket 连接、凭据、扫码绑定与主动推送队列",
+  "exports": {
+    ".": "./src/index.js",
+    "./entry": "./src/main.js"
+  },
+  "bin": {
+    "kotana-qq": "./src/main.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@tencent-connect/qqbot-connector": "^1.2.0",
+    "@tencent-connect/qqbot-nodejs": "^1.0.6"
+  }
+}

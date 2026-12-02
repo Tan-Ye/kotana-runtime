@@ -15,12 +15,46 @@ coverage/
 *.log
 
 # Tauri / Vite 生成目录
-src-tauri/target/
-src-tauri/gen/
-src-tauri/resources/
+web-console/src-tauri/target/
+web-console/src-tauri/gen/
+web-console/dist-web/
+# 本地设计探索产物（三方向演示与截图），不入库
+web-console/web/design-demos/
 ui-dist/
-web-dist/
 
-# 外部桌宠：本地下载解压，随安装包分发，入库会让仓库变成几百 MB
-/dsh-pet/
-/dsh-pet-0.4.9-win-x64/
+# 桌宠打包产物；源码按 pet.source.json 拉取，暂存目录不入库
+app/resources/pet/*
+!/app/resources/pet/.gitkeep
+
+# .NET 构建产物（behavior-collector）
+bin/
+obj/
+
+# 本地桌宠源码与打包产物；源码按 pet.source.json 拉取，不入库
+/dsh-pet-main/
+/.cache/pet/
+
+# 采集器与 butler 的本地实例数据
+/behavior-collector/data/
+/behavior-collector/data-v2/
+/behavior-collector/artifacts-controlpipe/
+/behavior-collector/artifacts-review/
+/behavior-collector/.tmp/
+/behavior-collector/config.json
+/butler/.tmp/
+/butler/reports/
+
+# 本地代理工具与浏览器自动化产物，不入库
+.huashu-design/
+.trae/
+
+# 本地 IDE、测试报告与系统文件
+.vs/
+TestResults/
+*.user
+*.suo
+*.tsbuildinfo
+*.lnk
+.DS_Store
+Thumbs.db
+desktop.ini

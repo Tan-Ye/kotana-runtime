@@ -1,0 +1,196 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/*
+ * 值班台：冷灰纸面 + 白面板 + 墨绿状态色。
+ * 界面以数据展示为主，颜色集中在这里，组件只引用语义 token。
+ */
+:root {
+  --radius: 0.5rem;
+
+  --background: #f2f5f3;
+  --foreground: #151a18;
+  --card: #ffffff;
+  --card-foreground: #151a18;
+  --popover: #ffffff;
+  --popover-foreground: #151a18;
+  --primary: #0c6b5d;
+  --primary-foreground: #f4faf8;
+  --secondary: #f8faf9;
+  --secondary-foreground: #151a18;
+  --muted: #f1f4f2;
+  --muted-foreground: #6b7873;
+  --accent: #e5f1ed;
+  --accent-foreground: #0c6b5d;
+  --destructive: #a93c33;
+  --destructive-foreground: #fdf7f6;
+  --border: #dfe5e1;
+  --input: #cbd5d0;
+  --ring: #0c6b5d;
+
+  /* 值班台专用色阶 */
+  --desk-surface-2: #f8faf9;
+  --desk-surface-3: #fbfcfb;
+  --desk-ink-2: #4f5b56;
+  --desk-line-2: #cbd5d0;
+  --desk-teal-soft: #e5f1ed;
+  --desk-amber: #a46a16;
+  --desk-amber-soft: #f7ecd9;
+  --desk-red: #a93c33;
+  --desk-red-soft: #f8e7e4;
+
+  /* 矢量鲸鱼的配色 */
+  --whale-body: #0c6b5d;
+  --whale-tail: #0a5a4e;
+  --whale-fin: #0a5a4e;
+  --whale-belly: #cfe3dd;
+  --whale-blush: #7fb3a8;
+  --whale-smile: #eaf5f1;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-desk-surface: var(--card);
+  --color-desk-surface-2: var(--desk-surface-2);
+  --color-desk-surface-3: var(--desk-surface-3);
+  --color-desk-ink: var(--foreground);
+  --color-desk-ink-2: var(--desk-ink-2);
+  --color-desk-muted: var(--muted-foreground);
+  --color-desk-line: var(--border);
+  --color-desk-line-2: var(--desk-line-2);
+  --color-desk-teal: var(--primary);
+  --color-desk-teal-soft: var(--desk-teal-soft);
+  --color-desk-amber: var(--desk-amber);
+  --color-desk-amber-soft: var(--desk-amber-soft);
+  --color-desk-red: var(--destructive);
+  --color-desk-red-soft: var(--desk-red-soft);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --font-sans:
+    "Inter", system-ui, -apple-system, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+  --font-mono:
+    "Cascadia Code", ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--primary) 22%, transparent);
+  }
+
+  :focus-visible {
+    outline: 2px solid color-mix(in oklab, var(--ring) 55%, transparent);
+    outline-offset: 2px;
+  }
+
+  [hidden] {
+    display: none !important;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--desk-line-2) transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---------- 状态动画 ---------- */
+.kn-pulse {
+  animation: kn-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes kn-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px var(--desk-teal-soft);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgb(12 107 93 / 8%);
+  }
+}
+
+/* ---------- 矢量鲸鱼 ---------- */
+.kn-whale-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: kn-whale-blink 5.6s ease-in-out infinite;
+}
+
+.kn-whale-tail {
+  transform-box: fill-box;
+  transform-origin: 0% 50%;
+  animation: kn-whale-tail 3.4s ease-in-out infinite;
+}
+
+@keyframes kn-whale-blink {
+  0%,
+  92%,
+  100% {
+    transform: scaleY(1);
+  }
+  95% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes kn-whale-tail {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(-9deg);
+  }
+}

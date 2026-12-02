@@ -1,0 +1,25 @@
+{
+  "name": "agent-scanner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "检测本机可用的 CLI 智能体与本地模型服务",
+  "exports": {
+    ".": "./src/index.ts",
+    "./entry": "./src/main.ts"
+  },
+  "bin": {
+    "agent-scanner": "./src/main.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}

@@ -1,4 +1,12 @@
+packages:
+  - agent-scanner
+  - app
+  - butler
+  - persistent-memory
+  - qq-channel
+  - software-scanner
+  - task-analyzer
+  - web-console
+
 allowBuilds:
   esbuild: false
-minimumReleaseAgeExclude:
-  - '@ty-toolbox/pet@0.1.0'
