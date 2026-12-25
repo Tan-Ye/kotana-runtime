@@ -353,8 +353,16 @@ fn read_optional_string(
     Ok(Some(trimmed.to_string()))
 }
 
+/// 串行化同进程对设置文件的写入，并为每次写入生成唯一临时文件名，避免并发碰撞。
+static WRITE_TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static WRITE_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 原子写入设置文件。
 fn write_root(path: &Path, root: &Map<String, Value>) -> Result<(), String> {
+    let _guard = WRITE_MUTEX
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("创建设置目录失败（{}）：{error}", parent.display()))?;
@@ -364,7 +372,8 @@ fn write_root(path: &Path, root: &Map<String, Value>) -> Result<(), String> {
         "{}\n",
         serde_json::to_string_pretty(root).map_err(|error| format!("序列化设置失败：{error}"))?
     );
-    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let seq = WRITE_TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temporary = path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
 
     fs::write(&temporary, text)
         .map_err(|error| format!("写入临时设置文件失败（{}）：{error}", temporary.display()))?;

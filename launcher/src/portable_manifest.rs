@@ -40,6 +40,27 @@ struct PortableManifest {
 /// 校验生产便携包根目录。
 pub fn validate(root: &Path) -> Result<(), String> {
     let manifest_path = root.join(MANIFEST_FILE);
+    match fs::symlink_metadata(&manifest_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+                return Err(format!(
+                    "PORTABLE_MANIFEST_SYMLINK_NOT_ALLOWED: 便携包清单不能是符号链接或 reparse point：{MANIFEST_FILE}"
+                ));
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(format!(
+                "PORTABLE_MANIFEST_MISSING: 找不到便携包清单：{}",
+                manifest_path.display()
+            ));
+        }
+        Err(error) => {
+            return Err(format!(
+                "PORTABLE_MANIFEST_READ_FAILED: 无法访问便携包清单 {}：{error}",
+                manifest_path.display()
+            ));
+        }
+    }
     let text = fs::read_to_string(&manifest_path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             format!(
@@ -114,9 +135,10 @@ fn validate_manifest(root: &Path, manifest: &PortableManifest) -> Result<(), Str
     }
 
     let mut seen = HashSet::new();
+    let mut seen_lower = HashSet::new();
     let mut previous_path = None::<&str>;
     for file in &manifest.files {
-        validate_manifest_path(root, file, &mut seen, &mut previous_path)?;
+        validate_manifest_path(root, file, &mut seen, &mut seen_lower, &mut previous_path)?;
     }
 
     for required in [
@@ -197,9 +219,7 @@ fn collect_fixed_files(root: &Path, current: &Path) -> Result<HashSet<String>, S
             }
             continue;
         }
-        if current == root && name.starts_with('.') {
-            continue;
-        }
+        // 根目录的隐藏文件/目录也属于固定文件，必须纳入清单，不能静默跳过。
         if metadata.is_dir() {
             files.extend(collect_fixed_files(root, &entry_path)?);
         } else if metadata.is_file() {
@@ -217,6 +237,7 @@ fn validate_manifest_path<'a>(
     root: &Path,
     file: &'a ManifestFile,
     seen: &mut HashSet<String>,
+    seen_lower: &mut HashSet<String>,
     previous_path: &mut Option<&'a str>,
 ) -> Result<(), String> {
     let path = file.path.as_str();
@@ -256,7 +277,7 @@ fn validate_manifest_path<'a>(
         }
     }
     *previous_path = Some(path);
-    if !seen.insert(file.path.clone()) {
+    if !seen.insert(file.path.clone()) || !seen_lower.insert(file.path.to_ascii_lowercase()) {
         return Err(format!(
             "PORTABLE_MANIFEST_DUPLICATE_FILE: files 中存在重复路径：{path}"
         ));

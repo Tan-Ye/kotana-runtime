@@ -470,6 +470,7 @@ fn kill_tree(pid: u32) -> Result<(), String> {
 
 /// 读取日志末尾，用于把失败原因带回界面。
 fn read_log_tail(path: &Path) -> String {
+    use std::io::{Seek, SeekFrom};
     const MAX_BYTES: usize = 1500;
 
     let mut file = match fs::File::open(path) {
@@ -477,13 +478,25 @@ fn read_log_tail(path: &Path) -> String {
         Err(_) => return String::new(),
     };
 
-    let mut buffer = Vec::new();
-    if file.read_to_end(&mut buffer).is_err() || buffer.is_empty() {
+    let len = match file.metadata() {
+        Ok(meta) => meta.len(),
+        Err(_) => return String::new(),
+    };
+    if len == 0 {
         return String::new();
     }
 
-    let start = buffer.len().saturating_sub(MAX_BYTES);
-    let text = String::from_utf8_lossy(&buffer[start..]).trim().to_string();
+    let read_len = (len as usize).min(MAX_BYTES);
+    if file.seek(SeekFrom::End(-(read_len as i64))).is_err() {
+        return String::new();
+    }
+
+    let mut buffer = vec![0u8; read_len];
+    if file.read_exact(&mut buffer).is_err() {
+        return String::new();
+    }
+
+    let text = String::from_utf8_lossy(&buffer).trim().to_string();
     if text.is_empty() {
         String::new()
     } else {

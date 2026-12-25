@@ -14,15 +14,31 @@ pub fn credential_target(provider: &str) -> String {
     format!("{TARGET_PREFIX}{provider}")
 }
 
+/// 校验 Provider 名称，避免非法字符拼入凭据管理器目标名。
+fn validate_provider_name(provider: &str) -> Result<&str, String> {
+    let trimmed = provider.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!("无效的 Provider 名称：{provider}"));
+    }
+    Ok(trimmed)
+}
+
 /// 保存 API Key。
 #[cfg(windows)]
 pub fn write(provider: &str, key: &str) -> Result<(), String> {
+    let provider = validate_provider_name(provider)?;
     imp::write(provider, key)
 }
 
 /// 读取 API Key；不存在时返回 None。
 #[cfg(windows)]
 pub fn read(provider: &str) -> Result<Option<String>, String> {
+    let provider = validate_provider_name(provider)?;
     imp::read(provider)
 }
 
@@ -104,9 +120,15 @@ mod imp {
 
         let text = unsafe {
             let entry = &*credential;
-            let bytes =
-                std::slice::from_raw_parts(entry.CredentialBlob, entry.CredentialBlobSize as usize);
-            String::from_utf8(bytes.to_vec())
+            if entry.CredentialBlob.is_null() || entry.CredentialBlobSize == 0 {
+                Ok(String::new())
+            } else {
+                let bytes = std::slice::from_raw_parts(
+                    entry.CredentialBlob,
+                    entry.CredentialBlobSize as usize,
+                );
+                String::from_utf8(bytes.to_vec())
+            }
         };
         unsafe { CredFree(credential as *const c_void) };
 

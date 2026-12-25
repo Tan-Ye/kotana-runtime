@@ -220,13 +220,13 @@ mod platform {
                 return Err("用户自启值不是有效的 UTF-16 字符串".to_string());
             }
 
-            let mut bytes = vec![0u8; byte_count as usize];
+            let mut words = vec![0u16; (byte_count as usize) / 2];
             let result = RegQueryValueExW(
                 key,
                 value_name.as_ptr(),
                 null(),
                 &mut value_type,
-                bytes.as_mut_ptr(),
+                words.as_mut_ptr() as *mut u8,
                 &mut byte_count,
             );
             RegCloseKey(key);
@@ -234,13 +234,13 @@ mod platform {
                 return Err(registry_error("读取用户自启值", result));
             }
 
-            let words =
-                std::slice::from_raw_parts(bytes.as_ptr() as *const u16, byte_count as usize / 2);
-            let length = words
+            let actual_words = ((byte_count as usize) / 2).min(words.len());
+            let slice = &words[..actual_words];
+            let length = slice
                 .iter()
                 .position(|word| *word == 0)
-                .unwrap_or(words.len());
-            Ok(Some(String::from_utf16_lossy(&words[..length])))
+                .unwrap_or(slice.len());
+            Ok(Some(String::from_utf16_lossy(&slice[..length])))
         }
     }
 

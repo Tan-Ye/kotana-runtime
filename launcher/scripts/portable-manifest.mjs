@@ -197,9 +197,7 @@ function collectFiles(root, current = root, result = []) {
       }
       continue;
     }
-    if (current === root && entry.name.startsWith(".")) {
-      continue;
-    }
+    // 根目录隐藏文件/目录也纳入清单校验，防止未列出的隐藏文件或残留目录逃过门禁。
     if (relativePath === PORTABLE_MANIFEST_FILE) {
       continue;
     }
@@ -239,9 +237,7 @@ function collectFilePaths(root, current = root, result = []) {
       }
       continue;
     }
-    if (current === root && entry.name.startsWith(".")) {
-      continue;
-    }
+    // 根目录隐藏文件/目录也纳入清单校验，防止未列出的隐藏文件或残留目录逃过门禁。
     if (relativePath === PORTABLE_MANIFEST_FILE) {
       continue;
     }
@@ -311,6 +307,7 @@ export function validatePortableManifest(root, manifest, expected = {}) {
   validateMetadata(resolvedRoot, manifest, expected);
 
   const seen = new Set();
+  const seenLower = new Set();
   let previousPath = "";
   for (const file of manifest.files) {
     if (!file || typeof file !== "object" || Array.isArray(file)) {
@@ -320,7 +317,8 @@ export function validatePortableManifest(root, manifest, expected = {}) {
     if (typeof filePath !== "string") {
       fail("INVALID_PATH", `清单文件路径必须是字符串：${String(filePath)}`);
     }
-    if (seen.has(filePath)) {
+    const lowerPath = filePath.toLowerCase();
+    if (seen.has(filePath) || seenLower.has(lowerPath)) {
       fail("DUPLICATE_FILE", `files 中存在重复路径：${filePath}`);
     }
     if (previousPath !== "" && previousPath >= filePath) {
@@ -328,6 +326,7 @@ export function validatePortableManifest(root, manifest, expected = {}) {
     }
     previousPath = filePath;
     seen.add(filePath);
+    seenLower.add(lowerPath);
     const target = resolveManifestPath(resolvedRoot, filePath);
     if (!Number.isSafeInteger(file.size) || file.size < 0) {
       fail("INVALID_MANIFEST", `文件大小不是非负安全整数：${filePath}`);

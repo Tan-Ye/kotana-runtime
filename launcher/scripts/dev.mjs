@@ -54,9 +54,15 @@ const child = spawn(tempExe, [], {
   stdio: "inherit",
 });
 
-child.on("exit", (code) => {
+child.on("error", (error) => {
+  console.error(`启动失败：${error.message}`);
+  void cleanupTempExe(tempExe).finally(() => process.exit(1));
+});
+
+child.on("exit", (code, signal) => {
   // 进程刚退出时 exe 可能仍被占用；重试删除，完成后再退出 dev 脚本。
-  void cleanupTempExe(tempExe).finally(() => process.exit(code ?? 0));
+  const exitCode = code ?? (signal ? 1 : 0);
+  void cleanupTempExe(tempExe).finally(() => process.exit(exitCode));
 });
 
 /** 删除临时 exe；被占用时短暂重试。 */

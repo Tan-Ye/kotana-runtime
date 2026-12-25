@@ -233,10 +233,10 @@ function formatBytes(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-// 1. 构建 Runtime。
+// 1. 构建 packages 领域库与 Runtime。
 if (!options.skipBuild) {
-  console.log("构建 Runtime……");
-  run("pnpm", ["--dir", "app", "build"], repoRoot);
+  console.log("构建领域库与 Runtime……");
+  run("pnpm", ["build"], repoRoot);
 }
 
 // 2. 定位并校验启动器、值班台与桌宠产物。
@@ -301,19 +301,24 @@ rmSync(deployDir, { recursive: true, force: true });
 mkdirSync(deployDir, { recursive: true });
 
 console.log("部署 Runtime 依赖……");
-run(
-  "pnpm",
-  [
-    "--filter",
-    "kotana-runtime",
-    "deploy",
-    "--prod",
-    "--legacy",
-    "--config.node-linker=hoisted",
-    deployDir,
-  ],
-  repoRoot,
-);
+try {
+  run(
+    "pnpm",
+    [
+      "--filter",
+      "kotana-runtime",
+      "deploy",
+      "--prod",
+      "--legacy",
+      "--config.node-linker=hoisted",
+      deployDir,
+    ],
+    repoRoot,
+  );
+} catch (error) {
+  rmSync(deployDir, { recursive: true, force: true });
+  throw error;
+}
 
 if (
   !existsSync(join(deployDir, "dist")) ||

@@ -589,14 +589,32 @@ function parseArgs(argv) {
   const options = { source: undefined, target: undefined, dataFrom: undefined };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
-    if (argument === "--source") options.source = argv[++index];
-    else if (argument === "--target") options.target = argv[++index];
-    else if (argument === "--data-from") options.dataFrom = argv[++index];
-    else if (argument === "--help" || argument === "-h") {
+    if (argument === "--source") {
+      const value = argv[++index];
+      if (!value || value.startsWith("--")) {
+        fail("INVALID_ARGUMENT", "缺少 --source 的值");
+      }
+      options.source = value;
+    } else if (argument === "--target") {
+      const value = argv[++index];
+      if (!value || value.startsWith("--")) {
+        fail("INVALID_ARGUMENT", "缺少 --target 的值");
+      }
+      options.target = value;
+    } else if (argument === "--data-from") {
+      const value = argv[++index];
+      if (!value || value.startsWith("--")) {
+        fail("INVALID_ARGUMENT", "缺少 --data-from 的值");
+      }
+      options.dataFrom = value;
+    } else if (argument === "--help" || argument === "-h") {
       console.log(
         `用法：node install-portable.mjs --source <便携包目录> --target <安装目录> [--data-from <旧安装目录>]`,
       );
       process.exit(0);
+    } else if (!argument.startsWith("-") && options.target === undefined) {
+      // 兼容 install-kotana.cmd <安装目录> [--data-from <旧安装目录>] 位置参数形式。
+      options.target = argument;
     } else {
       fail("INVALID_ARGUMENT", `未知参数：${argument}`);
     }

@@ -687,7 +687,12 @@ fn handle_connection(
     };
 
     let expected = format!("Bearer {token}");
-    if request.authorization.as_deref() != Some(expected.as_str()) {
+    if !request
+        .authorization
+        .as_deref()
+        .map(|actual| constant_time_eq(actual.as_bytes(), expected.as_bytes()))
+        .unwrap_or(false)
+    {
         let error = ApiError::unauthorized();
         let _ = write_response(&mut stream, error.status, &error_body(&error.message));
         return Ok(());
@@ -911,6 +916,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, String> {
         .to_string();
 
     let mut content_length = 0usize;
+    let mut saw_content_length = false;
     let mut authorization = None;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -918,6 +924,10 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, String> {
         };
 
         if name.eq_ignore_ascii_case("content-length") {
+            if saw_content_length {
+                return Err("重复的 Content-Length 请求头".to_string());
+            }
+            saw_content_length = true;
             content_length = value
                 .trim()
                 .parse::<usize>()
@@ -980,6 +990,18 @@ fn write_response(stream: &mut TcpStream, status: u16, body: &str) -> Result<(),
 fn error_body(message: &str) -> String {
     serde_json::to_string(&json!({ "ok": false, "error": message }))
         .unwrap_or_else(|_| r#"{"ok":false,"error":"序列化错误失败"}"#.to_string())
+}
+
+/// 常数时间字节比较，避免 Bearer 令牌时间侧信道泄露。
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
 }
 
 /// 生成 32 字节令牌（64 位十六进制）。
