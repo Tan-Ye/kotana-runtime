@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  loadPetAutostart,
   loadProviderSettings,
   loadSettingsFile,
   SettingsFileError,
@@ -25,6 +26,51 @@ describe("Kotana 设置文件", () => {
 
     expect(loadSettingsFile(dataDir)).toEqual({ schemaVersion: 1 });
     expect(loadProviderSettings(dataDir)).toEqual({});
+    expect(loadPetAutostart(dataDir)).toBe(true);
+  });
+
+  it("读取随 Kotana 启动偏好，缺省视为开启", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-settings-"));
+    temporaryDirectories.push(dataDir);
+    await writeFile(
+      join(dataDir, "config.json"),
+      `${JSON.stringify({ schemaVersion: 1, pet: { autostart: false } })}\n`,
+      "utf8",
+    );
+
+    expect(loadSettingsFile(dataDir)).toEqual({
+      schemaVersion: 1,
+      pet: { autostart: false },
+    });
+    expect(loadPetAutostart(dataDir)).toBe(false);
+  });
+
+  it("旧的 pet.enabled 不参与启动判断", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-settings-"));
+    temporaryDirectories.push(dataDir);
+    await writeFile(
+      join(dataDir, "config.json"),
+      `${JSON.stringify({ schemaVersion: 1, pet: { enabled: false } })}\n`,
+      "utf8",
+    );
+
+    expect(loadSettingsFile(dataDir)).toEqual({
+      schemaVersion: 1,
+      pet: { enabled: false },
+    });
+    expect(loadPetAutostart(dataDir)).toBe(true);
+  });
+
+  it("拒绝非布尔值的桌宠开关", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-settings-"));
+    temporaryDirectories.push(dataDir);
+    await writeFile(
+      join(dataDir, "config.json"),
+      `${JSON.stringify({ schemaVersion: 1, pet: { autostart: "yes" } })}\n`,
+      "utf8",
+    );
+
+    expect(() => loadSettingsFile(dataDir)).toThrow("pet.autostart 必须是布尔值");
   });
 
   it("读取并裁剪 Provider 非敏感设置", async () => {
@@ -79,7 +125,7 @@ describe("Kotana 设置文件", () => {
       `${JSON.stringify({ schemaVersion: 1, provider: [] })}\n`,
       "utf8",
     );
-    expect(() => loadSettingsFile(dataDir)).toThrow("provider 必须是对象");
+    expect(() => loadSettingsFile(dataDir)).toThrow("模型服务配置必须是对象");
 
     await writeFile(
       join(dataDir, "config.json"),

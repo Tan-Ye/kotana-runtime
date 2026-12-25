@@ -37,8 +37,8 @@ export const KOTANA_HELP = `Kotana 本地运行时
   kotana help
 
 当前子命令：
-  cli                   启动本地交互式 Runtime
-  run                   启动无头常驻 Runtime（供启动器使用）
+  cli                   启动本地交互式命令行
+  run                   启动无头常驻模式（供启动器使用）
   help                  显示帮助
 `;
 

@@ -30,10 +30,7 @@ export class LocalKotanaClient extends KotanaClient {
    */
   override async updateProviderConfig(input: ProviderSettingsInput) {
     const current = this.runtime.providerConfig;
-    const providerConfig = validateProviderConfig({
-      ...current,
-      ...input,
-    });
+    const providerConfig = mergeProviderSettings(current, input);
     // 旧依赖图会被整个替换，先把旧 Runtime 里的文件写入队列等资源放掉。
     const nextRuntime = createRuntime({
       ...this.runtimeOptions,
@@ -63,5 +60,27 @@ export function mergeProviderSettings(
   current: ProviderConfig,
   input: ProviderSettingsInput,
 ): ProviderConfig {
+  // 切换 Provider 时不把旧 Provider 的 apiKey / baseUrl / model 透传到新 Provider。
+  const switching = input.provider !== undefined && input.provider !== current.provider;
+  if (switching) {
+    const maxRetries = input.maxRetries ?? current.maxRetries;
+    const retryDelayMs = input.retryDelayMs ?? current.retryDelayMs;
+    const rateLimitMaxRequests =
+      input.rateLimitMaxRequests ?? current.rateLimitMaxRequests;
+    const rateLimitWindowMs =
+      input.rateLimitWindowMs ?? current.rateLimitWindowMs;
+
+    return validateProviderConfig({
+      provider: input.provider ?? current.provider,
+      ...(input.model === undefined ? {} : { model: input.model }),
+      ...(input.apiKey === undefined ? {} : { apiKey: input.apiKey }),
+      ...(input.baseUrl === undefined ? {} : { baseUrl: input.baseUrl }),
+      timeoutMs: input.timeoutMs ?? current.timeoutMs,
+      ...(maxRetries === undefined ? {} : { maxRetries }),
+      ...(retryDelayMs === undefined ? {} : { retryDelayMs }),
+      ...(rateLimitMaxRequests === undefined ? {} : { rateLimitMaxRequests }),
+      ...(rateLimitWindowMs === undefined ? {} : { rateLimitWindowMs }),
+    });
+  }
   return validateProviderConfig({ ...current, ...input });
 }

@@ -62,6 +62,11 @@ class InMemoryMemoryStore implements MemoryStore {
     return [...this.memories.values()];
   }
 
+  /** 真正删除记忆。 */
+  async delete(memoryId: string): Promise<boolean> {
+    return this.memories.delete(memoryId);
+  }
+
   /** 搜索记忆。 */
   async search(
     _query: string,
@@ -176,6 +181,63 @@ describe("RuntimeCommandService", () => {
       kind: "memory.archive",
       status: "executed",
       output: { status: "archived" },
+    });
+  });
+
+  it("记忆命令支持提示里的短 ID 前缀", async () => {
+    const { commandService, memoryStore } = createContext({});
+    const createResult = await commandService.execute({
+      id: "command-memory-prefix-001",
+      kind: "memory.create",
+      type: "fact",
+      content: "用户住在杭州",
+    });
+    const created = createResult.output as Memory;
+    const shortId = created.id.slice(0, 8);
+
+    const updateResult = await commandService.execute({
+      id: "command-memory-prefix-002",
+      kind: "memory.update",
+      memoryId: shortId,
+      content: "用户搬到了上海",
+    });
+
+    expect(updateResult).toMatchObject({
+      kind: "memory.update",
+      status: "executed",
+      output: { id: created.id, content: "用户搬到了上海" },
+    });
+    expect(memoryStore.memories.get(created.id)?.content).toBe("用户搬到了上海");
+  });
+
+  it("短 ID 前缀不唯一时拒绝执行，避免改错记忆", async () => {
+    const { commandService, memoryStore } = createContext({});
+    const memoryService = new MemoryService({ memoryStore });
+
+    await memoryService.create({
+      id: "duplicate-a",
+      content: "第一条",
+      createdAt: "2026-11-21T04:00:00.000Z",
+    });
+    await memoryService.create({
+      id: "duplicate-b",
+      content: "第二条",
+      createdAt: "2026-11-21T04:00:00.000Z",
+    });
+
+    const result = await commandService.execute({
+      id: "command-memory-prefix-003",
+      kind: "memory.update",
+      memoryId: "duplicate-",
+      content: "新内容",
+    });
+
+    expect(result).toMatchObject({
+      status: "failed",
+      error: {
+        code: "EXECUTION_FAILED",
+        message: "命令执行失败：记忆短 ID「duplicate-」匹配到多条，请使用更长的 ID",
+      },
     });
   });
 

@@ -212,10 +212,10 @@ export class DeepSeekProvider implements Provider {
       });
 
       if (!response.ok) {
-        const body = await readJson(response);
+        const detail = await readErrorDetail(response);
         throw new DeepSeekProviderError(
           "http",
-          `DeepSeek 请求失败：HTTP ${response.status}：${getApiErrorMessage(body)}`,
+          `DeepSeek 请求失败：HTTP ${response.status}：${detail}`,
           response.status,
         );
       }
@@ -275,15 +275,16 @@ export class DeepSeekProvider implements Provider {
         body: JSON.stringify(this.createRequestBody(request)),
         signal: combineAbortSignals(request.signal, controller.signal),
       });
-      const body = await readJson(response);
-
       if (!response.ok) {
+        const detail = await readErrorDetail(response);
         throw new DeepSeekProviderError(
           "http",
-          `DeepSeek 请求失败：HTTP ${response.status}：${getApiErrorMessage(body)}`,
+          `DeepSeek 请求失败：HTTP ${response.status}：${detail}`,
           response.status,
         );
       }
+
+      const body = await readJson(response);
 
       return parseProviderResponse(body);
     } catch (error) {
@@ -325,7 +326,7 @@ export class DeepSeekProvider implements Provider {
     if (!this.config.apiKey) {
       throw new DeepSeekProviderError(
         "configuration",
-        `${this.displayName} Provider 缺少 apiKey，请在值班台设置中心配置后重启 Runtime`,
+        `${this.displayName} Provider 缺少 apiKey，请在值班台设置中心配置；保存后 Runtime 会自动重启并生效`,
       );
     }
   }
@@ -443,6 +444,7 @@ async function* parseDeepSeekStream(
       if (chunk.done) break;
     }
   } finally {
+    await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 
@@ -590,6 +592,26 @@ function toDeepSeekTool(tool: ProviderToolDefinition): DeepSeekTool {
       parameters: tool.inputSchema,
     },
   };
+}
+
+/** 安全读取非 2xx 响应体；兼容网关返回的 HTML/纯文本，确保不丢失 HTTP 状态码。 */
+async function readErrorDetail(response: Response): Promise<string> {
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    return response.statusText || "未知错误";
+  }
+
+  if (!text.trim()) {
+    return response.statusText || "未知错误";
+  }
+
+  try {
+    return getApiErrorMessage(JSON.parse(text));
+  } catch {
+    return text.trim().slice(0, 300);
+  }
 }
 
 /** 读取 JSON 响应。 */

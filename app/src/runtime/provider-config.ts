@@ -68,7 +68,7 @@ export function validateProviderConfig(value: ProviderConfig): ProviderConfig {
   if (!isRecord(value)) {
     throw new ProviderConfigValidationError(
       "providerConfig",
-      "Provider 配置必须是对象",
+      "模型服务配置必须是对象。",
     );
   }
 
@@ -77,7 +77,7 @@ export function validateProviderConfig(value: ProviderConfig): ProviderConfig {
   if (!/^[a-z][a-z0-9._-]*$/.test(provider)) {
     throw new ProviderConfigValidationError(
       "provider",
-      "Provider 标识只能包含小写字母、数字、点、下划线和连字符，且必须以小写字母开头",
+      "模型服务标识只能包含小写字母、数字、点、下划线和连字符，且必须以小写字母开头。",
     );
   }
 
@@ -92,7 +92,7 @@ export function validateProviderConfig(value: ProviderConfig): ProviderConfig {
   const timeoutMs = resolvePositiveInteger(
     value.timeoutMs,
     "timeoutMs",
-    "Provider 超时时间必须是正整数毫秒",
+    "模型服务的超时时间必须是正整数毫秒。",
   );
   const maxRetries = resolveNonNegativeInteger(
     value.maxRetries,
@@ -112,7 +112,7 @@ export function validateProviderConfig(value: ProviderConfig): ProviderConfig {
   const rateLimitWindowMs = resolvePositiveInteger(
     value.rateLimitWindowMs,
     "rateLimitWindowMs",
-    "Provider 限流窗口必须是正整数毫秒",
+    "模型服务的限流窗口必须是正整数毫秒。",
     DEFAULT_RATE_LIMIT_WINDOW_MS,
   );
 
@@ -171,7 +171,7 @@ export function loadProviderConfig(
     timeoutMs: resolvePositiveInteger(
       timeoutMs,
       "timeoutMs",
-      "Provider 超时时间必须是正整数毫秒",
+      "模型服务的超时时间必须是正整数毫秒。",
       DEFAULT_PROVIDER_TIMEOUT_MS,
     ),
     maxRetries: resolveNonNegativeInteger(
@@ -192,7 +192,7 @@ export function loadProviderConfig(
     rateLimitWindowMs: resolvePositiveInteger(
       rateLimitWindowMs,
       "rateLimitWindowMs",
-      "Provider 限流窗口必须是正整数毫秒",
+      "模型服务的限流窗口必须是正整数毫秒。",
       DEFAULT_RATE_LIMIT_WINDOW_MS,
     ),
   });
@@ -280,14 +280,14 @@ function validateBaseUrl(baseUrl: string): void {
   } catch (error) {
     throw new ProviderConfigValidationError(
       "baseUrl",
-      "Provider baseUrl 必须是有效的绝对 URL",
+      "模型服务的 Base URL 必须是有效的绝对地址。",
     );
   }
 
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new ProviderConfigValidationError(
       "baseUrl",
-      "Provider baseUrl 只支持 http 或 https 协议",
+      "模型服务的 Base URL 只支持 http 或 https。",
     );
   }
 }

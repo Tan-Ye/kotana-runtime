@@ -5,7 +5,7 @@ import {
   isCompanionSession,
   type Session,
 } from "../domain/session.js";
-import { createMessage } from "../domain/message.js";
+import { createMessage, type Message, type MessageOrigin } from "../domain/message.js";
 import {
   createRunLogEvent,
   type CreateRunLogEventInput,
@@ -21,6 +21,12 @@ import type { RuntimeState } from "../domain/runtime-state.js";
 import type { PromptAssembler } from "./prompt-assembler.js";
 import type { RuntimeStateReader } from "./mode-task-service.js";
 import type { SessionService } from "./session-service.js";
+import type {
+  ConversationContextService,
+  ConversationSummarizer,
+} from "./conversation-context.js";
+import type { MemoryCaptureService } from "./memory-capture-service.js";
+import type { PersonaService } from "companion-presence";
 import type {
   RuntimeCommandExecutionResult,
   RuntimeCommandService,
@@ -54,7 +60,22 @@ export interface RuntimeServiceOptions {
   readonly memoryRanker?: MemoryRanker;
   /** 提示装配器；未提供时不发送系统提示。 */
   readonly promptAssembler?: PromptAssembler;
-  /** 单次交互最多注入多少条相关记忆，默认是 5。 */
+  /** 人格服务；提供时系统提示使用持久化人格。 */
+  readonly personaService?: Pick<PersonaService, "get">;
+  /** 会话滑动窗口与摘要；未提供时仍发送完整会话。 */
+  readonly conversationContext?: ConversationContextService;
+  /** 对话摘要器；提供且消息超过窗口时生成摘要。 */
+  readonly conversationSummarizer?: ConversationSummarizer;
+  /** 记忆采集；提供时会把助手回复抽取进长期记忆。 */
+  readonly memoryCapture?: Pick<MemoryCaptureService, "captureConversation">;
+  /** 采集数据的对话侧摘要；失败时只是没有背景信息。 */
+  readonly activityContextProvider?: () => Promise<string | undefined>;
+  /**
+   * 单次交互最多取多少条候选记忆，默认 12。
+   *
+   * 这里只限制候选池；真正写进提示的条数由提示装配按 token 预算决定，
+   * 相关度不足时检索结果为空，不会硬塞最近记忆。
+   */
   readonly maxMemoryResults?: number;
   /** 当前时间函数，测试时可以注入固定时间。 */
   readonly now?: () => string;
@@ -66,6 +87,8 @@ export interface RuntimeRunInput {
   readonly sessionId?: string;
   /** 用户输入内容。 */
   readonly content: string;
+  /** 消息来源入口；只写入消息元数据，不参与人格与上下文装配。 */
+  readonly origin?: MessageOrigin;
   /** 取消当前交互的信号。 */
   readonly signal?: AbortSignal;
 }
@@ -78,7 +101,7 @@ export interface RuntimeRunResult {
   readonly response: Awaited<ReturnType<Provider["complete"]>>;
   /** 本次交互中所有命令提案的执行结果。 */
   readonly commandResults: readonly RuntimeCommandExecutionResult[];
-  /** 本次交互注入 Provider 上下文的相关记忆。 */
+  /** 本轮检索到的候选记忆；实际写进提示的条数受 token 预算限制。 */
   readonly memoryResults: readonly Memory[];
 }
 
@@ -105,7 +128,7 @@ export type RuntimeStreamEvent = RuntimeStreamTextDelta | RuntimeStreamCompleted
 export class RuntimeCancellationError extends Error {
   /** 创建统一的 Runtime 取消错误。 */
   constructor(options?: ErrorOptions) {
-    super("Runtime 交互已取消", options);
+    super("这次对话已取消。", options);
     this.name = "AbortError";
   }
 }
@@ -128,7 +151,7 @@ export class RuntimeService {
   /** 应用服务依赖。 */
   private readonly options: RuntimeServiceOptions;
 
-  /** 单次交互的记忆注入上限。 */
+  /** 单次交互的候选记忆上限；注入条数由提示预算再决定。 */
   private readonly maxMemoryResults: number;
 
   /** 记忆检索服务；未接入记忆存储时为 undefined。 */
@@ -136,7 +159,7 @@ export class RuntimeService {
 
   /** 创建 Runtime 应用服务。 */
   constructor(options: RuntimeServiceOptions) {
-    const maxMemoryResults = options.maxMemoryResults ?? 5;
+    const maxMemoryResults = options.maxMemoryResults ?? 12;
 
     if (!Number.isInteger(maxMemoryResults) || maxMemoryResults < 0) {
       throw new Error("maxMemoryResults 必须是非负整数");
@@ -166,7 +189,8 @@ export class RuntimeService {
     const result = await this.memoryRetriever.retrieve({
       text,
       limit: this.maxMemoryResults,
-      recentOnMiss: true,
+      // 没有命中就不注入：宁可这轮没有记忆，也不拿无关内容硬凑。
+      recentOnMiss: false,
     });
 
     if (result.degraded) {
@@ -209,7 +233,10 @@ export class RuntimeService {
       runtimeState = isCompanionSession(session)
         ? undefined
         : await this.options.runtimeStateReader?.getState();
-      memoryResults = await this.rankMemories(input.content, runId);
+      memoryResults = await this.rankMemories(
+        this.buildRetrievalQuery(session, input.content),
+        runId,
+      );
 
       if (loadResult.created) {
         await this.appendLog(runId, {
@@ -226,12 +253,16 @@ export class RuntimeService {
         createMessage({
           role: "user",
           content: input.content,
+          ...(input.origin ? { metadata: { origin: input.origin } } : {}),
           createdAt: this.now(),
         }),
         this.now(),
       );
       await this.options.sessionStore.save(session);
       await this.appendMessageLog(runId, session, "user");
+      // 在请求 Provider 之前收缩上下文：摘要覆盖更早的消息，窗口只保留最近一批。
+      session = await this.summarizeSession(session, runId);
+      await this.options.sessionStore.save(session);
 
       await this.appendLog(runId, {
         eventType: "provider.requested",
@@ -243,13 +274,21 @@ export class RuntimeService {
         },
       });
 
-      const systemPrompt = this.assembleSystemPrompt(runtimeState, memoryResults, session);
+      const window = this.buildConversationWindow(session);
+      const systemPrompt = await this.assembleSystemPrompt(
+        runtimeState,
+        memoryResults,
+        session,
+        window.summaryText,
+      );
       const response = await this.options.provider.complete({
-        messages: session.messages,
+        messages: window.messages,
         ...(systemPrompt ? { system: systemPrompt } : {}),
         metadata: {
           runId,
           sessionId: session.id,
+          channel: input.origin ?? "system",
+          purpose: "chat",
           ...(runtimeState || this.options.memoryStore
             ? { runtimeContext: this.createRuntimeContext(runtimeState, memoryResults) }
             : {}),
@@ -285,6 +324,12 @@ export class RuntimeService {
         );
         commandResults.push(...results);
         runtimeState = await this.options.runtimeStateReader?.getState();
+      }
+
+      // 若本轮模型已经直接执行了 memory.create / memory.update，跳过后台重复抽取，
+      // 避免同一句话产生多条高度重合的碎片记忆，同时省去一次额外模型调用。
+      if (!hasExecutedMemoryWrite(commandResults)) {
+        void this.captureConversation(session, input, response.content, runId);
       }
 
       await this.appendLog(runId, {
@@ -354,7 +399,10 @@ export class RuntimeService {
       let runtimeState = isCompanionSession(session)
         ? undefined
         : await this.options.runtimeStateReader?.getState();
-      const memoryResults = await this.rankMemories(input.content, runId);
+      const memoryResults = await this.rankMemories(
+        this.buildRetrievalQuery(session, input.content),
+        runId,
+      );
 
       if (loadResult.created) {
         await this.appendLog(runId, {
@@ -369,12 +417,16 @@ export class RuntimeService {
         createMessage({
           role: "user",
           content: input.content,
+          ...(input.origin ? { metadata: { origin: input.origin } } : {}),
           createdAt: this.now(),
         }),
         this.now(),
       );
       await this.options.sessionStore.save(session);
       await this.appendMessageLog(runId, session, "user");
+      // 在请求 Provider 之前收缩上下文：摘要覆盖更早的消息，窗口只保留最近一批。
+      session = await this.summarizeSession(session, runId);
+      await this.options.sessionStore.save(session);
 
       const commandResults: RuntimeCommandExecutionResult[] = [];
 
@@ -391,13 +443,21 @@ export class RuntimeService {
 
       let response: ProviderResponse | undefined;
 
-      const systemPrompt = this.assembleSystemPrompt(runtimeState, memoryResults, session);
+      const window = this.buildConversationWindow(session);
+      const systemPrompt = await this.assembleSystemPrompt(
+        runtimeState,
+        memoryResults,
+        session,
+        window.summaryText,
+      );
       for await (const event of this.options.provider.stream({
-        messages: session.messages,
+        messages: window.messages,
         ...(systemPrompt ? { system: systemPrompt } : {}),
         metadata: {
           runId,
           sessionId: session.id,
+          channel: input.origin ?? "system",
+          purpose: "chat.stream",
           ...(runtimeState || this.options.memoryStore
             ? { runtimeContext: this.createRuntimeContext(runtimeState, memoryResults) }
             : {}),
@@ -418,7 +478,7 @@ export class RuntimeService {
       throwIfStreamCancelled(input.signal);
 
       if (!response) {
-        throw new Error("Provider 流式响应缺少 completed 事件");
+        throw new Error("模型服务的流式响应不完整，缺少结束标记。");
       }
 
       await this.appendLog(runId, {
@@ -450,6 +510,12 @@ export class RuntimeService {
         );
         commandResults.push(...results);
         runtimeState = await this.options.runtimeStateReader?.getState();
+      }
+
+      // 若本轮模型已经直接执行了 memory.create / memory.update，跳过后台重复抽取，
+      // 避免同一句话产生多条高度重合的碎片记忆，同时省去一次额外模型调用。
+      if (!hasExecutedMemoryWrite(commandResults)) {
+        void this.captureConversation(session, input, response.content, runId);
       }
 
       await this.appendLog(runId, {
@@ -555,27 +621,127 @@ export class RuntimeService {
   /**
    * 生成系统提示。
    *
-   * 人格、模式、记忆和任务都从这里进入上下文；
+   * 人格、模式、记忆、摘要与活动背景都从这里进入上下文；
    * 未配置装配器时返回 undefined，Provider 只收到会话消息。
    */
-  private assembleSystemPrompt(
+  private async assembleSystemPrompt(
     state: RuntimeState | undefined,
     memories: readonly Memory[],
     session: Session,
-  ): string | undefined {
+    summaryText: string | undefined,
+  ): Promise<string | undefined> {
     const assembler = this.options.promptAssembler;
     if (!assembler) return undefined;
 
+    const persona = await this.options.personaService?.get();
+    const activityDigest = await this.options.activityContextProvider
+      ?.()
+      .catch(() => undefined);
     const prompt = assembler
       .assemble({
         mode: state?.mode.mode ?? "leisure",
+        ...(persona === undefined ? {} : { persona }),
         ...(isCompanionSession(session) ? { sessionKind: "companion" as const } : {}),
         ...(memories.length > 0 ? { memories } : {}),
+        ...(summaryText === undefined ? {} : { conversationSummary: summaryText }),
+        ...(summaryText === undefined || session.summary === undefined
+          ? {}
+          : { conversationSummaryAt: session.summary.updatedAt }),
+        ...(activityDigest === undefined ? {} : { activityDigest }),
         ...(state && state.tasks.length > 0 ? { tasks: state.tasks } : {}),
       })
       .trim();
 
     return prompt.length > 0 ? prompt : undefined;
+  }
+
+  /** 取发给 Provider 的滑动窗口；未配置上下文服务时发送完整会话。 */
+  private buildConversationWindow(session: Session): {
+    readonly messages: readonly Message[];
+    readonly summaryText?: string;
+  } {
+    const context = this.options.conversationContext;
+
+    return context === undefined
+      ? { messages: session.messages }
+      : context.buildWindow(session);
+  }
+
+  /** 检索查询带上当前句与最近几轮，避免追问失去上下文。 */
+  private buildRetrievalQuery(session: Session, text: string): string {
+    return this.options.conversationContext?.buildRetrievalQuery(
+      text,
+      session.messages,
+    ) ?? text;
+  }
+
+  /** 消息积累到阈值时生成摘要；摘要失败不影响本轮回复。 */
+  private async summarizeSession(
+    session: Session,
+    runId: string,
+  ): Promise<Session> {
+    const context = this.options.conversationContext;
+    const summarizer = this.options.conversationSummarizer;
+
+    if (context === undefined || summarizer === undefined) {
+      return session;
+    }
+
+    try {
+      const summarized = await context.summarizeIfNeeded(session, summarizer);
+
+      if (summarized === null) {
+        return session;
+      }
+
+      await this.appendLog(runId, {
+        eventType: "conversation.summarized",
+        sessionId: session.id,
+        payload: {
+          throughMessageId: summarized.summary?.throughMessageId ?? null,
+          messageCount: session.messages.length,
+        },
+      });
+      return summarized;
+    } catch (error) {
+      await this.appendLog(runId, {
+        eventType: "memory.capture.failed",
+        level: "warn",
+        sessionId: session.id,
+        payload: { stage: "summary", error: getErrorMessage(error) },
+      });
+      return session;
+    }
+  }
+
+  /** 把助手回复抽取进长期记忆；失败只记日志，不影响已交付的回复。 */
+  private async captureConversation(
+    session: Session,
+    input: RuntimeRunInput,
+    assistantText: string,
+    runId: string,
+  ): Promise<void> {
+    const capture = this.options.memoryCapture;
+
+    if (capture === undefined) {
+      return;
+    }
+
+    try {
+      await capture.captureConversation({
+        session,
+        userText: input.content,
+        assistantText,
+        ...(input.origin === undefined ? {} : { origin: input.origin }),
+      });
+    } catch (error) {
+      await this.appendLog(runId, {
+        eventType: "memory.capture.failed",
+        level: "warn",
+        sessionId: session.id,
+        payload: { stage: "conversation", error: getErrorMessage(error) },
+      });
+    }
   }
 
   /** 将运行状态和相关记忆转换为 Provider 上下文。 */
@@ -668,6 +834,17 @@ function throwIfStreamCancelled(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
     throw new RuntimeCancellationError();
   }
+}
+
+/** 判断本轮命令是否已成功执行了直接写记忆动作。 */
+function hasExecutedMemoryWrite(
+  results: readonly RuntimeCommandExecutionResult[],
+): boolean {
+  return results.some(
+    (item) =>
+      item.status === "executed" &&
+      (item.kind === "memory.create" || item.kind === "memory.update"),
+  );
 }
 
 /** 将未知异常转换为稳定的日志文本。 */

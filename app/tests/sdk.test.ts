@@ -11,6 +11,7 @@ describe("Kotana SDK", () => {
       config: {
         environment: "development",
         dataDir: ".kotana-sdk-test",
+        installDir: ".kotana-sdk-test",
       },
       provider: new FakeProvider({
         responses: [

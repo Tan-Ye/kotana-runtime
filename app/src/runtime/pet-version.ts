@@ -5,6 +5,20 @@
  * 都复用同一套规则，避免本地与生产环境对“是否更新”判断不一致。
  */
 
+/** 严格的桌宠版本号格式（禁止路径分隔符与 `..`，防止路径穿越）。 */
+const SAFE_PET_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
+
+/** 判断规范化后的版本号是否安全且合法。 */
+export function isValidPetVersion(value: string): boolean {
+  const normalized = normalizePetVersion(value);
+  return (
+    normalized.length > 0 &&
+    normalized.length <= 64 &&
+    !normalized.includes("..") &&
+    SAFE_PET_VERSION_PATTERN.test(normalized)
+  );
+}
+
 /** 去掉版本号前缀的 `v` 和首尾空白。 */
 export function normalizePetVersion(value: string): string {
   return value.trim().replace(/^v/u, "");

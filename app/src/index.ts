@@ -180,7 +180,7 @@ export {
   SiliconFlowEmbeddingProvider,
   SiliconFlowEmbeddingError,
   type SiliconFlowEmbeddingOptions,
-} from "persistent-memory";
+} from "persistent-memory/adapters";
 export type {
   EmbeddingProvider,
   EmbeddingRequest,
@@ -189,7 +189,7 @@ export {
   loadEmbeddingConfig,
   type EmbeddingConfig,
   type LoadEmbeddingConfigOptions,
-} from "persistent-memory";
+} from "./runtime/embedding-config.js";
 export type {
   MemoryRanker,
   MemoryRankQuery,
@@ -225,7 +225,7 @@ export {
 export {
   FileMemoryStore,
   type FileMemoryStoreOptions,
-} from "persistent-memory";
+} from "persistent-memory/adapters";
 
 /** 导出本地 JSON 会话存储适配器。 */
 export {
@@ -265,7 +265,7 @@ export {
 } from "./adapters/providers/fake-provider.js";
 
 /** 导出本地文件写入队列。 */
-export { FileWriteQueue } from "persistent-memory";
+export { FileWriteQueue } from "persistent-memory/adapters";
 
 
 

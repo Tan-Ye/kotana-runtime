@@ -3,7 +3,7 @@
  *
  * butler 0.3.0 起只导出 `Butler` 类：构造时必须显式给出采集器路径和采集器实例数据目录，
  * 事件由 butler 通过采集器的 query 接口读取，butler 不再打开 SQLite。
- * 三个路径都按「显式参数 > 环境变量 > `<dataDir>/tools/…`」解析，Kotana 不猜兄弟仓库的位置。
+ * 三个路径都按「显式参数 > 环境变量」解析，不猜数据目录或兄弟仓库的位置。
  * 找不到入口时给出明确错误，而不是冒泡 import 失败。
  */
 import { existsSync } from "node:fs";
@@ -84,14 +84,12 @@ interface ButlerDailyAnalysis extends ButlerRangeAnalysis {
 }
 
 export interface ButlerInsightOptions {
-  /** butler 的 lib.js 路径；不传时按 KOTANA_BUTLER_LIB → `<dataDir>/tools/butler/` 解析。 */
+  /** butler 的 lib.js 路径；不传时按 KOTANA_BUTLER_LIB 解析。 */
   readonly libPath?: string;
-  /** 采集器路径（butler 构造参数）；不传时按 KOTANA_COLLECTOR_EXE → `<dataDir>/tools/collector/BehaviorCollector.exe` 解析。 */
+  /** 采集器路径（butler 构造参数）；不传时按 KOTANA_COLLECTOR_EXE 解析。 */
   readonly collectorPath?: string;
-  /** 采集器实例数据目录（含 events.db）；不传时按 KOTANA_COLLECTOR_DATA_DIR → `<dataDir>/tools/collector/data-v2` 解析。 */
+  /** 采集器实例数据目录（含 events.db）；不传时按 KOTANA_COLLECTOR_DATA_DIR 解析。 */
   readonly collectorDataDir?: string;
-  /** 数据目录；用于定位 `<dataDir>/tools/butler/lib.js` 和采集器默认路径。 */
-  readonly dataDir?: string;
   /** 诊断日志。 */
   readonly log?: (level: "info" | "warn", message: string) => void;
 }
@@ -99,23 +97,20 @@ export interface ButlerInsightOptions {
 /**
  * 解析 butler 入口路径。
  *
- * 优先级：显式 libPath > KOTANA_BUTLER_LIB > `<dataDir>/tools/butler/lib.js`。
+ * 优先级：显式 libPath > KOTANA_BUTLER_LIB。
  */
 function resolveLibPath(options: ButlerInsightOptions): string {
   const explicit = options.libPath?.trim() || process.env.KOTANA_BUTLER_LIB?.trim();
   if (explicit) {
     return path.resolve(explicit);
   }
-  if (options.dataDir !== undefined) {
-    return path.join(options.dataDir, "tools", "butler", "lib.js");
-  }
-  throw new Error("butler 入口未配置：请提供 libPath、KOTANA_BUTLER_LIB 或 dataDir。");
+  throw new Error("butler 入口未配置：请提供 libPath 或 KOTANA_BUTLER_LIB。");
 }
 
 /**
  * 解析采集器路径。
  *
- * 优先级：显式 collectorPath > KOTANA_COLLECTOR_EXE > `<dataDir>/tools/collector/BehaviorCollector.exe`。
+ * 优先级：显式 collectorPath > KOTANA_COLLECTOR_EXE。
  * 与 CollectorProcess 使用同一套约定，保证「控制」和「分析」指向同一个采集器。
  */
 function resolveCollectorPath(options: ButlerInsightOptions): string {
@@ -124,17 +119,13 @@ function resolveCollectorPath(options: ButlerInsightOptions): string {
   if (explicit) {
     return path.resolve(explicit);
   }
-  if (options.dataDir !== undefined) {
-    return path.join(options.dataDir, "tools", "collector", "BehaviorCollector.exe");
-  }
-  throw new Error("采集器路径未配置：请提供 collectorPath、KOTANA_COLLECTOR_EXE 或 dataDir。");
+  throw new Error("采集器路径未配置：请提供 collectorPath 或 KOTANA_COLLECTOR_EXE。");
 }
 
 /**
  * 解析采集器实例数据目录。
  *
- * 优先级：显式 collectorDataDir > KOTANA_COLLECTOR_DATA_DIR >
- * `<dataDir>/tools/collector/data-v2`（采集器程序级配置的默认实例目录）。
+ * 优先级：显式 collectorDataDir > KOTANA_COLLECTOR_DATA_DIR。
  * 采集器把数据目录写在自己的程序级 config.json 里；如果那里改过，必须显式传这里。
  */
 function resolveCollectorDataDir(options: ButlerInsightOptions): string {
@@ -143,11 +134,8 @@ function resolveCollectorDataDir(options: ButlerInsightOptions): string {
   if (explicit) {
     return path.resolve(explicit);
   }
-  if (options.dataDir !== undefined) {
-    return path.join(options.dataDir, "tools", "collector", "data-v2");
-  }
   throw new Error(
-    "采集器数据目录未配置：请提供 collectorDataDir、KOTANA_COLLECTOR_DATA_DIR 或 dataDir。",
+    "采集器数据目录未配置：请提供 collectorDataDir 或 KOTANA_COLLECTOR_DATA_DIR。",
   );
 }
 

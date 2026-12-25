@@ -143,8 +143,10 @@ export class RuntimeCommandService {
             ? {}
             : { metadata: command.metadata }),
         });
-      case "memory.update":
-        return this.requireMemoryService().update(command.memoryId, {
+      case "memory.update": {
+        // 提示里给模型看的是 8 位短 ID，这里按前缀还原成完整 ID。
+        const memoryId = await this.resolveMemoryId(command.memoryId);
+        return this.requireMemoryService().update(memoryId, {
           ...(command.type === undefined ? {} : { type: command.type }),
           ...(command.content === undefined ? {} : { content: command.content }),
           ...(command.tags === undefined ? {} : { tags: command.tags }),
@@ -152,9 +154,44 @@ export class RuntimeCommandService {
             ? {}
             : { metadata: command.metadata }),
         });
-      case "memory.archive":
-        return this.requireMemoryService().archive(command.memoryId);
+      }
+      case "memory.archive": {
+        const memoryId = await this.resolveMemoryId(command.memoryId);
+        return this.requireMemoryService().archive(memoryId);
+      }
     }
+  }
+
+  /**
+   * 把提示里的短 ID 还原成完整记忆 ID。
+   *
+   * 优先按完整 ID 读取；读不到时按唯一前缀匹配。前缀命中多条时直接报错，
+   * 避免模型改错记忆。
+   */
+  private async resolveMemoryId(memoryId: string): Promise<string> {
+    const memoryService = this.requireMemoryService();
+    const trimmed = memoryId.trim();
+
+    if (!trimmed) {
+      throw new Error("记忆 ID 不能为空");
+    }
+
+    const exact = await memoryService.get(trimmed);
+    if (exact) return exact.id;
+
+    const matches = (await memoryService.list()).filter((memory) =>
+      memory.id.startsWith(trimmed),
+    );
+
+    if (matches.length === 1) {
+      const [only] = matches;
+      if (only) return only.id;
+    }
+    if (matches.length > 1) {
+      throw new Error(`记忆短 ID「${trimmed}」匹配到多条，请使用更长的 ID`);
+    }
+
+    throw new Error(`记忆不存在：${trimmed}`);
   }
 
   /** 获取记忆应用服务；旧的任务-only 调用方仍可继续使用本服务。 */

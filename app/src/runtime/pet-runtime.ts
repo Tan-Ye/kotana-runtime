@@ -54,15 +54,24 @@ export class PetRuntime {
     return this.running?.token;
   }
 
-  /** 检测、更新并启动桌宠；重复调用只启动一次。 */
+  /** 检测、更新并启动桌宠；已运行或正在启动时复用当前状态。 */
   async start(): Promise<void> {
+    if (this.running !== undefined) return;
     if (this.starting) return this.starting;
-    this.starting = this.startInternal();
+
+    this.starting = this.startInternal().finally(() => {
+      // 允许停止后再次启动；失败也清掉，下一次可以重试。
+      this.starting = undefined;
+    });
     return this.starting;
   }
 
-  /** 停止桌宠并清理运行状态。 */
+  /** 停止桌宠并清理运行状态；启动中会先等启动结束。 */
   async stop(): Promise<void> {
+    if (this.starting) {
+      await this.starting.catch(() => undefined);
+    }
+
     const running = this.running;
     this.running = undefined;
     if (running) await running.stop();

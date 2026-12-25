@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FakeProvider } from "../../src/adapters/providers/fake-provider.js";
 import { ModeTaskService } from "../../src/application/mode-task-service.js";
 import { RuntimeCommandService } from "../../src/application/runtime-command-service.js";
@@ -16,6 +16,11 @@ import type { RuntimeCommand } from "../../src/domain/runtime-command.js";
 import type { RuntimeState } from "../../src/domain/runtime-state.js";
 import type { RuntimeStateStore } from "../../src/ports/runtime-state-store.js";
 import { InMemorySessionStore } from "../fixtures/in-memory-session-store.js";
+import { ConversationContextService } from "../../src/application/conversation-context.js";
+import type { PromptAssembler } from "../../src/application/prompt-assembler.js";
+import type { MemoryRanker, RankedMemory } from "persistent-memory";
+import { createSession, appendMessage } from "../../src/domain/session.js";
+import { createMessage } from "../../src/domain/message.js";
 
 /** 记录运行日志事件，供 RuntimeService 测试使用。 */
 class RecordingRunLogger implements RunLogger {
@@ -80,6 +85,11 @@ class InMemoryMemoryStore implements MemoryStore {
     return [...this.memories];
   }
 
+  /** 测试中不允许删除记忆。 */
+  async delete(): Promise<boolean> {
+    return false;
+  }
+
   /** 按最小规则返回 active 记忆。 */
   async search(query: string, options: MemorySearchOptions = {}): Promise<readonly Memory[]> {
     this.queries.push(query);
@@ -88,6 +98,60 @@ class InMemoryMemoryStore implements MemoryStore {
     );
     return options.limit === undefined ? filtered : filtered.slice(0, options.limit);
   }
+}
+
+/** 记录装配输入的提示装配器。 */
+class RecordingAssembler implements PromptAssembler {
+  readonly inputs: unknown[] = [];
+
+  assemble(input: Parameters<PromptAssembler["assemble"]>[0]): string {
+    this.inputs.push(input);
+    return [
+      `人格：${input.persona?.name ?? "默认"}`,
+      input.conversationSummary
+        ? `早前对话摘要：${input.conversationSummary}`
+        : "",
+      input.activityDigest ? `活动：${input.activityDigest}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+}
+
+/** 记录排序查询的排序器。 */
+class RecordingRanker implements MemoryRanker {
+  readonly queries: string[] = [];
+
+  async rank(
+    memories: readonly Memory[],
+    query: { readonly text?: string },
+  ): Promise<readonly RankedMemory[]> {
+    if (query.text !== undefined) this.queries.push(query.text);
+    return memories.map((memory) => ({ memory, score: 1, matched: [] }));
+  }
+}
+
+/** 往会话里追加指定数量的消息。 */
+function seedSession(
+  store: InMemorySessionStore,
+  count: number,
+): Promise<void> {
+  const session = createSession({
+    id: "session-window",
+    createdAt: "2026-11-20T04:00:00.000Z",
+  });
+  const seeded = {
+    ...session,
+    messages: Array.from({ length: count }, (_, index) =>
+      createMessage({
+        id: `message-${index}`,
+        role: index % 2 === 0 ? "user" : "assistant",
+        content: index === count - 1 ? "我们刚才在聊旅行计划" : `历史消息 ${index}`,
+        createdAt: "2026-11-20T04:00:00.000Z",
+      }),
+    ),
+  };
+  return store.save(seeded);
 }
 
 describe("RuntimeService", () => {
@@ -134,6 +198,31 @@ describe("RuntimeService", () => {
       ],
     });
     expect(result.memoryResults).toEqual([memory]);
+  });
+
+  it("把用户消息来源写入消息元数据，但不进入系统提示", async () => {
+    const provider = new FakeProvider({
+      responses: [
+        {
+          content: "收到。",
+          toolCalls: [],
+          finishReason: "stop",
+        },
+      ],
+    });
+    const service = new RuntimeService({
+      sessionStore: new InMemorySessionStore(),
+      provider,
+      now: () => "2026-11-20T04:00:00.000Z",
+    });
+
+    const result = await service.run({ content: "你好", origin: "qq" });
+    const userMessage = result.session.messages.find(
+      (message) => message.role === "user",
+    );
+
+    expect(userMessage?.metadata).toEqual({ origin: "qq" });
+    expect(provider.requests[0]?.system ?? "").not.toContain("qq");
   });
 
   it("接入命令服务后执行 Provider 命令并按顺序返回结果", async () => {
@@ -591,5 +680,113 @@ describe("RuntimeService", () => {
     await expect(
       service.run({ sessionId: "missing-session", content: "你好" }),
     ).rejects.toThrow("会话不存在：missing-session");
+  });
+
+  it("会话改用滑动窗口与摘要，不再每轮发送整段历史", async () => {
+    const store = new InMemorySessionStore();
+    await seedSession(store, 8);
+    const provider = new FakeProvider({
+      responses: [
+        { content: "好的。", toolCalls: [], finishReason: "stop" },
+        { content: "还在聊旅行。", toolCalls: [], finishReason: "stop" },
+      ],
+    });
+    const assembler = new RecordingAssembler();
+    const context = new ConversationContextService({
+      windowSize: 4,
+      summaryBatch: 4,
+    });
+    const service = new RuntimeService({
+      sessionStore: store,
+      provider,
+      promptAssembler: assembler,
+      conversationContext: context,
+      conversationSummarizer: {
+        summarize: async () => "用户在聊旅行计划",
+      },
+      now: () => "2026-11-20T05:00:00.000Z",
+    });
+
+    const first = await service.run({
+      sessionId: "session-window",
+      content: "下一步呢？",
+    });
+
+    expect(provider.requests[0]?.messages).toHaveLength(4);
+    expect(first.session.summary?.text).toBe("用户在聊旅行计划");
+    expect(first.session.messages).toHaveLength(10);
+
+    await service.run({ sessionId: "session-window", content: "继续" });
+
+    expect(provider.requests[1]?.messages).toHaveLength(6);
+    expect(provider.requests[1]?.system).toContain("早前对话摘要：用户在聊旅行计划");
+  });
+
+  it("记忆检索使用当前句加最近几轮，而不是只看最后一句", async () => {
+    const store = new InMemorySessionStore();
+    await seedSession(store, 4);
+    const ranker = new RecordingRanker();
+    const service = new RuntimeService({
+      sessionStore: store,
+      provider: new FakeProvider({
+        responses: [{ content: "好。", toolCalls: [], finishReason: "stop" }],
+      }),
+      memoryStore: new InMemoryMemoryStore([
+        {
+          id: "memory-query-001",
+          type: "note",
+          content: "旅行计划",
+          status: "active",
+          createdAt: "2026-11-20T04:00:00.000Z",
+          updatedAt: "2026-11-20T04:00:00.000Z",
+        },
+      ]),
+      memoryRanker: ranker,
+      conversationContext: new ConversationContextService({ retrievalRecent: 3 }),
+      now: () => "2026-11-20T05:00:00.000Z",
+    });
+
+    await service.run({ sessionId: "session-window", content: "那它呢？" });
+
+    expect(ranker.queries[0]).toContain("我们刚才在聊旅行计划");
+    expect(ranker.queries[0]).toContain("历史消息 1");
+    expect(ranker.queries[0]?.endsWith("那它呢？")).toBe(true);
+  });
+
+  it("持久化人格与采集摘要进入系统提示，助手回复触发记忆抽取", async () => {
+    const captured: string[] = [];
+    const assembler = new RecordingAssembler();
+    const service = new RuntimeService({
+      sessionStore: new InMemorySessionStore(),
+      provider: new FakeProvider({
+        responses: [{ content: "记得喝水。", toolCalls: [], finishReason: "stop" }],
+      }),
+      promptAssembler: assembler,
+      personaService: {
+        get: async () => ({
+          name: "小肥鱼",
+          summary: "会记得你的管家",
+          description: "温和",
+          updatedAt: "2026-11-20T04:00:00.000Z",
+        }),
+      },
+      activityContextProvider: async () => "活跃约 90 分钟，主要使用 VS Code。",
+      memoryCapture: {
+        captureConversation: async (input) => {
+          captured.push(`${input.origin ?? "none"}:${input.userText}`);
+        },
+      },
+      now: () => "2026-11-20T05:00:00.000Z",
+    });
+
+    await service.run({ content: "我有点累", origin: "qq" });
+
+    expect(assembler.inputs[0]).toMatchObject({
+      persona: { name: "小肥鱼" },
+      activityDigest: "活跃约 90 分钟，主要使用 VS Code。",
+    });
+    await vi.waitFor(() => {
+      expect(captured).toEqual(["qq:我有点累"]);
+    });
   });
 });

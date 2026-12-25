@@ -1,68 +1,112 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { MemoryType } from "persistent-memory";
 import type { RuntimeFacade } from "../application/runtime-facade.js";
+import type { DispatchRecord } from "../ports/dispatch-record-store.js";
+import type { WatchRuleInput } from "watch-dispatch";
+import type { ActionableError } from "../domain/actionable-error.js";
+import { isOnboardingStepKey, isStepStatus } from "../domain/onboarding.js";
+import type { ControlAuditQuery } from "../control-plane/audit.js";
 import type {
   SoftwareScanOptions,
   SoftwareScanResult,
 } from "../adapters/software/software-scanner.js";
 import type { RuntimeComponents } from "./create-runtime.js";
 
-/**
- * 值班台的只读接口层。
- *
- * 值班台不读文件、不直接调用兄弟工具：它把查询通过 Tauri 壳转发到 Kotana
- * 的 CLI 进程，由这里统一从 Runtime 组件取数。16 个方法与旧桌面宿主保持一致，
- * 写入方法在进入 Runtime 之前就被拒绝。
- */
-const READ_ONLY_METHODS = new Set([
-  "metadata.get",
-  "state.get",
-  "session.list",
-  "session.get",
-  "memory.get",
-  "memory.list",
-  "memory.search",
-  "task.get",
-  "task.list",
-  "steward.history",
-  "insight.daily",
-  "insight.range",
-  "logs.query",
-  "collector.status",
-  "software.list",
-  "software.scan",
-]);
-
-/** 处理一条值班台只读请求。 */
+/** 处理一条值班台请求；source 由传输层给出，用于来源限流与审计。 */
 export type WebConsoleRequestHandler = (
   method: string,
   payload: unknown,
+  source?: string,
 ) => Promise<unknown>;
 
-/** 值班台只读接口。 */
+/** 值班台接口。 */
 export interface WebConsoleService {
   /** 分发一条请求；白名单外的方法直接抛错。 */
   readonly handle: WebConsoleRequestHandler;
 }
 
-/** 创建值班台只读接口层；软件扫描结果只在本次 Kotana 进程内缓存。 */
+/** 本轮写入长期记忆的轻提示；只包含本轮新写入或覆盖的记忆。 */
+export interface WebConsoleMemoryHint {
+  readonly id: string;
+  readonly type: MemoryType;
+  readonly content: string;
+}
+
+/** 一次值班台对话发送的结果。 */
+export interface WebConsoleChatResult {
+  /** 本轮处理输出，可能包含聊天回复或执行日志。 */
+  readonly text: string;
+  /**
+   * 本轮产生的派活记录；普通聊天或桌面任务为 null。
+   *
+   * 值班台据此在对话流里渲染任务状态卡片，而不是把日志堆到输入框上方。
+   */
+  readonly dispatch?: DispatchRecord | null;
+  /** 本轮出现的可操作错误；值班台据此渲染错误卡片。 */
+  readonly error?: ActionableError | null;
+  /** 本轮实际写入的记忆；值班台展示「Kotana 记住了什么」。 */
+  readonly memoryWritten?: readonly WebConsoleMemoryHint[];
+}
+
+/** 值班台接口的附加能力。 */
+export interface WebConsoleServiceOptions {
+  /**
+   * 发送一条消息；由调用方注入 CLI / QQ 共用的消息处理入口。
+   *
+   * 未提供时拒绝 chat.send，避免值班台悄悄走另一条聊天链路。
+   */
+  readonly handleMessage?: (
+    text: string,
+  ) => Promise<WebConsoleChatResult | string>;
+}
+
+/** 创建值班台接口层；软件扫描结果只在本次 Kotana 进程内缓存。 */
 export function createWebConsoleService(
   runtime: RuntimeComponents,
+  options: WebConsoleServiceOptions = {},
 ): WebConsoleService {
   let softwareSnapshot: SoftwareScanResult | null = null;
 
-  const handle: WebConsoleRequestHandler = async (method, payload) => {
-    if (!READ_ONLY_METHODS.has(method)) {
-      throw new Error(`桌面端只读，拒绝写入请求：${method}`);
-    }
-
+  const dispatch = async (
+    method: string,
+    payload: unknown,
+  ): Promise<unknown> => {
     switch (method) {
+      case "chat.send": {
+        if (options.handleMessage === undefined) {
+          throw new Error("值班台未接入消息处理");
+        }
+
+        const result = await options.handleMessage(
+          readString(payload, "text"),
+        );
+
+        if (typeof result === "string") {
+          return { text: result, dispatch: null, error: null, memoryWritten: [] };
+        }
+
+        return {
+          text: result.text,
+          dispatch: result.dispatch ?? null,
+          error: result.error ?? null,
+          memoryWritten: result.memoryWritten ?? [],
+        };
+      }
       case "metadata.get":
         return {
           provider: runtime.facade.getProviderConfig(),
+          activeSessionId: await runtime.sessionService.activeSessionId(),
+          embedding: {
+            enabled: runtime.embeddingConfig !== undefined,
+            model: runtime.embeddingConfig?.model ?? null,
+            error: runtime.embeddingConfigError ?? null,
+          },
         };
       case "session.get":
         return runtime.facade.getSession(readString(payload, "sessionId"));
+      case "session.activate":
+        return runtime.sessionService.activate(readString(payload, "sessionId"));
       case "session.list":
         return runtime.facade.listSessions();
       case "memory.get":
@@ -78,6 +122,68 @@ export function createWebConsoleService(
           object.options as Parameters<RuntimeFacade["searchMemories"]>[1],
         );
       }
+      case "memory.update": {
+        const object = readObject(payload);
+        const id = readString(object, "id");
+        const input: Record<string, unknown> = {};
+
+        if (typeof object.content === "string") input.content = object.content;
+        if (typeof object.type === "string") {
+          if (!["fact", "preference", "instruction", "event", "note"].includes(object.type)) {
+            throw new Error("type 必须是 fact、preference、instruction、event 或 note");
+          }
+          input.type = object.type;
+        }
+        if (Array.isArray(object.tags)) {
+          input.tags = object.tags
+            .filter((tag: unknown): tag is string => typeof tag === "string")
+            .map((tag) => tag.trim())
+            .filter(Boolean);
+        }
+
+        return runtime.memoryService.update(
+          id,
+          input as Parameters<RuntimeFacade["updateMemory"]>[1],
+        );
+      }
+      case "memory.archive":
+        return runtime.memoryService.archive(readString(payload, "id"));
+      case "memory.delete":
+        return runtime.memoryService.delete(readString(payload, "id"));
+      case "memory.export":
+        return runtime.memoryService.exportAll();
+      case "persona.get":
+        return runtime.personaService.get();
+      case "persona.update": {
+        const object = readObject(payload);
+        return runtime.personaService.update({
+          ...(typeof object.name === "string" ? { name: object.name } : {}),
+          ...(typeof object.summary === "string" ? { summary: object.summary } : {}),
+          ...(typeof object.description === "string"
+            ? { description: object.description }
+            : {}),
+        });
+      }
+      case "persona.reset":
+        return runtime.personaService.reset();
+      case "proactive.get":
+        return runtime.proactiveService.status();
+      case "proactive.update": {
+        const object = readObject(payload);
+        return runtime.proactiveService.configure({
+          ...(typeof object.enabled === "boolean" ? { enabled: object.enabled } : {}),
+          ...(typeof object.intervalMinutes === "number"
+            ? { intervalMinutes: object.intervalMinutes }
+            : {}),
+        });
+      }
+      case "proactive.trigger":
+        return { text: await runtime.proactiveService.triggerNow() };
+      case "activity.digest":
+        return { digest: (await runtime.activityContext.getDigest()) ?? null };
+      case "activity.remember":
+        await runtime.activityContext.syncDailyMemory();
+        return { ok: true };
       case "state.get":
         return runtime.facade.getState();
       case "task.get":
@@ -89,6 +195,56 @@ export function createWebConsoleService(
           runtime.config.dataDir,
           readOptionalNumber(payload, "limit") ?? 30,
         );
+      case "dispatch.list":
+        return runtime.dispatchService.list(
+          readOptionalNumber(payload, "limit") ?? 30,
+        );
+      case "dispatch.get":
+        return runtime.dispatchService.status(readString(payload, "id"));
+      case "dispatch.cancel":
+        return runtime.dispatchService.cancel(readString(payload, "id"));
+      case "dispatch.retry": {
+        const result = await runtime.dispatchService.retry(
+          readString(payload, "id"),
+        );
+        return runtime.dispatchService.status(result.id);
+      }
+      case "watch.get":
+        return runtime.watchService.status();
+      case "watch.update": {
+        const object = readObject(payload);
+        const current = await runtime.watchService.status();
+
+        // 默认关闭；从关闭切到开启必须带显式确认，避免误触自动派活。
+        if (
+          object["enabled"] === true &&
+          current.settings.enabled !== true &&
+          object["confirmEnable"] !== true
+        ) {
+          throw new Error("开启自动派活前需要先确认。");
+        }
+
+        return runtime.watchService.configure({
+          ...(typeof object["enabled"] === "boolean"
+            ? { enabled: object["enabled"] }
+            : {}),
+          ...(object["rules"] === undefined
+            ? {}
+            : { rules: readWatchRules(object["rules"]) }),
+        });
+      }
+      case "watch.records":
+        return runtime.watchService.listRecords(
+          readOptionalNumber(payload, "limit") ?? 50,
+        );
+      case "control.get":
+        return runtime.executionControlService.status();
+      case "control.pause":
+        return runtime.executionControlService.pause(
+          readOptionalString(payload, "reason") ?? "值班台急停",
+        );
+      case "control.resume":
+        return runtime.executionControlService.resume();
       case "insight.daily": {
         const raw = readOptionalString(payload, "date");
         const dateMs = raw === undefined ? Date.now() : parseLocalDate(raw);
@@ -107,8 +263,100 @@ export function createWebConsoleService(
         return runtime.facade.queryLogs(
           (payload ?? undefined) as Parameters<RuntimeFacade["queryLogs"]>[0],
         );
+      case "approval.list":
+        return runtime.approvalService.list();
+      case "approval.respond": {
+        const object = readObject(payload);
+        const id = readString(object, "id");
+        const approved = readBoolean(object.approved, "approved");
+        return runtime.approvalService.respond(id, approved, {
+          origin: "web",
+        });
+      }
       case "collector.status":
         return runtime.activityCollector.status();
+      case "capabilities.get":
+        return runtime.capabilitiesService.get();
+      case "onboarding.get":
+        return runtime.onboardingService.getStatus();
+      case "onboarding.start":
+        return runtime.onboardingService.start();
+      case "onboarding.mark": {
+        const object = readObject(payload);
+        const step = object["step"];
+        const status = object["status"];
+
+        if (!isOnboardingStepKey(step)) {
+          throw new Error("引导步骤标识无效。");
+        }
+
+        if (!isStepStatus(status)) {
+          throw new Error("status 必须是 pending、done 或 skipped");
+        }
+
+        return runtime.onboardingService.markStep(step, status);
+      }
+      case "onboarding.dismiss":
+        return runtime.onboardingService.dismiss();
+      case "onboarding.reset":
+        return runtime.onboardingService.reset();
+      case "usage.summary":
+        return runtime.usageService.summary();
+      case "usage.export": {
+        const days = readOptionalNumber(payload, "days");
+        return runtime.usageService.export(
+          days === undefined ? {} : { days },
+        );
+      }
+      case "usage.pricing.get":
+        return runtime.usageService.getPricing();
+      case "usage.pricing.update": {
+        const currency = readOptionalString(payload, "currency");
+        return runtime.usageService.updatePricing({
+          ...(currency === undefined ? {} : { currency }),
+          models: readPricingModels(payload),
+        });
+      }
+      case "backup.create": {
+        const outputPath = readOptionalString(payload, "outputPath");
+        const passphrase = readOptionalSecret(payload, "passphrase");
+        return runtime.dataManagementService.createBackup({
+          ...(outputPath === undefined ? {} : { outputPath }),
+          ...(passphrase === undefined ? {} : { passphrase }),
+        });
+      }
+      case "backup.inspect": {
+        const passphrase = readOptionalSecret(payload, "passphrase");
+        return runtime.dataManagementService.inspectBackup({
+          archivePath: readString(payload, "archivePath"),
+          ...(passphrase === undefined ? {} : { passphrase }),
+        });
+      }
+      case "backup.restore": {
+        const object = readObject(payload);
+        const strategy = object["strategy"];
+        const passphrase = readOptionalSecret(object, "passphrase");
+
+        if (
+          strategy !== undefined &&
+          strategy !== "merge" &&
+          strategy !== "overwrite"
+        ) {
+          throw new Error("strategy 必须是 merge 或 overwrite");
+        }
+
+        return runtime.dataManagementService.restoreBackup({
+          archivePath: readString(object, "archivePath"),
+          ...(strategy === undefined ? {} : { strategy }),
+          ...(passphrase === undefined ? {} : { passphrase }),
+        });
+      }
+      case "data.clear.preview":
+        return runtime.dataManagementService.previewClear();
+      case "data.clear":
+        return runtime.dataManagementService.clearLocalData({
+          confirmation: readString(payload, "confirmation"),
+        });
       case "software.list":
         return softwareSnapshot;
       case "software.scan": {
@@ -118,12 +366,104 @@ export function createWebConsoleService(
         softwareSnapshot = result;
         return result;
       }
+      case "audit.query":
+        return runtime.controlPlane.queryAudit(readAuditQuery(payload));
+      case "audit.export":
+        return runtime.controlPlane.exportAudit(readAuditQuery(payload));
+      case "doctor.selfcheck.get":
+        return runtime.selfCheckService.readLast();
+      case "doctor.selfcheck.run":
+        return runtime.selfCheckService.run();
+      case "doctor.diagnostics.preview": {
+        const days = readOptionalNumber(payload, "days");
+        return runtime.diagnosticsService.preview(
+          days === undefined ? {} : { days },
+        );
+      }
+      case "doctor.diagnostics.export": {
+        const days = readOptionalNumber(payload, "days");
+        return runtime.diagnosticsService.export(
+          days === undefined ? {} : { days },
+        );
+      }
       default:
         throw new Error(`桌面端不支持请求：${method}`);
     }
   };
 
+  const handle: WebConsoleRequestHandler = async (
+    method,
+    payload,
+    source = "web-console",
+  ) => {
+    const policy = runtime.controlPlane.policyFor(method);
+
+    if (policy === undefined) {
+      throw new Error(`值班台不支持请求：${method}`);
+    }
+
+    return runtime.controlPlane.execute(
+      { method, payload, source, policy },
+      () => dispatch(method, payload),
+    );
+  };
+
   return { handle };
+}
+
+/** 读取审计查询参数；时间与条数由控制面再校验。 */
+function readAuditQuery(payload: unknown): ControlAuditQuery {
+  const from = readOptionalString(payload, "from");
+  const to = readOptionalString(payload, "to");
+  const limit = readOptionalNumber(payload, "limit");
+  return {
+    ...(from === undefined ? {} : { from }),
+    ...(to === undefined ? {} : { to }),
+    ...(limit === undefined ? {} : { limit }),
+  };
+}
+
+/** 读取单价配置里的模型映射，数值由 usage-metering 再做一次校验。 */
+function readPricingModels(
+  value: unknown,
+): Record<string, { inputPerMillionTokens: number; outputPerMillionTokens: number }> {
+  const models = readObject(value)["models"];
+
+  if (typeof models !== "object" || models === null || Array.isArray(models)) {
+    throw new Error("models 必须是对象");
+  }
+
+  return models as Record<
+    string,
+    { inputPerMillionTokens: number; outputPerMillionTokens: number }
+  >;
+}
+
+/** 读取自动派单规则列表；字段由领域层再校验一次。 */
+function readWatchRules(value: unknown): readonly WatchRuleInput[] {
+  if (!Array.isArray(value)) {
+    throw new Error("rules 必须是数组");
+  }
+
+  return value.map((item): WatchRuleInput => {
+    const rule = readObject(item);
+    const name = readString(rule, "name");
+    const directory = readString(rule, "directory");
+    const promptTemplate = readString(rule, "promptTemplate");
+    const id = readOptionalString(rule, "id");
+    const pattern = readOptionalString(rule, "pattern");
+
+    return {
+      ...(id === undefined ? {} : { id }),
+      name,
+      directory,
+      ...(pattern === undefined ? {} : { pattern }),
+      promptTemplate,
+      ...(typeof rule["enabled"] === "boolean"
+        ? { enabled: rule["enabled"] }
+        : {}),
+    };
+  });
 }
 
 /** 读取软件扫描参数；缺省时只返回可调用软件。 */
@@ -182,6 +522,14 @@ function readString(value: unknown, field: string): string {
   return result;
 }
 
+/** 从对象中读取必填布尔字段。 */
+function readBoolean(value: unknown, field: string): boolean {
+  if (typeof value !== "boolean") {
+    throw new Error(`${field} 必须是布尔值`);
+  }
+  return value;
+}
+
 /** 从对象中读取可选字符串字段；payload 为空时返回 undefined。 */
 function readOptionalString(
   value: unknown,
@@ -193,6 +541,24 @@ function readOptionalString(
   const object = readObject(value);
   const result = object[field];
   return typeof result === "string" && result.trim() ? result : undefined;
+}
+
+/**
+ * 读取可选口令字段。
+ *
+ * 口令不做 trim，避免改变用户输入；空字符串按未提供处理。
+ * 该字段在控制面审计里会被整体脱敏。
+ */
+function readOptionalSecret(
+  value: unknown,
+  field: string,
+): string | undefined {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+  const object = readObject(value);
+  const result = object[field];
+  return typeof result === "string" && result.length > 0 ? result : undefined;
 }
 
 /** 读取已经取出的字符串值。 */

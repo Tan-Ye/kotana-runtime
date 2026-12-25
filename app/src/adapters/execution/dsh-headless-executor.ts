@@ -74,6 +74,8 @@ export class DshHeadlessExecutor implements AgentExecutor {
     return new Promise<AgentResult>((resolve) => {
       const startedAt = Date.now();
       const events: AgentEvent[] = [];
+      const stdoutLines: string[] = [];
+      let cancelled = false;
       let timedOut = false;
       let finalText = "";
       let reasonKind = "";
@@ -81,15 +83,24 @@ export class DshHeadlessExecutor implements AgentExecutor {
       let settled = false;
       let stderrTail = "";
 
+      let abortFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+      let timeoutFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
       const finish = (): void => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        if (timer !== undefined) clearTimeout(timer);
+        if (abortFallbackTimer !== undefined) clearTimeout(abortFallbackTimer);
+        if (timeoutFallbackTimer !== undefined) clearTimeout(timeoutFallbackTimer);
+        task.signal?.removeEventListener("abort", onAbort);
         // 下属没给结论时，把 stderr 末尾带回来，避免「失败了但不知道为什么」。
         const text = finalText.trim() === "" ? stderrTail.trim().slice(-600) : finalText;
+        const conclusion = firstLine(text);
         resolve({
           outcome: classifyHeadlessResult({
             timedOut,
+            cancelled,
             text,
             reasonKind,
             exitCode,
@@ -98,27 +109,63 @@ export class DshHeadlessExecutor implements AgentExecutor {
           events,
           exitCode,
           durationMs: Date.now() - startedAt,
+          stdout: stdoutLines.join("\n"),
+          stderr: stderrTail,
+          toolCalls: events
+            .filter((event) => event.kind === "tool_call")
+            .map((event) => event.raw),
+          ...(conclusion === undefined ? {} : { conclusion }),
         });
       };
 
-      const child = spawn(this.command, ["headless", "--json", "-"], {
+      /** 用户取消时结束进程树并尽快结算。 */
+      const onAbort = (): void => {
+        cancelled = true;
+        killTree(child);
+        abortFallbackTimer = setTimeout(finish, 500);
+        abortFallbackTimer.unref?.();
+      };
+
+      if (task.signal?.aborted === true) {
+        cancelled = true;
+        finish();
+        return;
+      }
+
+      const useShell = process.platform === "win32";
+      if (useShell && /[&|<>^%!\r\n"]/.test(this.command)) {
+        stderrTail = "可执行命令路径包含非法 shell 元字符";
+        finish();
+        return;
+      }
+      const spawnCommand =
+        useShell && /\s/.test(this.command) ? `"${this.command}"` : this.command;
+
+      const child = spawn(spawnCommand, ["headless", "--json", "-"], {
         cwd: task.cwd,
         env: this.env,
-        shell: process.platform === "win32",
+        shell: useShell,
         windowsHide: true,
       });
 
-      const timer = setTimeout(() => {
+      task.signal?.addEventListener("abort", onAbort, { once: true });
+
+      timer = setTimeout(() => {
         timedOut = true;
         killTree(child);
         // kill 后 close 事件不一定可靠，兜底直接结算。
-        setTimeout(finish, 2_000);
+        timeoutFallbackTimer = setTimeout(finish, 2_000);
+        timeoutFallbackTimer.unref?.();
       }, task.timeoutMs ?? this.defaultTimeoutMs);
 
       const stdout = child.stdout;
       if (stdout) {
         const lines = createInterface({ input: stdout });
         lines.on("line", (line) => {
+          if (stdoutLines.length < 2_000) {
+            stdoutLines.push(line);
+          }
+
           const event = parseHeadlessEvent(line);
           if (event === null) return;
           events.push(event);
@@ -152,6 +199,7 @@ export class DshHeadlessExecutor implements AgentExecutor {
         finish();
       });
 
+      child.stdin?.on("error", () => undefined);
       child.stdin?.end(task.prompt, "utf8");
     });
   }
@@ -204,10 +252,12 @@ export function parseHeadlessEvent(
  */
 export function classifyHeadlessResult(input: {
   readonly timedOut: boolean;
+  readonly cancelled?: boolean;
   readonly text: string;
   readonly reasonKind: string;
   readonly exitCode: number | null;
 }): AgentOutcome {
+  if (input.cancelled === true) return "cancelled";
   if (input.timedOut) return "timed-out";
 
   const firstLine = (input.text.split(/\r?\n/u)[0] ?? "").trim();
@@ -217,6 +267,14 @@ export function classifyHeadlessResult(input: {
 
   if (input.reasonKind === "completed") return "done";
   return "failed";
+}
+
+/** 取回答的第一行非空文本，作为最终结论。 */
+function firstLine(text: string): string | undefined {
+  return text
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .find(Boolean);
 }
 
 /** 结束子进程；Windows 下要连同子进程树一起结束。 */

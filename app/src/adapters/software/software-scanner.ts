@@ -23,7 +23,18 @@ export interface SoftwareScanItem {
   readonly name: string;
   /** cli：命令行工具；app：GUI 或 COM 软件；program：已安装但未收录调用方式。 */
   readonly kind: "cli" | "app" | "program";
+  /** 是否检测到安装。 */
   readonly available: boolean;
+  /** 语义同 available，显式区分“已安装”。 */
+  readonly installed?: boolean;
+  /** 是否有版本探测方式。 */
+  readonly probeable?: boolean;
+  /** 是否有可声明的自动化能力。 */
+  readonly automationSupported?: boolean;
+  /** 声明动作里是否有当前宿主真正注册的执行器。 */
+  readonly executorRegistered?: boolean;
+  /** 结构化的能力定义；为空表示只有文字说明。 */
+  readonly actions?: readonly SoftwareAction[];
   /** 当前是否真的能调用。 */
   readonly callable: boolean;
   readonly command?: string;
@@ -45,6 +56,15 @@ export interface SoftwareScanItem {
   readonly connection?: SoftwareConnectionInfo;
 }
 
+/** 软件声明的结构化动作。 */
+export interface SoftwareAction {
+  readonly id: string;
+  /** 真实执行器标识，例如 windows-shell、chromium-headless。 */
+  readonly executor: string;
+  readonly risk: "low" | "medium" | "high";
+  readonly description?: string;
+}
+
 /** software-scanner 的结构化输出。 */
 export interface SoftwareScanResult {
   readonly schemaVersion: 1;
@@ -63,6 +83,8 @@ export interface SoftwareScanOptions {
   readonly includeUncallable?: boolean;
   /** 是否追加未收录的其他已安装程序；隐含 includeUncallable。 */
   readonly includeAll?: boolean;
+  /** 当前宿主真正注册的执行器；用于区分“理论上能调”和“现在能调”。 */
+  readonly registeredExecutors?: readonly string[];
 }
 
 /** 适配器选项。 */
@@ -71,6 +93,8 @@ export interface SoftwareScannerOptions {
   readonly entryPath?: string;
   /** 单项探测超时；默认 5 秒。 */
   readonly timeoutMs?: number;
+  /** 当前宿主真正注册的执行器；会追加到每次扫描参数里。 */
+  readonly registeredExecutors?: readonly string[];
   /** 测试注入：直接返回工具 stdout；参数为传给工具入口的完整 argv。 */
   readonly run?: (args: readonly string[]) => Promise<string>;
 }
@@ -84,12 +108,14 @@ export interface SoftwareScannerOptions {
 export class SoftwareScanner {
   private readonly entryPath: string | undefined;
   private readonly timeoutMs: number;
+  private readonly registeredExecutors: readonly string[];
   private readonly run: ((args: readonly string[]) => Promise<string>) | undefined;
 
   /** 创建适配器。 */
   constructor(options: SoftwareScannerOptions = {}) {
     this.entryPath = options.entryPath;
     this.timeoutMs = options.timeoutMs ?? 5_000;
+    this.registeredExecutors = options.registeredExecutors ?? [];
     this.run = options.run;
   }
 
@@ -119,6 +145,12 @@ export class SoftwareScanner {
       args.push("--all");
     } else if (options.includeUncallable === true) {
       args.push("--include-uncallable");
+    }
+
+    const executors = options.registeredExecutors ?? this.registeredExecutors;
+
+    if (executors.length > 0) {
+      args.push("--registered-executors", executors.join(","));
     }
 
     return args;
@@ -202,6 +234,21 @@ function parseItem(value: unknown, index: number): SoftwareScanItem {
     kind,
     available: value["available"],
     callable: value["callable"],
+    ...(typeof value["installed"] === "boolean"
+      ? { installed: value["installed"] }
+      : {}),
+    ...(typeof value["probeable"] === "boolean"
+      ? { probeable: value["probeable"] }
+      : {}),
+    ...(typeof value["automationSupported"] === "boolean"
+      ? { automationSupported: value["automationSupported"] }
+      : {}),
+    ...(typeof value["executorRegistered"] === "boolean"
+      ? { executorRegistered: value["executorRegistered"] }
+      : {}),
+    ...(Array.isArray(value["actions"])
+      ? { actions: value["actions"].flatMap(readAction) }
+      : {}),
     ...readString(value, "command"),
     ...readString(value, "path"),
     ...readString(value, "version"),
@@ -241,6 +288,34 @@ function readConnection(
         : {}),
     },
   };
+}
+
+/** 读取单个结构化动作；缺少关键字段时忽略。 */
+function readAction(value: unknown): readonly SoftwareAction[] {
+  if (!isRecord(value)) {
+    return [];
+  }
+
+  const id = value["id"];
+  const executor = value["executor"];
+  const risk = value["risk"];
+
+  if (
+    typeof id !== "string" ||
+    typeof executor !== "string" ||
+    (risk !== "low" && risk !== "medium" && risk !== "high")
+  ) {
+    return [];
+  }
+
+  return [
+    {
+      id,
+      executor,
+      risk,
+      ...readString(value, "description"),
+    },
+  ];
 }
 
 /** 读取可选字符串字段。 */

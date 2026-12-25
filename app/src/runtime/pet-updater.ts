@@ -12,7 +12,7 @@ import {
   writePetState,
   type PetInstall,
 } from "./pet-install.js";
-import { isPetVersionNewer, normalizePetVersion } from "./pet-version.js";
+import { isPetVersionNewer, isValidPetVersion, normalizePetVersion } from "./pet-version.js";
 
 /** GitHub Release 的稳定接口；可通过环境变量覆盖，便于镜像或测试。 */
 const DEFAULT_RELEASE_API = "https://api.github.com/repos/PC2005-cloud/dsh-pet/releases/latest";
@@ -176,18 +176,36 @@ async function fetchLatestRelease(env: NodeJS.ProcessEnv): Promise<PetRelease> {
   };
   const tag = typeof payload.tag_name === "string" ? payload.tag_name : "";
   const version = normalizePetVersion(tag);
-  if (!version) {
-    throw new Error("桌宠最新版本响应缺少 tag_name。");
+  if (!isValidPetVersion(version)) {
+    throw new Error(`桌宠最新版本响应的 tag_name 非法：${tag}`);
   }
 
   const asset = payload.assets?.find((item) => item.name === PET_ASSET_NAME);
   const assetUrl =
     typeof asset?.browser_download_url === "string" ? asset.browser_download_url : "";
-  if (!assetUrl) {
-    throw new Error(`桌宠 Release ${tag} 缺少资产 ${PET_ASSET_NAME}。`);
+  if (!assetUrl || !isAllowedDownloadUrl(assetUrl)) {
+    throw new Error(`桌宠 Release ${tag} 缺少合法资产地址 ${PET_ASSET_NAME}。`);
   }
 
   return { version, assetUrl };
+}
+
+/** 只允许 https（以及本机测试回环 http），防止 SSRF 与明文传输。 */
+function isAllowedDownloadUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "https:") {
+      return true;
+    }
+    return (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "127.0.0.1" ||
+        parsed.hostname === "localhost" ||
+        parsed.hostname === "::1")
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** 下载 zip 并根据目录结构放进 pending。 */
@@ -229,24 +247,53 @@ async function downloadAndStageUpdate(
   }
 }
 
-/** 流式下载，避免把几百 MB 的更新包一次性读进内存。 */
+/** 流式下载，避免把几百 MB 的更新包一次性读进内存；跨域重定向时剥离 Authorization。 */
 async function downloadFile(
   url: string,
   destination: string,
   env: NodeJS.ProcessEnv,
 ): Promise<void> {
-  const headers: Record<string, string> = { "User-Agent": "kotana-runtime" };
-  // 自定义镜像可能需要私有 token；默认的 GitHub 资产链接不需要。
-  const token = env.KOTANA_PET_GITHUB_TOKEN?.trim();
-  if (token) headers.Authorization = `Bearer ${token}`;
+  if (!isAllowedDownloadUrl(url)) {
+    throw new Error(`拒绝下载非法的桌宠更新地址：${url}`);
+  }
 
-  const response = await fetch(url, {
-    headers,
-    redirect: "follow",
-    signal: AbortSignal.timeout(10 * 60_000),
-  });
-  if (!response.ok || !response.body) {
-    throw new Error(`下载桌宠更新失败：HTTP ${response.status}`);
+  const initialOrigin = new URL(url).origin;
+  const token = env.KOTANA_PET_GITHUB_TOKEN?.trim();
+  let currentUrl = url;
+  let response: Response | undefined;
+
+  for (let hop = 0; hop < 5; hop += 1) {
+    const headers: Record<string, string> = { "User-Agent": "kotana-runtime" };
+    // 仅在同源时附带 token，避免 302 跳转到第三方存储时泄露 GitHub Token。
+    if (token && new URL(currentUrl).origin === initialOrigin) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    const res = await fetch(currentUrl, {
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(10 * 60_000),
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      if (!location) {
+        throw new Error(`下载桌宠更新重定向缺少 Location：HTTP ${res.status}`);
+      }
+      const nextUrl = new URL(location, currentUrl).toString();
+      if (!isAllowedDownloadUrl(nextUrl)) {
+        throw new Error(`拒绝跳转到非法的桌宠更新地址：${nextUrl}`);
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    response = res;
+    break;
+  }
+
+  if (!response || !response.ok || !response.body) {
+    throw new Error(`下载桌宠更新失败：HTTP ${response?.status ?? "redirect_limit"}`);
   }
 
   await mkdir(dirname(destination), { recursive: true });

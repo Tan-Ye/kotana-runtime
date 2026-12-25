@@ -6,7 +6,7 @@ import type { RuntimeState } from "../../domain/runtime-state.js";
 import type { Task, TaskStatus } from "../../domain/task.js";
 import { loadRuntimeConfig } from "../../runtime/config.js";
 import type { RuntimeStateStore } from "../../ports/runtime-state-store.js";
-import { FileWriteQueue } from "persistent-memory";
+import { FileWriteQueue } from "persistent-memory/adapters";
 
 /** 运行状态文件使用的当前数据格式版本。 */
 const RUNTIME_STATE_SCHEMA_VERSION = 1;

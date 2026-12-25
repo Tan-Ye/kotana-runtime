@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(here, "..");
 const repoRoot = resolve(appRoot, "..");
-const sourceRoot = join(repoRoot, "dsh-pet-main", "dsh-pet");
+const sourceRoot = join(repoRoot, "surfaces", "dsh-pet-main", "dsh-pet");
 const sourceConfig = join(repoRoot, "pet.source.json");
 const cacheRoot = join(repoRoot, ".cache", "pet");
 const distApp = join(sourceRoot, "dist-app", "win-unpacked");
@@ -104,8 +104,9 @@ async function fetchSource() {
     throw new Error(`桌宠源码压缩包结构异常：${archive}`);
   }
 
-  await rm(join(repoRoot, "dsh-pet-main"), { recursive: true, force: true });
-  await rename(extractedRepo, join(repoRoot, "dsh-pet-main"));
+  await mkdir(join(repoRoot, "surfaces"), { recursive: true });
+  await rm(join(repoRoot, "surfaces", "dsh-pet-main"), { recursive: true, force: true });
+  await rename(extractedRepo, join(repoRoot, "surfaces", "dsh-pet-main"));
   console.log(`桌宠源码已准备：${sourceRoot}`);
 }
 
@@ -429,6 +430,51 @@ async function ensureKotanaRuntimeStateFix() {
   return true;
 }
 
+/** tray.js 中出现这段标记就说明桌宠托盘关闭补丁已经打过。 */
+const KOTANA_TRAY_FIX_MARKER = "KOTANA_PET_TRAY";
+
+/**
+ * 给 dsh-pet 托盘补丁：Kotana 拉起桌宠时不再创建桌宠自己的系统托盘。
+ *
+ * Kotana 已有统一托盘；两个托盘图标会重复。Kotana 在 `pet-launcher` 里注入
+ * `KOTANA_PET_TRAY=0`，这里让 `buildMenu()` 直接返回 null（官方约定的“无托盘”）。
+ *
+ * @returns 是否修改了源码；修改后必须重新打包。
+ */
+async function ensureKotanaTrayFix() {
+  const file = join(sourceRoot, "runtime", "electron-helper", "main", "tray.js");
+  if (!existsSync(file)) {
+    throw new Error(`找不到 dsh-pet 托盘源码：${file}`);
+  }
+
+  const source = await readFile(file, "utf8");
+  if (source.includes(KOTANA_TRAY_FIX_MARKER)) {
+    return false;
+  }
+
+  const anchor = [
+    "  async function buildMenu() {",
+    "    const resp = await hostRequest('GET', petRoute + '/config');",
+  ].join("\n");
+  if (!source.includes(anchor)) {
+    throw new Error(
+      "dsh-pet 托盘结构已变化，无法自动打托盘关闭补丁；请更新 app/scripts/pet.mjs。",
+    );
+  }
+
+  const patch = [
+    anchor,
+    "    // KOTANA_PET_TRAY：Kotana 自带托盘时，桌宠不再创建自己的系统托盘图标。",
+    "    if (process.env.KOTANA_PET_TRAY === '0') return null;",
+  ].join("\n");
+
+  await writeFile(file, source.replace(anchor, patch), "utf8");
+  // 源码变了，旧 dist 不能再用；版本标记删掉后必定重新打包。
+  await rm(distMarker, { force: true });
+  console.log("已给 dsh-pet 打上托盘关闭补丁。");
+  return true;
+}
+
 /** 运行外部命令并继承输出。 */
 async function run(command, args, cwd, options = {}) {
   await new Promise((resolvePromise, reject) => {
@@ -451,6 +497,7 @@ async function build(force) {
   const patched = await ensureAsarAssetReadFix();
   const menuPatched = await ensureKotanaTopMenuFix();
   const runtimePatched = await ensureKotanaRuntimeStateFix();
+  const trayPatched = await ensureKotanaTrayFix();
 
   const version = await readSourceVersion();
   const builtVersion = await readMarker(distMarker);
@@ -460,6 +507,7 @@ async function build(force) {
     !patched &&
     !menuPatched &&
     !runtimePatched &&
+    !trayPatched &&
     builtVersion === version &&
     isValidApp(distApp)
   ) {
@@ -501,7 +549,7 @@ async function build(force) {
   // 定制标记随安装目录一起复制：在线更新看到它就跳过上游版本，避免覆盖菜单补丁。
   await writeFile(
     join(distApp, "kotana-patches.json"),
-    `${JSON.stringify({ menu: "web-console-top-level" }, null, 2)}\n`,
+    `${JSON.stringify({ menu: "web-console-top-level", tray: "kotana-only" }, null, 2)}\n`,
     "utf8",
   );
 

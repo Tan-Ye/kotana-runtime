@@ -5,7 +5,7 @@
  * `--status` 输出一段 JSON。这里全部用 execFile 同步语义实现，不引入 HTTP。
  *
  * 采集器是独立项目，Kotana 只负责控制、不参与构建：exe 路径按
- * exePath > KOTANA_COLLECTOR_EXE > `<dataDir>/tools/collector/BehaviorCollector.exe` 解析。
+ * exePath > KOTANA_COLLECTOR_EXE 解析，不从运行数据目录猜工具位置。
  *
  * 采集器 0.3.0 起支持多实例：所有命令都可以带 `--data-dir <绝对路径>` 指向具体实例。
  * 显式配置了采集器数据目录（collectorDataDir / KOTANA_COLLECTOR_DATA_DIR）时，
@@ -23,10 +23,8 @@ const NOT_RUNNING_STATUS: Omit<CollectorStatus, "paused" | "dataDir" | "dbPath">
 };
 
 export interface CollectorProcessOptions {
-  /** 采集器 exe 路径；不传时按 KOTANA_COLLECTOR_EXE → `<dataDir>/tools/collector/` 解析。 */
+  /** 采集器 exe 路径；不传时按 KOTANA_COLLECTOR_EXE 解析。 */
   readonly exePath?: string;
-  /** 数据目录；用于定位 `<dataDir>/tools/collector/BehaviorCollector.exe`。 */
-  readonly dataDir?: string;
   /** 采集器实例数据目录；配置后所有命令都带 `--data-dir`，不配置时用采集器程序级默认实例。 */
   readonly collectorDataDir?: string;
   /** 采集器进程的工作目录（它按这个目录找 config.json）。 */
@@ -47,8 +45,8 @@ export type CollectorRun = (args: readonly string[]) => Promise<{
 /**
  * 解析采集器 exe 路径。
  *
- * 优先级：显式 exePath > KOTANA_COLLECTOR_EXE > `<dataDir>/tools/collector/BehaviorCollector.exe`。
- * 三条都没有时直接报错，不去猜兄弟仓库的位置。
+ * 优先级：显式 exePath > KOTANA_COLLECTOR_EXE。
+ * 两条都没有时直接报错，不去猜数据目录或兄弟仓库的位置。
  */
 function resolveExePath(options: CollectorProcessOptions): string {
   const explicit = options.exePath?.trim() || process.env.KOTANA_COLLECTOR_EXE?.trim();
@@ -56,10 +54,7 @@ function resolveExePath(options: CollectorProcessOptions): string {
     // 必须绝对化：start() 会把它和 dirname 一起交给 spawn，相对路径会按子进程 cwd 再解析一次。
     return path.resolve(explicit);
   }
-  if (options.dataDir !== undefined) {
-    return path.join(options.dataDir, "tools", "collector", "BehaviorCollector.exe");
-  }
-  throw new Error("采集器路径未配置：请提供 exePath、KOTANA_COLLECTOR_EXE 或 dataDir。");
+  throw new Error("采集器路径未配置：请提供 exePath 或 KOTANA_COLLECTOR_EXE。");
 }
 
 /**

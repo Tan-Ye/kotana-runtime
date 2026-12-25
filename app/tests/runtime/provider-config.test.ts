@@ -89,7 +89,7 @@ describe("Provider 配置", () => {
     [
       "baseUrl",
       { provider: "fake", baseUrl: "not-a-url", timeoutMs: 1 },
-      "有效的绝对 URL",
+      "有效的绝对地址",
     ],
     [
       "apiKey",

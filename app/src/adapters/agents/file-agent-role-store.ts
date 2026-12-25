@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import type { AgentRoleAssignment } from "../../domain/agent-role.js";
 import type { AgentRoleStore } from "../../ports/agent-role-store.js";
 import { loadRuntimeConfig } from "../../runtime/config.js";
-import { FileWriteQueue } from "persistent-memory";
+import { FileWriteQueue } from "persistent-memory/adapters";
 
 /** agent 岗位文件使用的数据格式版本。 */
 const AGENT_ROLES_SCHEMA_VERSION = 1;

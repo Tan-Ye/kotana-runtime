@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CliArgumentError, parseCliArgs } from "../src/cli/options.js";
-import { consumeRuntimeStream } from "../src/cli/main.js";
+import { consumeRuntimeStream } from "../src/cli/format.js";
 import type { RuntimeStreamEvent } from "../src/application/runtime-service.js";
 
 describe("本地 CLI 参数", () => {
@@ -11,6 +11,7 @@ describe("本地 CLI 参数", () => {
       help: false,
     });
     expect(parseCliArgs(["--help"]).help).toBe(true);
+    expect(parseCliArgs(["--no-pet"]).noPet).toBe(true);
     expect(parseCliArgs(["--work-dir", "D:/code-tasks"]).workDir).toBe("D:/code-tasks");
     expect(parseCliArgs(["--work-dir=D:/code-tasks"]).workDir).toBe("D:/code-tasks");
   });

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -88,6 +88,9 @@ export async function startPet(options: StartPetOptions): Promise<RunningPet> {
   const runtimeFile = petRuntimeFile(options.dataDir);
   const logFile = join(petHome, "dsh-pet", "logs.txt");
   const launcherLog = join(options.dataDir, "pet", "launcher.log");
+  // 桌宠的 Chromium 单实例锁与缓存统一放在 Kotana 数据目录；退出清理时用
+  // 这个路径识别哪些 dsh-pet.exe 是本次 Kotana 拉起的。
+  const profileDir = join(options.dataDir, "pet", "profile");
 
   const saved = readRuntimeState(runtimeFile);
   if (saved) {
@@ -106,6 +109,8 @@ export async function startPet(options: StartPetOptions): Promise<RunningPet> {
         token,
         dataDir: options.dataDir,
         runtimeFile,
+        installExe: options.install.exe,
+        profileDir,
         log: options.log,
         onFatal: options.onFatal,
         child: undefined,
@@ -118,6 +123,10 @@ export async function startPet(options: StartPetOptions): Promise<RunningPet> {
     removeRuntimeState(runtimeFile);
   }
 
+  // dsh-pet 退出时可能已经换过主进程（父进程先走、窗口进程仍留着），
+  // 仅靠记录里的 pid 会漏掉子进程；按 Kotana 专用 profile 再兜底清理一次。
+  await killManagedPetProcesses(options.install.exe, profileDir);
+
   await mkdir(dirname(launcherLog), { recursive: true });
   // Electron 的 Chromium 缓存与单实例锁放到 Kotana 数据目录，避免污染用户 Profile，
   // 也避免与用户手动启动的 dsh-pet 抢同一个锁文件。
@@ -126,7 +135,6 @@ export async function startPet(options: StartPetOptions): Promise<RunningPet> {
   const localAppData = join(appData, "Local");
   // Electron 在 Windows 上按系统已知目录定位 userData，未必跟随 APPDATA 环境变量；
   // 显式传 --user-data-dir 才能真正把单实例锁和缓存关进 Kotana 数据目录。
-  const profileDir = join(options.dataDir, "pet", "profile");
   await mkdir(profileDir, { recursive: true });
   await mkdir(roaming, { recursive: true });
   await mkdir(localAppData, { recursive: true });
@@ -136,6 +144,8 @@ export async function startPet(options: StartPetOptions): Promise<RunningPet> {
     DSH_HOME: petHome,
     APPDATA: roaming,
     LOCALAPPDATA: localAppData,
+    // Kotana 已有自己的托盘；桌宠由 Kotana 拉起的进程不再创建第二个托盘图标。
+    KOTANA_PET_TRAY: "0",
   };
   delete childEnv.ELECTRON_RUN_AS_NODE;
 
@@ -209,6 +219,8 @@ export async function startPet(options: StartPetOptions): Promise<RunningPet> {
     token,
     dataDir: options.dataDir,
     runtimeFile,
+    installExe: options.install.exe,
+    profileDir,
     log: options.log,
     onFatal: options.onFatal,
     child: attempt.child,
@@ -348,6 +360,10 @@ function createRunningPet(options: {
   readonly token: string | undefined;
   readonly dataDir: string;
   readonly runtimeFile: string;
+  /** 桌宠可执行文件；用于按镜像路径兜底识别残留进程。 */
+  readonly installExe: string;
+  /** Kotana 专用 Chromium profile；判断进程是否属于本次 Kotana。 */
+  readonly profileDir: string;
   readonly log: StartPetOptions["log"];
   readonly onFatal: StartPetOptions["onFatal"];
   readonly child: ChildProcess | undefined;
@@ -399,6 +415,9 @@ function createRunningPet(options: {
       stopping = true;
       if (healthTimer) clearInterval(healthTimer);
       await killProcessTree(options.pid);
+      // dsh-pet 可能已经切换过主进程：记录里的 pid 不在了，但 Kotana
+      // 专用 profile 对应的窗口进程还活着。按镜像路径和命令行再清一次。
+      await killManagedPetProcesses(options.installExe, options.profileDir);
       removeRuntimeState(options.runtimeFile);
       await rm(join(options.dataDir, "pet", "runtime.json"), { force: true }).catch(() => undefined);
     },
@@ -436,6 +455,97 @@ async function killProcessTree(pid: number): Promise<void> {
       }
       resolvePromise();
     });
+  });
+}
+
+/** Windows 进程信息；字段可能为 null。 */
+interface WindowsProcessInfo {
+  readonly ProcessId?: number;
+  readonly ExecutablePath?: string | null;
+  readonly CommandLine?: string | null;
+}
+
+/**
+ * 按镜像路径与 Kotana 专用 profile 清理残留桌宠进程。
+ *
+ * dsh-pet 是 Electron 应用，主进程退出后可能留下同一 profile 的窗口进程；
+ * 只按记下的 pid 结束会漏掉它们。这里用一次系统进程查询做兜底，且只匹配
+ * 本次 Kotana 的 exe 或 `--user-data-dir=<dataDir>/pet/profile`，不会误杀
+ * 用户手动启动的其它桌宠实例。
+ */
+async function killManagedPetProcesses(
+  installExe: string,
+  profileDir: string,
+): Promise<void> {
+  const pids = await findManagedPetProcessIds(installExe, profileDir);
+  for (const pid of pids) {
+    await killProcessTree(pid);
+  }
+}
+
+/** 查询属于本次 Kotana 的 dsh-pet 进程号。 */
+async function findManagedPetProcessIds(
+  installExe: string,
+  profileDir: string,
+): Promise<number[]> {
+  const script = [
+    "$items = Get-CimInstance Win32_Process -Filter \"Name='dsh-pet.exe'\" |",
+    "Select-Object ProcessId, ExecutablePath, CommandLine;",
+    "if ($null -eq $items) { '[]' } else { ConvertTo-Json -InputObject @($items) -Compress }",
+  ].join(" ");
+
+  const output = await runPowerShell(script);
+  if (!output.trim()) return [];
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(output.trim());
+  } catch {
+    return [];
+  }
+
+  const items = Array.isArray(parsed) ? parsed : [parsed];
+  const marker = `--user-data-dir=${profileDir}`.toLowerCase();
+  const result: number[] = [];
+
+  for (const item of items) {
+    if (typeof item !== "object" || item === null) continue;
+    const info = item as WindowsProcessInfo;
+    const pid = info.ProcessId;
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) continue;
+    if (pid === process.pid) continue;
+
+    const executable = typeof info.ExecutablePath === "string" ? info.ExecutablePath : "";
+    const commandLine = typeof info.CommandLine === "string" ? info.CommandLine : "";
+    if (
+      (executable !== "" && sameWindowsPath(executable, installExe)) ||
+      commandLine.toLowerCase().includes(marker)
+    ) {
+      result.push(pid);
+    }
+  }
+
+  return result;
+}
+
+/** 忽略大小写与斜杠方向比较 Windows 路径。 */
+function sameWindowsPath(left: string, right: string): boolean {
+  const normalize = (value: string): string =>
+    value.replace(/[\\/]+/gu, "\\").replace(/\\+$/u, "").toLowerCase();
+  return normalize(left) === normalize(right);
+}
+
+/** 执行一次 PowerShell 查询；失败时返回空字符串。 */
+function runPowerShell(script: string): Promise<string> {
+  return new Promise((resolvePromise) => {
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      { timeout: 5_000, windowsHide: true, maxBuffer: 1024 * 1024 },
+      (error, stdout) => {
+        resolvePromise(error ? "" : String(stdout));
+      },
+    );
   });
 }
 

@@ -52,6 +52,31 @@ export interface AgentScanResult {
   readonly items: readonly AgentScanItem[];
 }
 
+/** 执行者健康状态；与 agent-scanner 工具保持一致。 */
+export type AgentHealthState =
+  | "healthy"
+  | "not-installed"
+  | "needs-login"
+  | "not-invokable"
+  | "version-incompatible"
+  | "error";
+
+/** 单个执行者的健康结论。 */
+export interface AgentHealthItem extends AgentScanItem {
+  readonly state: AgentHealthState;
+  readonly healthy: boolean;
+  readonly detail: string;
+  readonly hints?: readonly string[];
+  readonly checkedAt: string;
+}
+
+/** 健康巡检结果。 */
+export interface AgentHealthResult {
+  readonly schemaVersion: 1;
+  readonly checkedAt: string;
+  readonly items: readonly AgentHealthItem[];
+}
+
 /** 一次真实调用的结果。 */
 export interface AgentInvokeResult {
   readonly schemaVersion: 1;
@@ -75,6 +100,8 @@ export interface AgentScannerOptions {
   readonly entryPath?: string;
   /** 单项探测超时；默认 2 秒。 */
   readonly timeoutMs?: number;
+  /** 扫描前追加到 PATH 的目录；用于 Kotana 私有 tools 目录，不修改全局 PATH。 */
+  readonly pathPrepend?: readonly string[];
   /** 测试注入：直接返回工具 stdout。 */
   readonly run?: () => Promise<string>;
   /** 测试注入：直接返回真实调用工具的 stdout。 */
@@ -90,20 +117,42 @@ export interface AgentScannerOptions {
 export class AgentScanner {
   private readonly entryPath: string | undefined;
   private readonly timeoutMs: number;
+  private readonly pathPrepend: readonly string[];
   private readonly run: (() => Promise<string>) | undefined;
   private readonly runInvoke: ((id: string, text: string) => Promise<string>) | undefined;
 
   constructor(options: AgentScannerOptions = {}) {
     this.entryPath = options.entryPath;
     this.timeoutMs = options.timeoutMs ?? 2_000;
+    this.pathPrepend = options.pathPrepend ?? [];
     this.run = options.run;
     this.runInvoke = options.runInvoke;
   }
 
-  /** 检测本机可用 agent。 */
-  async scan(): Promise<AgentScanResult> {
-    const stdout = this.run === undefined ? await this.runTool() : await this.run();
+  /**
+   * 检测本机可用 agent。
+   *
+   * `pathPrepend` 只作用于本次子进程，用于 Kotana 私有安装目录或用户指定的
+   * 已有安装路径；不会修改全局 PATH。
+   */
+  async scan(options: { pathPrepend?: readonly string[] } = {}): Promise<AgentScanResult> {
+    const stdout =
+      this.run === undefined
+        ? await this.runTool(options.pathPrepend ?? [])
+        : await this.run();
     return parseAgentScanResult(stdout);
+  }
+
+  /**
+   * 巡检 agent 健康状态。
+   *
+   * 只检查安装、连接、可调用性与版本，不发起模型对话。
+   */
+  async health(
+    options: { pathPrepend?: readonly string[] } = {},
+  ): Promise<AgentHealthResult> {
+    const stdout = await this.runHealthTool(options.pathPrepend ?? []);
+    return parseAgentHealthResult(stdout);
   }
 
   /**
@@ -114,20 +163,24 @@ export class AgentScanner {
    */
   async invoke(
     id: string,
-    options: { text?: string; timeoutMs?: number } = {},
+    options: {
+      text?: string;
+      timeoutMs?: number;
+      pathPrepend?: readonly string[];
+    } = {},
   ): Promise<AgentInvokeResult> {
     const text = options.text?.trim() ? options.text.trim() : DEFAULT_INVOKE_TEXT;
     const timeoutMs = options.timeoutMs ?? DEFAULT_INVOKE_TIMEOUT_MS;
     const stdout =
       this.runInvoke === undefined
-        ? await this.runInvokeTool(id, text, timeoutMs)
+        ? await this.runInvokeTool(id, text, timeoutMs, options.pathPrepend ?? [])
         : await this.runInvoke(id, text);
 
     return parseAgentInvokeResult(stdout);
   }
 
   /** 调用独立工具并取 stdout。 */
-  private async runTool(): Promise<string> {
+  private async runTool(extraPathPrepend: readonly string[]): Promise<string> {
     const args = [
       resolveEntry(this.entryPath),
       "scan",
@@ -142,6 +195,7 @@ export class AgentScanner {
         windowsHide: true,
         encoding: "utf8",
         maxBuffer: 10 * 1024 * 1024,
+        env: this.childEnv(extraPathPrepend),
       });
       return stdout;
     } catch (error) {
@@ -154,11 +208,50 @@ export class AgentScanner {
     }
   }
 
+  /** 调用独立工具巡检健康状态。 */
+  private async runHealthTool(extraPathPrepend: readonly string[]): Promise<string> {
+    const args = [
+      resolveEntry(this.entryPath),
+      "health",
+      "--json",
+      "--timeout",
+      String(this.timeoutMs),
+    ];
+
+    try {
+      const { stdout } = await execFileAsync(process.execPath, args, {
+        timeout: this.timeoutMs + 10_000,
+        windowsHide: true,
+        encoding: "utf8",
+        maxBuffer: 10 * 1024 * 1024,
+        env: this.childEnv(extraPathPrepend),
+      });
+      return stdout;
+    } catch (error) {
+      const stderr =
+        typeof error === "object" && error !== null && "stderr" in error
+          ? String((error as { stderr?: unknown }).stderr ?? "").trim()
+          : "";
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`agent-scanner 健康巡检失败：${stderr || message}`);
+    }
+  }
+
+  /** 子进程环境：本次调用额外目录优先，其次实例默认目录。 */
+  private childEnv(extraPathPrepend: readonly string[]): NodeJS.ProcessEnv {
+    return childEnvWithPath(
+      process.env,
+      [...extraPathPrepend, ...this.pathPrepend],
+      process.platform,
+    );
+  }
+
   /** 调用独立工具执行一次真实对话。 */
   private async runInvokeTool(
     id: string,
     text: string,
     timeoutMs: number,
+    extraPathPrepend: readonly string[],
   ): Promise<string> {
     const args = [
       resolveEntry(this.entryPath),
@@ -178,6 +271,7 @@ export class AgentScanner {
         windowsHide: true,
         encoding: "utf8",
         maxBuffer: 10 * 1024 * 1024,
+        env: this.childEnv(extraPathPrepend),
       });
       return stdout;
     } catch (error) {
@@ -214,6 +308,76 @@ export function parseAgentScanResult(text: string): AgentScanResult {
     platform: typeof platform === "string" ? platform : "unknown",
     items: parsed["items"].map(parseItem),
   };
+}
+
+/** 解析并校验健康巡检输出。 */
+export function parseAgentHealthResult(text: string): AgentHealthResult {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("agent-scanner health 输出不是有效 JSON");
+  }
+
+  if (
+    !isRecord(parsed) ||
+    parsed["schemaVersion"] !== 1 ||
+    !Array.isArray(parsed["items"])
+  ) {
+    throw new Error("agent-scanner health 输出格式无效：缺少 schemaVersion=1 或 items");
+  }
+
+  const checkedAt =
+    typeof parsed["checkedAt"] === "string"
+      ? parsed["checkedAt"]
+      : new Date().toISOString();
+
+  return {
+    schemaVersion: 1,
+    checkedAt,
+    items: parsed["items"].map((value, index) => parseHealthItem(value, index, checkedAt)),
+  };
+}
+
+/** 解析单个健康条目；状态字段无效时直接把坏数据报出来。 */
+function parseHealthItem(
+  value: unknown,
+  index: number,
+  fallbackCheckedAt: string,
+): AgentHealthItem {
+  const item = parseItem(value, index);
+  const record = value as Record<string, unknown>;
+  const state = record["state"];
+
+  if (!isHealthState(state) || typeof record["healthy"] !== "boolean") {
+    throw new Error(`agent-scanner health 第 ${index + 1} 项缺少有效的 state/healthy`);
+  }
+
+  const detail = record["detail"];
+  const checkedAt = record["checkedAt"];
+  const hints = readStringArray(record, "hints")["hints"];
+
+  return {
+    ...item,
+    state,
+    healthy: record["healthy"],
+    detail: typeof detail === "string" ? detail : "",
+    ...(hints === undefined ? {} : { hints }),
+    checkedAt: typeof checkedAt === "string" ? checkedAt : fallbackCheckedAt,
+  };
+}
+
+/** 判断未知值是否是健康状态。 */
+function isHealthState(value: unknown): value is AgentHealthState {
+  return (
+    value === "healthy" ||
+    value === "not-installed" ||
+    value === "needs-login" ||
+    value === "not-invokable" ||
+    value === "version-incompatible" ||
+    value === "error"
+  );
 }
 
 /** 解析并校验真实调用输出。 */
@@ -358,6 +522,34 @@ function readStringArray(
   }
 
   return { [key]: field.filter((item): item is string => typeof item === "string") };
+}
+
+/**
+ * 构造子进程环境：把本次要追加的目录放到 PATH 前面。
+ *
+ * 只影响 agent-scanner 子进程，不修改 Kotana 自身或系统全局 PATH。
+ */
+function childEnvWithPath(
+  baseEnv: NodeJS.ProcessEnv,
+  dirs: readonly string[],
+  platform: NodeJS.Platform,
+): NodeJS.ProcessEnv {
+  const cleaned = dirs.map((item) => item.trim()).filter(Boolean);
+
+  if (cleaned.length === 0) {
+    return baseEnv;
+  }
+
+  const separator = platform === "win32" ? ";" : ":";
+  const current = baseEnv["PATH"] ?? baseEnv["Path"] ?? "";
+  const merged = [...cleaned, current].filter(Boolean).join(separator);
+
+  return {
+    ...baseEnv,
+    PATH: merged,
+    // Windows 环境变量大小写不敏感，但普通对象传参时两种写法都可能被读取。
+    ...(platform === "win32" ? { Path: merged } : {}),
+  };
 }
 
 /** 解析 workspace 包入口。 */

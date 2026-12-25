@@ -93,7 +93,7 @@ export function resolveRepoRoot(env: NodeJS.ProcessEnv = process.env): string {
   for (const start of starts) {
     let current = resolve(start);
     for (let depth = 0; depth < 8; depth += 1) {
-      if (existsSync(join(current, "dsh-pet-main", "dsh-pet", "package.json"))) {
+      if (existsSync(join(current, "surfaces", "dsh-pet-main", "dsh-pet", "package.json"))) {
         return current;
       }
       const parent = dirname(current);
@@ -119,7 +119,7 @@ export function resolveDevelopmentPet(env: NodeJS.ProcessEnv = process.env): Pet
 
   const sourceDir =
     env.KOTANA_PET_SOURCE_DIR?.trim() ||
-    join(resolveRepoRoot(env), "dsh-pet-main", "dsh-pet");
+    join(resolveRepoRoot(env), "surfaces", "dsh-pet-main", "dsh-pet");
 
   if (!existsSync(join(sourceDir, "package.json"))) {
     throw new PetStartupError(

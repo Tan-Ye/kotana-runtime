@@ -7,12 +7,20 @@ import {
   WebConsoleProcess,
   type WebConsoleStatus,
 } from "../adapters/web-console/web-console-process.js";
-import { createRuntime } from "../runtime/create-runtime.js";
+import { createRuntime, type RuntimeComponents } from "../runtime/create-runtime.js";
 import { createWebConsoleService } from "../runtime/web-console-service.js";
+import {
+  CallbackProactiveChannel,
+  PetBubbleChannel,
+  SystemNotificationChannel,
+  WebInboxChannel,
+} from "companion-presence/adapters";
+import { publishProactiveToSession } from "../adapters/companion/web-session-inbox.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
 import {
   startControlServer,
   type ControlStatusPayload,
+  type PetControlStatus,
   type QqBindStatus,
   type QqControlStatus,
   type RunningControlServer,
@@ -22,6 +30,12 @@ import { loadDotEnv } from "../runtime/dotenv.js";
 import { acquireInstanceLock } from "../runtime/instance-lock.js";
 import { PetMenuClient } from "../runtime/pet-menu-client.js";
 import { PetRuntime } from "../runtime/pet-runtime.js";
+import { loadPetAutostart } from "../runtime/settings.js";
+import { formatSelfCheckReport } from "runtime-doctor";
+import {
+  createChannelMessageHandler,
+  createWebChatHandler,
+} from "./message-handler.js";
 import { parseCliArgs, RUN_HELP } from "./options.js";
 
 /** 无头模式日志级别。 */
@@ -50,21 +64,98 @@ export async function runHeadless(
   loadDotEnv({ path: options.envFile });
 
   const config = loadRuntimeConfig();
-  const runtime = createRuntime({
+  let qq: QqChannelProcess | undefined;
+  let petRuntime: PetRuntime | undefined;
+  let webConsole: WebConsoleProcess | undefined;
+  let runtime: RuntimeComponents;
+  runtime = createRuntime({
     config,
     ...(options.workDir === undefined ? {} : { stewardWorkDir: options.workDir }),
+    proactiveChannels: [
+      new CallbackProactiveChannel({
+        id: "qq",
+        isAvailable: () => qq?.status().state === "connected",
+        send: async (text) => {
+          if (qq === undefined) {
+            throw new Error("QQ 通道尚未初始化");
+          }
+          await qq.sendOwner(text);
+        },
+      }),
+      new PetBubbleChannel({ getPort: () => petRuntime?.port }),
+      new WebInboxChannel({
+        isAvailable: async () =>
+          (await webConsole?.status().catch(() => undefined))?.running ?? false,
+        publish: (message) =>
+          publishProactiveToSession(runtime, message.text, message.createdAt),
+      }),
+      new SystemNotificationChannel(),
+    ],
   });
+  // 设置中心 Agents 页与能力视图共用 Runtime 内的同一份 agent 状态服务。
+  const agentsService = runtime.agentsService;
   // 单实例：启动器与命令行共用同一把锁，第二个进程直接退出。
   const instanceLock = await acquireInstanceLock({ dataDir: config.dataDir });
   const log = createHeadlessLogger(config.dataDir);
+  // 启动自检必须在拉起桌宠、QQ 与控制接口之前完成：阻塞项失败直接退出，
+  // 非阻塞项失败只记录多行可操作报告，Runtime 继续运行以便值班台展示。
+  const selfCheck = await runtime.selfCheckService.run().catch((error: unknown) => {
+    log(
+      "warn",
+      `启动自检未完成：${error instanceof Error ? error.message : String(error)}`,
+    );
+    return null;
+  });
 
-  let petRuntime: PetRuntime | undefined;
+  if (selfCheck !== null) {
+    const report = formatSelfCheckReport(selfCheck);
+
+    if (selfCheck.overall === "fail") {
+      log("error", report);
+    } else if (selfCheck.overall === "warn") {
+      log("warn", report);
+    } else {
+      log("info", report);
+    }
+
+    if (selfCheck.blocking) {
+      log("error", "存在阻塞项失败，Kotana 将退出；请按自检建议处理后重新启动。");
+      await instanceLock.release();
+      process.exitCode = 1;
+      return;
+    }
+  }
+  // 启动时做一次执行者健康巡检；结果写入 Agents 状态，失败不阻塞常驻进程。
+  void agentsService.checkHealth().catch((error: unknown) => {
+    log(
+      "warn",
+      `执行者健康巡检失败：${error instanceof Error ? error.message : String(error)}`,
+    );
+  });
+  // 拿到锁后再清理上次遗留审批，避免第二个进程把正在运行的 pending 标过期。
+  await runtime.approvalService.expireAll("recovered").catch((error: unknown) => {
+    log(
+      "warn",
+      `清理上次遗留审批失败：${error instanceof Error ? error.message : String(error)}`,
+    );
+    return 0;
+  });
+
   let petMenu: PetMenuClient | undefined;
-  let qq: QqChannelProcess | undefined;
-  let webConsole: WebConsoleProcess | undefined;
+  // 桌宠是否随 Kotana 启动来自 config.json；即时的启动/停止只影响本次进程。
+  // 配置文件损坏时必须在退出前释放单实例锁，避免残留锁文件阻塞下次启动。
+  let petAutostart: boolean;
+  try {
+    petAutostart = loadPetAutostart(config.dataDir);
+  } catch (error) {
+    await instanceLock.release().catch(() => undefined);
+    throw error;
+  }
   let control: RunningControlServer | undefined;
   // 用持有对象保存路由，避免 TypeScript 对闭包内赋值的控制流收窄误判。
   const qqState: { router: ChannelRouter | null } = { router: null };
+  // QQ 只是另一个输入窗口：消息处理与 CLI 共用，会话由入站消息自动接入。
+  const handleQqMessage = createChannelMessageHandler(runtime, "qq");
 
   let resolveStop: ((code: number) => void) | undefined;
   const stopPromise = new Promise<number>((resolvePromise) => {
@@ -97,6 +188,7 @@ export async function runHeadless(
   const handleWebMenuClick = async (): Promise<void> => {
     if (webMenuBusy || webConsole === undefined) return;
     webMenuBusy = true;
+    await runtime.proactiveService.recordActivity("pet").catch(() => undefined);
 
     try {
       const status = await webConsole.status();
@@ -127,13 +219,13 @@ export async function runHeadless(
 
     const router = new ChannelRouter({
       channel: qq,
-      runtimeService: runtime.runtimeService,
-      sessionService: runtime.sessionService,
+      handleMessage: handleQqMessage,
       log: (level, message) => {
         if (level !== "info") {
-          log(level, `[qq] ${message}`);
+          log(level, `QQ：${message}`);
         }
       },
+      approvals: runtime.approvalService,
     });
     await router.start();
     qqState.router = router;
@@ -175,6 +267,51 @@ export async function runHeadless(
     ...(status.pid === undefined ? {} : { pid: status.pid }),
     exePath: status.exePath,
   });
+
+  /** 桌宠控制状态：enabled 表示随 Kotana 启动的偏好，running 表示本次进程。 */
+  const readPetStatus = (): PetControlStatus => ({
+    enabled: petAutostart,
+    running: petRuntime?.port !== undefined,
+    ...(petRuntime?.port === undefined ? {} : { port: petRuntime.port }),
+  });
+
+  /** 创建并注册桌宠菜单；重复调用先注销旧客户端，避免端口失效后残留。 */
+  const startPetMenu = async (): Promise<void> => {
+    await petMenu?.stop().catch(() => undefined);
+    petMenu = undefined;
+
+    const port = petRuntime?.port;
+    if (port === undefined) return;
+
+    petMenu = new PetMenuClient({
+      port,
+      ...(petRuntime?.token === undefined ? {} : { token: petRuntime.token }),
+      log: (level, message) => {
+        if (level !== "info") log(level, `值班台：${message}`);
+      },
+    });
+    await syncWebMenu().catch(() => undefined);
+    petMenu.start(() => handleWebMenuClick());
+  };
+
+  /** 立即启动桌宠并重新注册 Kotana 菜单。 */
+  const enablePet = async (): Promise<PetControlStatus> => {
+    if (petRuntime === undefined) {
+      throw new Error("桌宠尚未初始化");
+    }
+
+    await petRuntime.start();
+    await startPetMenu();
+    return readPetStatus();
+  };
+
+  /** 立即停止桌宠并注销菜单；只影响本次进程，不修改随启动偏好。 */
+  const disablePet = async (): Promise<PetControlStatus> => {
+    await petMenu?.stop().catch(() => undefined);
+    petMenu = undefined;
+    await petRuntime?.stop();
+    return readPetStatus();
+  };
 
   /** 启动扫码绑定；二维码以 SVG 形式交给启动器渲染。 */
   const startQqBind = async (): Promise<QqBindStatus> => {
@@ -266,10 +403,13 @@ export async function runHeadless(
       },
       qq: await describeQq(),
       web,
+      pet: readPetStatus(),
     };
   };
 
   try {
+    // 必须在 try/finally 内恢复；日志损坏时也必须释放单实例锁。
+    await runtime.dispatchService.recover();
     petRuntime = new PetRuntime({
       dataDir: config.dataDir,
       environment: config.environment,
@@ -283,36 +423,34 @@ export async function runHeadless(
       dataDir: config.dataDir,
       log: (level, message) => {
         if (level !== "info") {
-          log(level, `[qq] ${message}`);
+          log(level, `QQ：${message}`);
         }
       },
     });
-    // 值班台只读接口层：数据统一从当前 Runtime 组件取。
-    const webConsoleService = createWebConsoleService(runtime);
+    // 值班台接口层：数据统一从当前 Runtime 组件取；对话发送复用与 QQ 相同的消息处理。
+    // 派活结果随响应带回，值班台在对话流里展示任务卡片，并写入派活记录。
+    const webMessageHandler = createWebChatHandler(runtime, {
+      approvals: runtime.approvalService,
+    });
+    const webConsoleService = createWebConsoleService(runtime, {
+      handleMessage: webMessageHandler,
+    });
     webConsole = new WebConsoleProcess({
       dataDir: config.dataDir,
       handler: (method, payload) => webConsoleService.handle(method, payload),
       log: (level, message) => {
         if (level !== "info") {
-          log(level, `[web] ${message}`);
+          log(level, `值班台：${message}`);
         }
       },
     });
 
-    // 桌宠是 Kotana 的唯一表达出口：启动失败时整个 Runtime 退出。
-    await petRuntime.start();
-
-    const petPort = petRuntime.port;
-    if (petPort !== undefined) {
-      petMenu = new PetMenuClient({
-        port: petPort,
-        ...(petRuntime.token === undefined ? {} : { token: petRuntime.token }),
-        log: (level, message) => {
-          if (level !== "info") log(level, `[web] ${message}`);
-        },
-      });
-      await syncWebMenu().catch(() => undefined);
-      petMenu.start(() => handleWebMenuClick());
+    // 桌宠由「随 Kotana 启动」偏好决定；启动失败时整个 Runtime 退出。
+    if (petAutostart) {
+      await petRuntime.start();
+      await startPetMenu();
+    } else {
+      log("info", "设置里已关闭桌宠，本次不启动；可在值班台设置中心开启。");
     }
 
     // QQ 工具按需常驻：未绑定时也留着进程，等控制接口发起绑定。
@@ -328,6 +466,28 @@ export async function runHeadless(
         .catch((error: unknown) => {
           log("warn", `QQ 自动连接失败：${formatError(error)}`);
         });
+    }
+
+    if (runtime.embeddingConfigError) {
+      log("warn", `语义检索未启用：${runtime.embeddingConfigError}（退回主题词排序）`);
+    }
+
+    // 主动关心默认关闭；设置开启后按间隔恢复定时器。
+    const proactive = await runtime.proactiveService.start();
+    if (proactive.settings.enabled) {
+      log("info", `主动关心已开启：每 ${proactive.settings.intervalMinutes} 分钟一次。`);
+    }
+
+    // 目录监听默认关闭；开启后按持久化规则挂载，失败不影响 Runtime 启动。
+    const watch = await runtime.watchService.start().catch((error: unknown) => {
+      log("warn", `自动派活启动失败：${formatError(error)}`);
+      return null;
+    });
+    if (watch?.running === true) {
+      log(
+        "info",
+        `自动派活已开启：${watch.settings.rules.length} 条规则，监听 ${watch.activeDirectories.length} 个目录。`,
+      );
     }
 
     control = await startControlServer({
@@ -352,19 +512,44 @@ export async function runHeadless(
         qqStatus: describeQq,
         startQqBind,
         qqBindStatus: readQqBindStatus,
+        petStatus: async () => readPetStatus(),
+        petStart: enablePet,
+        petStop: disablePet,
+        collectorStatus: () => runtime.activityCollector.status(),
+        collectorStart: async () => {
+          await runtime.activityCollector.start();
+          return runtime.activityCollector.status();
+        },
+        collectorStop: async () => {
+          await runtime.activityCollector.stop();
+          return runtime.activityCollector.status();
+        },
+        collectorPause: async () => {
+          await runtime.activityCollector.pause();
+          return runtime.activityCollector.status();
+        },
+        collectorResume: async () => {
+          await runtime.activityCollector.resume();
+          return runtime.activityCollector.status();
+        },
+        agentsStatus: () => agentsService.list(),
+        agentsTest: (id) => agentsService.test(id),
+        agentsInstall: (id, scope) => agentsService.install(id, scope),
+        agentsSetPath: (id, filePath) => agentsService.setPath(id, filePath),
         shutdown: (reason) => {
           log("info", `收到退出请求：${reason}`);
           requestStop(0);
         },
       },
       log,
+      controlPlane: runtime.controlPlane,
     });
 
     log(
       "info",
       `Kotana 无头模式已启动（pid ${process.pid}，控制接口 127.0.0.1:${control.port}）。`,
     );
-    log("info", `Provider：${runtime.providerConfig.provider}${runtime.providerConfig.model ? ` / ${runtime.providerConfig.model}` : ""}`);
+    log("info", `模型服务：${runtime.providerConfig.provider}${runtime.providerConfig.model ? ` / ${runtime.providerConfig.model}` : ""}`);
 
     const exitCode = await stopPromise;
     if (exitCode !== 0) {
@@ -373,6 +558,8 @@ export async function runHeadless(
   } finally {
     process.off("SIGINT", handleSignal);
     process.off("SIGTERM", handleSignal);
+    runtime.proactiveService.stop();
+    await runtime.watchService.stop().catch(() => undefined);
 
     await control?.stop().catch(() => undefined);
 
@@ -386,6 +573,10 @@ export async function runHeadless(
 
     await qq?.dispose().catch(() => undefined);
     await webConsole?.dispose().catch(() => undefined);
+    // 退出前收敛所有等待中的审批，避免调用方永久挂起。
+    await runtime.approvalService.dispose().catch(() => undefined);
+    // 桌面工具可能已有常驻 MCP 子进程；退出前显式关闭，避免留下孤儿进程。
+    await runtime.desktopToolExecutor.dispose?.().catch(() => undefined);
     await instanceLock.release();
   }
 }

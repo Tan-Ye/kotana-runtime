@@ -25,6 +25,8 @@ export interface RuntimeConfig {
   environment: RuntimeEnvironment;
   /** 保存记忆、会话、任务和日志的绝对路径。 */
   dataDir: string;
+  /** 安装根目录：开发环境是仓库根，正式环境是安装目录；用于定位独立工具。 */
+  installDir: string;
 }
 
 /** 将只包含空白字符的环境变量视为未设置。 */
@@ -79,15 +81,21 @@ export function resolveDataDirectory(
   return resolve(installDir, "data");
 }
 
-/** 将运行环境和数据目录解析为一个配置对象。 */
+/** 将运行环境、数据目录和安装根解析为一个配置对象。 */
 export function loadRuntimeConfig(
   options: RuntimeConfigOptions = {},
 ): RuntimeConfig {
-  const environment = options.environment ?? resolveRuntimeEnvironment(options.env);
+  const cwd = options.cwd ?? process.cwd();
+  const env = options.env ?? process.env;
+  const environment = options.environment ?? resolveRuntimeEnvironment(env);
+  // 启动器会显式注入 KOTANA_INSTALL_DIR；直接运行 CLI 时退回当前目录。
+  const installDir =
+    nonEmpty(options.installDir) ?? nonEmpty(env.KOTANA_INSTALL_DIR) ?? cwd;
 
   return {
     environment,
     dataDir: resolveDataDirectory({ ...options, environment }),
+    installDir: resolve(cwd, installDir),
   };
 }
 

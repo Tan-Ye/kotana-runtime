@@ -8,6 +8,16 @@ export type SessionStatus = "active" | "closed";
 /** 会话用途；普通会话用于工作内容，伴侣会话用于长期保留的一对一聊天。 */
 export type SessionKind = "standard" | "companion";
 
+/** 早前对话的摘要；用于避免每轮把整段历史发给 Provider。 */
+export interface SessionSummary {
+  /** 摘要正文。 */
+  readonly text: string;
+  /** 摘要覆盖到的最后一条消息 ID。 */
+  readonly throughMessageId: string;
+  /** 摘要生成时间。 */
+  readonly updatedAt: string;
+}
+
 /** 长期保留的伴侣聊天会话使用的稳定 ID。 */
 export const COMPANION_SESSION_ID = "kotana-companion" as const;
 
@@ -43,6 +53,8 @@ export interface Session {
   readonly status: SessionStatus;
   /** 按创建顺序排列的会话消息。 */
   readonly messages: readonly Message[];
+  /** 早前对话摘要；只覆盖滑动窗口之前的部分。 */
+  readonly summary?: SessionSummary;
   /** 会话创建时间。 */
   readonly createdAt: string;
   /** 会话最近一次发生领域变化的时间。 */
@@ -105,9 +117,20 @@ export function appendMessage(
   };
 }
 
+/** 写入或替换早前对话摘要；窗口本身不在这里裁剪。 */
+export function withSessionSummary(
+  session: Session,
+  summary: SessionSummary,
+): Session {
+  return {
+    ...session,
+    summary,
+    updatedAt: normalizeIsoTimestamp(summary.updatedAt, "摘要更新时间"),
+  };
+}
+
 /** 将 active 会话关闭；关闭后的会话不能再追加消息。 */
-export function closeSession(session: Session, closedAt?: string): Session {
-  if (session.status === "closed") {
+export function closeSession(session: Session, closedAt?: string): Session {  if (session.status === "closed") {
     return session;
   }
 

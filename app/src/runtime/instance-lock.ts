@@ -1,4 +1,4 @@
-import { mkdir, open, readFile, unlink } from "node:fs/promises";
+import { access, mkdir, open, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 /** 单实例锁文件内容。 */
@@ -102,7 +102,37 @@ export async function acquireInstanceLock(
     }
 
     // 僵尸锁：进程已退出或内容不可解析，清掉后重试。
-    await unlink(filePath).catch(() => undefined);
+    const removed = await unlink(filePath).then(
+      () => true,
+      () => false,
+    );
+    if (removed && !(await fileExists(filePath))) {
+      continue;
+    }
+
+    // Windows 上锁文件可能因为残留句柄暂时删不掉。覆写前再次复核是否已被
+    // 其它存活进程接管，覆写后再校验 pid 归属，避免并发竞态双实例同时放行。
+    const rechecked = await readLockRecord(filePath);
+    if (rechecked !== undefined && isProcessAlive(rechecked.pid)) {
+      throw new KotanaAlreadyRunningError(rechecked.pid);
+    }
+
+    try {
+      await writeFile(filePath, `${JSON.stringify(record, null, 2)}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      const verified = await readLockRecord(filePath);
+      if (verified?.pid === pid) {
+        return {
+          filePath,
+          pid,
+          release: () => releaseInstanceLock(filePath, pid),
+        };
+      }
+    } catch {
+      // 覆盖也失败时继续下一轮重试。
+    }
   }
 
   throw new Error(`无法获取 Kotana 单实例锁：${filePath}`);
@@ -114,7 +144,8 @@ async function releaseInstanceLock(
   pid: number,
 ): Promise<void> {
   const existing = await readLockRecord(filePath);
-  if (existing !== undefined && existing.pid !== pid) {
+  // 只有确认锁仍归当前 pid 所有时才删除；若读取为 undefined（其它进程可能刚建空文件），不误删。
+  if (existing === undefined || existing.pid !== pid) {
     return;
   }
 
@@ -156,6 +187,16 @@ function isProcessAlive(pid: number): boolean {
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** 判断文件是否仍然存在。 */
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
   }
 }
 

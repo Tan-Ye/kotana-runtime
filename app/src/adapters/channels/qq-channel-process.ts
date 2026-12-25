@@ -247,6 +247,13 @@ class StdioQqToolClient implements QqToolClient {
       this.status = { ...normalizeStatus(result), bound: true };
       this.emitState();
       return this.status;
+    } catch (error) {
+      // 扫码等待超时后取消工具端的挂起绑定，否则后续绑定会一直被
+      // 「已有扫码绑定正在进行」拒绝，QR 也会在后台无限刷新。
+      if (error instanceof Error && error.message === "QQ 工具请求超时：bind") {
+        await this.request("cancelBind", undefined, 2_000).catch(() => undefined);
+      }
+      throw error;
     } finally {
       this.qrHandler = undefined;
     }
@@ -261,7 +268,9 @@ class StdioQqToolClient implements QqToolClient {
   }
 
   async describe(): Promise<QqToolStatus> {
-    const result = await this.request("status");
+    // 状态探测必须给启动器的 3 秒控制面预算留余量：工具异常时快速失败，
+    // 而不是把 Runtime 的 /status 拖到默认的 30 秒。
+    const result = await this.request("status", undefined, 2_000);
     this.status = normalizeStatus(result);
     return this.status;
   }

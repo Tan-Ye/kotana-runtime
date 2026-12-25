@@ -21,7 +21,9 @@ export type RunLogEventType =
   | "command.rejected"
   | "command.executed"
   | "command.failed"
-  | "memory.rank.degraded";
+  | "memory.rank.degraded"
+  | "memory.capture.failed"
+  | "conversation.summarized";
 
 /** 创建运行日志事件时允许传入的字段。 */
 export interface CreateRunLogEventInput {

@@ -14,7 +14,7 @@ import type {
 } from "../../domain/run-log.js";
 import { loadRuntimeConfig } from "../../runtime/config.js";
 import type { RunLogFilter, RunLogger } from "../../ports/run-logger.js";
-import { FileWriteQueue } from "persistent-memory";
+import { FileWriteQueue } from "persistent-memory/adapters";
 
 /** 文件运行日志适配器的配置。 */
 export interface FileRunLoggerOptions {
@@ -221,7 +221,10 @@ function isRunLogEventType(value: unknown): value is RunLogEventType {
     value === "command.approved" ||
     value === "command.rejected" ||
     value === "command.executed" ||
-    value === "command.failed"
+    value === "command.failed" ||
+    value === "memory.rank.degraded" ||
+    value === "memory.capture.failed" ||
+    value === "conversation.summarized"
   );
 }
 

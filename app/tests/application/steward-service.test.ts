@@ -167,7 +167,7 @@ describe("StewardService", () => {
     expect(claudeCalls[0]?.prompt).toContain("执行工程师");
   });
 
-  it("未命中 agentId 时回退默认执行器", async () => {
+  it("未注册的 agent 不得静默回退到 dsh", async () => {
     const dshCalls: AgentTask[] = [];
     const service = new StewardService({
       executor: createExecutor({ text: "完成：dsh" }, [], dshCalls),
@@ -176,12 +176,41 @@ describe("StewardService", () => {
       generateId: () => "task-fallback",
     });
 
-    await service.dispatch(
+    const report = await service.dispatch(
       service.submit({ text: "修 bug", context: { agentId: "unknown" } }),
     );
 
-    expect(dshCalls).toHaveLength(1);
-    expect(dshCalls[0]?.agentId).toBe("unknown");
+    expect(dshCalls).toHaveLength(0);
+    expect(report.outcome).toBe("failed");
+    expect(report.text).toContain("未注册的 agent：unknown");
+  });
+
+  it("工单写入工作目录与执行契约", async () => {
+    const calls: AgentTask[] = [];
+    const service = new StewardService({
+      executor: createExecutor({ text: "完成" }, [], calls),
+      cwd: "D:/code-tasks",
+      generateId: () => "task-contract",
+    });
+
+    await service.dispatch(service.submit({ text: "修 bug" }), {
+      contract: {
+        cwd: "D:/work/demo",
+        allowedPaths: ["D:/work/demo"],
+        timeoutMs: 30_000,
+        networkPolicy: "deny",
+        uiAccess: false,
+        approvalPolicy: "before-external",
+      },
+    });
+
+    expect(calls[0]?.cwd).toBe("D:/work/demo");
+    expect(calls[0]?.timeoutMs).toBe(30_000);
+    expect(calls[0]?.allowedPaths).toEqual(["D:/work/demo"]);
+    expect(calls[0]?.networkPolicy).toBe("deny");
+    expect(calls[0]?.prompt).toContain("## 执行约束");
+    expect(calls[0]?.prompt).toContain("工作目录：D:/work/demo");
+    expect(calls[0]?.prompt).toContain("超时：30000 毫秒");
   });
 
   it("空回答失败时给出兜底话术", () => {

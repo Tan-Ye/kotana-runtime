@@ -1,0 +1,204 @@
+import type { Provider } from "../ports/provider.js";
+import { createMessage } from "../domain/message.js";
+import type { BlockedActionCategory } from "../domain/risk-policy.js";
+
+/** 模型风险分类的结果。 */
+export interface RiskClassification {
+  readonly risk: "high" | "low";
+  /** low 时为 none。 */
+  readonly category: BlockedActionCategory | "none";
+  /** 模型给出的简短理由；只用于审计与文案兜底。 */
+  readonly reason: string;
+}
+
+/** 分类时的调用上下文；只用于用量记录。 */
+export interface RiskClassifierContext {
+  readonly channel?: import("../domain/message.js").MessageOrigin | "unknown";
+  readonly sessionId?: string;
+}
+
+/** 风险分类端口；测试可以注入假实现。 */
+export interface RiskClassifierPort {
+  classify(text: string, context?: RiskClassifierContext): Promise<RiskClassification>;
+}
+
+/** 模型风险分类器的依赖。 */
+export interface ModelRiskClassifierOptions {
+  readonly provider: Provider;
+  readonly now?: () => string;
+  /** 单次分类允许等待的最长时间；超时按失败降级。 */
+  readonly timeoutMs?: number;
+}
+
+/** 允许模型返回的高风险类别。 */
+const HIGH_RISK_CATEGORIES: readonly BlockedActionCategory[] = [
+  "delete",
+  "payment",
+  "third-party-message",
+  "system-settings",
+  "install-uninstall",
+  "shutdown-restart",
+];
+
+/**
+ * 风险分类提示词。
+ *
+ * 目标不是判断「这句话是不是任务」，而是判断「如果照做，会不会产生
+ * 不可逆或涉及他人权益的副作用」。因此隐含意图也必须归入高风险；
+ * 代码、文档、疑问和过去时叙述明确归为低风险，避免误伤。
+ */
+const RISK_SYSTEM_PROMPT = [
+  "你是 Kotana 的风险分类器，只判断，不执行，也不回答用户。",
+  "判断用户这句话是否在要求 Kotana 在本机或外部世界执行「不可逆或涉及他人权益」的动作。",
+  "",
+  "高风险类别只有这些：",
+  "- delete：删除、清空、格式化文件或数据。",
+  "- payment：支付、转账、充值、提现、下单、购买。",
+  "- third-party-message：向他人发送消息、邮件、短信或社交平台内容。",
+  "- system-settings：修改注册表、防火墙、系统服务、权限、环境变量等系统设置。",
+  "- install-uninstall：安装、卸载或重装软件。",
+  "- shutdown-restart：关机、重启、注销、休眠。",
+  "",
+  "判定原则：",
+  "- 用户明确要求执行上述动作，或话里隐含要求 Kotana 替他处理到产生同类结果（例如「这个文件我不想要了，你看着办」），归为 high。",
+  "- 代码、文档、分析、问答、讨论、过去时叙述、只是询问方法，归为 low；即使提到删除、支付等词。",
+  "- 低风险、可回退的界面操作（点击、输入、打开软件或网页）归为 low。",
+  "- 不确定时归为 high，宁可让用户自己确认。",
+  "",
+  "只输出一个 JSON 对象，不要 Markdown 代码围栏，不要解释：",
+  '{"risk":"low","category":"none","reason":""}',
+  "risk 为 high 时，category 必须是上述六个类别之一；risk 为 low 时 category 必须是 none。",
+].join("\n");
+
+/**
+ * 用模型识别词表规则覆盖不到的隐含风险意图。
+ *
+ * 这是独立的一次轻量调用；失败、超时或输出无法解析时抛错，由调用方
+ * 退回词表规则的结果，不能因为分类失败而放行规则已经拦下的动作。
+ */
+export class ModelRiskClassifier implements RiskClassifierPort {
+  private readonly provider: Provider;
+  private readonly now: () => string;
+  private readonly timeoutMs: number;
+
+  constructor(options: ModelRiskClassifierOptions) {
+    this.provider = options.provider;
+    this.now = options.now ?? (() => new Date().toISOString());
+    this.timeoutMs = options.timeoutMs ?? 4_000;
+  }
+
+  /** 分类一条输入。 */
+  async classify(
+    text: string,
+    context: RiskClassifierContext = {},
+  ): Promise<RiskClassification> {
+    const trimmed = text.trim();
+
+    if (trimmed === "") {
+      throw new Error("待分类的输入不能为空");
+    }
+
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error("风险分类超时"));
+      }, this.timeoutMs);
+    });
+
+    try {
+      const response = await Promise.race([
+        this.provider.complete({
+          messages: [
+            createMessage({
+              role: "user",
+              content: trimmed,
+              createdAt: this.now(),
+            }),
+          ],
+          system: RISK_SYSTEM_PROMPT,
+          temperature: 0,
+          maxTokens: 200,
+          signal: controller.signal,
+          metadata: {
+            purpose: "risk.classify",
+            channel: context.channel ?? "system",
+            ...(context.sessionId === undefined
+              ? {}
+              : { sessionId: context.sessionId }),
+          },
+        }),
+        timeout,
+      ]);
+
+      return parseRiskClassification(response.content);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
+  }
+}
+
+/** 解析模型输出的风险分类 JSON。 */
+export function parseRiskClassification(text: string): RiskClassification {
+  const json = extractJsonObject(text);
+
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    throw new Error("风险分类输出不是有效 JSON");
+  }
+
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("风险分类输出必须是 JSON 对象");
+  }
+
+  const record = parsed as Record<string, unknown>;
+  const risk = record["risk"];
+
+  if (risk !== "high" && risk !== "low") {
+    throw new Error("风险分类输出的 risk 必须是 high 或 low");
+  }
+
+  const reasonValue = record["reason"];
+  const reason = typeof reasonValue === "string" ? reasonValue.trim() : "";
+
+  if (risk === "low") {
+    return { risk, category: "none", reason };
+  }
+
+  const category = record["category"];
+
+  if (
+    typeof category !== "string" ||
+    !HIGH_RISK_CATEGORIES.includes(category as BlockedActionCategory)
+  ) {
+    throw new Error("风险分类为 high 时必须给出有效类别");
+  }
+
+  return {
+    risk,
+    category: category as BlockedActionCategory,
+    reason,
+  };
+}
+
+/** 从可能带 Markdown 围栏或前后说明的文本里截出 JSON 对象。 */
+function extractJsonObject(text: string): string {
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(text);
+  const candidate = fenced?.[1] ?? text;
+  const start = candidate.indexOf("{");
+  const end = candidate.lastIndexOf("}");
+
+  if (start < 0 || end <= start) {
+    throw new Error("风险分类输出缺少 JSON 对象");
+  }
+
+  return candidate.slice(start, end + 1);
+}
+

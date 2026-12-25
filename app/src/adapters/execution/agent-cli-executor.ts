@@ -13,6 +13,10 @@ export interface AgentInvokeOutput {
   readonly error?: string;
   readonly exitCode: number | null;
   readonly durationMs: number;
+  /** agent 工具回传的标准输出；没有时为 undefined。 */
+  readonly stdout?: string;
+  /** agent 工具回传的标准错误；没有时为 undefined。 */
+  readonly stderr?: string;
 }
 
 /** 真实调用 agent 的能力。 */
@@ -81,11 +85,22 @@ export class AgentCliExecutor implements AgentExecutor {
       at: this.now(),
     });
 
+    if (task.signal?.aborted === true) {
+      return cancelledResult(events, startedAt, this.now(), "任务已取消", emit);
+    }
+
+
     try {
-      const result = await this.invoker.invoke(task.agentId, {
+      const invocation = this.invoker.invoke(task.agentId, {
         text: task.prompt,
         timeoutMs: task.timeoutMs ?? this.defaultTimeoutMs,
       });
+      const result = await raceWithAbort(invocation, task.signal);
+
+      if (result === undefined) {
+        return cancelledResult(events, startedAt, this.now(), "任务已取消", emit);
+      }
+
       const text = result.text.trim() === ""
         ? (result.error ?? "").trim()
         : result.text;
@@ -100,6 +115,8 @@ export class AgentCliExecutor implements AgentExecutor {
         at: this.now(),
       });
 
+      const conclusion = firstLine(text);
+
       return {
         outcome: classifyAgentResult({
           ok: result.ok,
@@ -110,6 +127,10 @@ export class AgentCliExecutor implements AgentExecutor {
         events,
         exitCode: result.exitCode,
         durationMs: result.durationMs,
+        stdout: result.stdout ?? result.text,
+        stderr: result.stderr ?? result.error ?? "",
+        toolCalls: [],
+        ...(conclusion === undefined ? {} : { conclusion }),
       };
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
@@ -120,6 +141,8 @@ export class AgentCliExecutor implements AgentExecutor {
         events,
         exitCode: null,
         durationMs: Date.now() - startedAt,
+        stderr: text,
+        toolCalls: [],
       };
     }
   }
@@ -146,4 +169,74 @@ export function classifyAgentResult(input: {
 function isTimeoutError(error: string | undefined): boolean {
   if (error === undefined) return false;
   return /超时|timed?\s*out/iu.test(error);
+}
+
+/** 取消时返回统一的验收结果。 */
+function cancelledResult(
+  events: AgentEvent[],
+  startedAt: number,
+  at: string,
+  text: string,
+  emit: (event: AgentEvent) => void,
+): AgentResult {
+  const event: AgentEvent = {
+    kind: "final",
+    raw: { type: "final", text, ok: false, cancelled: true },
+    at,
+  };
+  emit(event);
+
+  return {
+    outcome: "cancelled",
+    text,
+    events,
+    exitCode: null,
+    durationMs: Date.now() - startedAt,
+    stderr: "",
+    toolCalls: [],
+  };
+}
+
+/**
+ * 等待调用完成；收到取消信号时返回 undefined。
+ *
+ * agent-scanner 的一次性调用无法中途注入信号，这里只保证管家侧及时收尾。
+ */
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T | undefined> {
+  if (signal === undefined) {
+    return promise;
+  }
+
+  if (signal.aborted) {
+    return Promise.resolve(undefined);
+  }
+
+  return new Promise<T | undefined>((resolve, reject) => {
+    const onAbort = (): void => {
+      resolve(undefined);
+    };
+
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/** 取第一行非空文本。 */
+function firstLine(text: string): string | undefined {
+  return text
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .find(Boolean);
 }

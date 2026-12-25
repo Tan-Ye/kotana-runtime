@@ -1,39 +1,37 @@
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import QRCode from "qrcode";
-import { RuntimeCancellationError } from "../application/runtime-service.js";
+import { DELETE_CONFIRMATION } from "data-backup";
+import { formatSelfCheckReport } from "runtime-doctor";
 import { ChannelRouter } from "../application/channel-router.js";
-import {
-  buildToolCatalogSection,
-  selectDispatchAgent,
-} from "../application/dispatch-planner.js";
-import type {
-  DispatchAgentCandidate,
-  DispatchRoleMap,
-  DispatchToolCatalog,
-} from "../application/dispatch-planner.js";
-import type {
-  AgentInvokeResult,
-  AgentScanItem,
-  AgentScanResult,
-} from "../adapters/agents/agent-scanner.js";
-import type { TaskAnalysis } from "../adapters/analysis/task-analyzer.js";
-import type {
-  SoftwareScanItem,
-  SoftwareScanResult,
-} from "../adapters/software/software-scanner.js";
-import type { AgentRoleAssignment } from "../domain/agent-role.js";
 import { QqChannelProcess } from "../adapters/channels/qq-channel-process.js";
 import { WebConsoleProcess } from "../adapters/web-console/web-console-process.js";
-import { createRuntime } from "../runtime/create-runtime.js";
+import { createRuntime, type RuntimeComponents } from "../runtime/create-runtime.js";
 import { createWebConsoleService } from "../runtime/web-console-service.js";
+import {
+  CallbackProactiveChannel,
+  PetBubbleChannel,
+  SystemNotificationChannel,
+  WebInboxChannel,
+} from "companion-presence/adapters";
+import { publishProactiveToSession } from "../adapters/companion/web-session-inbox.js";
+import {
+  approvalInputFromPrompt,
+  normalizeApprovalPrompt,
+  type ApprovalPrompt,
+} from "../domain/approval.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
 import { loadDotEnv } from "../runtime/dotenv.js";
 import { acquireInstanceLock } from "../runtime/instance-lock.js";
 import { PetRuntime } from "../runtime/pet-runtime.js";
 import { PetMenuClient } from "../runtime/pet-menu-client.js";
 import { CLI_HELP, parseCliArgs } from "./options.js";
-import type { RuntimeRunResult, RuntimeStreamEvent } from "../application/runtime-service.js";
+import { formatAgentInvoke, getErrorMessage } from "./format.js";
+import {
+  createChannelMessageHandler,
+  createWebChatHandler,
+  handleMessage,
+} from "./message-handler.js";
 
 /** 启动本地交互式 CLI。 */
 export async function runCli(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
@@ -48,42 +46,99 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
 
   const config = loadRuntimeConfig();
   const readline = createInterface({ input, output });
-  const runtime = createRuntime({
+  let qq!: QqChannelProcess;
+  let petRuntime!: PetRuntime;
+  let webConsole!: WebConsoleProcess;
+  let runtime: RuntimeComponents;
+  runtime = createRuntime({
     config,
     ...(options.workDir === undefined ? {} : { stewardWorkDir: options.workDir }),
+    proactiveChannels: [
+      new CallbackProactiveChannel({
+        id: "qq",
+        isAvailable: () => qq.status().state === "connected",
+        send: async (text) => {
+          await qq.sendOwner(text);
+        },
+      }),
+      new PetBubbleChannel({ getPort: () => petRuntime.port }),
+      new WebInboxChannel({
+        isAvailable: async () =>
+          (await webConsole.status().catch(() => undefined))?.running ?? false,
+        publish: (message) =>
+          publishProactiveToSession(runtime, message.text, message.createdAt),
+      }),
+      new SystemNotificationChannel(),
+    ],
   });
-  const petRuntime = new PetRuntime({
+  // 启动时做一次执行者健康巡检；结果写入 Agents 状态，失败不阻塞启动。
+  void runtime.agentsService.checkHealth().catch((error: unknown) => {
+    output.write(
+      `执行者巡检失败：${error instanceof Error ? error.message : String(error)}（不影响使用）\n`,
+    );
+  });
+  petRuntime = new PetRuntime({
     dataDir: runtime.config.dataDir,
     environment: runtime.config.environment,
-    log: (_level, message) => output.write(`[pet] ${message}\n`),
+    log: (_level, message) => output.write(`桌宠：${message}\n`),
     onFatal: (error) => {
-      output.write(`[pet] ${error.message}\n`);
-      process.exit(1);
+      output.write(`桌宠：${error.message}\n`);
+      process.exitCode = 1;
+      readline.close();
     },
   });
-  let sessionId = options.sessionId;
-  const qq = new QqChannelProcess({
+  let sessionId: string | undefined;
+  qq = new QqChannelProcess({
     dataDir: runtime.config.dataDir,
     log: (level, message) => {
       if (level !== "info") {
-        output.write(`[qq] ${message}\n`);
+        output.write(`QQ：${message}\n`);
       }
     },
   });
-  // 值班台只读接口层：数据统一从当前 Runtime 组件取，不再创建第二个 Runtime。
-  const webConsoleService = createWebConsoleService(runtime);
-  const webConsole = new WebConsoleProcess({
+  // 值班台接口层：数据统一从当前 Runtime 组件取；对话发送复用与 QQ 相同的消息处理。
+  // 派活结果随响应带回，值班台在对话流里展示任务卡片，并写入派活记录。
+  const webMessageHandler = createWebChatHandler(runtime, {
+    approvals: runtime.approvalService,
+  });
+  const webConsoleService = createWebConsoleService(runtime, {
+    handleMessage: webMessageHandler,
+  });
+  webConsole = new WebConsoleProcess({
     dataDir: runtime.config.dataDir,
     handler: (method, payload) => webConsoleService.handle(method, payload),
     log: (level, message) => {
       if (level !== "info") {
-        output.write(`[web] ${message}\n`);
+        output.write(`值班台：${message}\n`);
       }
     },
   });
   // 单实例：第二个 Kotana（哪怕来自另一个终端）直接退出，避免重复连接 QQ。
   // 放在外部进程启动之前获取，前面的组装失败不会留下锁文件。
   const instanceLock = await acquireInstanceLock({ dataDir: config.dataDir });
+  // 启动自检：阻塞项失败直接退出；其余失败打印逐项修复建议后继续。
+  const selfCheck = await runtime.selfCheckService.run().catch((error: unknown) => {
+    output.write(`启动自检未能完成：${getErrorMessage(error)}\n`);
+    return null;
+  });
+
+  if (selfCheck !== null) {
+    output.write(`${formatSelfCheckReport(selfCheck)}\n`);
+
+    if (selfCheck.blocking) {
+      output.write("存在阻塞项失败，Kotana 将退出；请按自检建议处理后重新启动。\n");
+      readline.close();
+      await instanceLock.release();
+      process.exitCode = 1;
+      return;
+    }
+  }
+  // 拿到单实例锁后再清理上次遗留审批，避免第二个进程把正在运行的 pending 标过期。
+  await runtime.approvalService
+    .expireAll("recovered")
+    .catch((error: unknown) => {
+      output.write(`清理上次遗留审批失败：${getErrorMessage(error)}\n`);
+    });
   // 桌宠右键一级菜单里的值班台开关：文案随运行状态切换，点击即开/关。
   let petMenu: PetMenuClient | undefined;
   let webMenuBusy = false;
@@ -99,6 +154,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   const handleWebMenuClick = async (): Promise<void> => {
     if (webMenuBusy) return;
     webMenuBusy = true;
+    await runtime.proactiveService.recordActivity("pet").catch(() => undefined);
 
     try {
       const status = await webConsole.status();
@@ -110,7 +166,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         output.write(`值班台已启动：${started.exePath}\n`);
       }
     } catch (error) {
-      output.write(`[web] ${getErrorMessage(error)}\n`);
+      output.write(`值班台：${getErrorMessage(error)}\n`);
     } finally {
       webMenuBusy = false;
       await syncWebMenu().catch(() => undefined);
@@ -118,10 +174,12 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   };
 
   let qqRouter: ChannelRouter | null = null;
+  // QQ 只是另一个输入窗口：消息处理与 CLI 共用，会话由入站消息自动接入。
+  const handleQqMessage = createChannelMessageHandler(runtime, "qq");
 
   const qqLog = (level: string, message: string) => {
     if (level !== "info") {
-      output.write(`[qq] ${message}\n`);
+      output.write(`QQ：${message}\n`);
     }
   };
 
@@ -133,17 +191,34 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
 
     qqRouter = new ChannelRouter({
       channel: qq,
-      runtimeService: runtime.runtimeService,
-      sessionService: runtime.sessionService,
+      handleMessage: handleQqMessage,
       log: qqLog,
+      approvals: runtime.approvalService,
     });
     await qqRouter.start();
     return qqRouter;
   };
 
   try {
-    // 桌宠是 Kotana 的唯一表达出口：启动失败时直接抛出，由顶层入口以非零码退出。
-    await petRuntime.start();
+    // 必须在 try/finally 内恢复；日志损坏时也必须释放单实例锁。
+    await runtime.dispatchService.recover();
+    // 正式环境桌宠为必要表达出口，启动失败直接退出；开发环境支持 --no-pet，
+    // 且桌宠启动失败时只提示并继续运行 CLI，不阻断本地调试。
+    if (options.noPet) {
+      output.write("桌宠：已通过 --no-pet 跳过桌宠启动。\n");
+    } else {
+      try {
+        await petRuntime.start();
+      } catch (error) {
+        if (runtime.config.environment === "development") {
+          output.write(
+            `桌宠：开发环境未启动（${getErrorMessage(error)}），CLI 将继续运行。\n`,
+          );
+        } else {
+          throw error;
+        }
+      }
+    }
 
     // 桌宠启动后注册右键一级菜单项；桌宠未启动（如 KOTANA_PET_AUTOSTART=off）时跳过。
     const petPort = petRuntime.port;
@@ -152,18 +227,56 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         port: petPort,
         ...(petRuntime.token === undefined ? {} : { token: petRuntime.token }),
         log: (level, message) => {
-          if (level !== "info") output.write(`[web] ${message}\n`);
+          if (level !== "info") output.write(`值班台：${message}\n`);
         },
       });
       await syncWebMenu().catch(() => undefined);
       petMenu.start(() => handleWebMenuClick());
     }
 
-    output.write("Kotana Runtime CLI 已启动。输入 /help 查看命令，输入 /exit 退出。\n");
+    output.write("Kotana 已启动。输入 /help 查看命令，输入 /exit 退出。\n");
+
+    // 没有 API Key 时仍允许启动；给一行可操作提示，不强行进入交互式向导。
+    if (
+      runtime.providerConfig.provider !== "fake" &&
+      (runtime.providerConfig.apiKey?.trim() ?? "") === ""
+    ) {
+      output.write(
+        "还没配置模型服务，聊天会失败。到值班台设置中心填写 API Key，或设置环境变量 KOTANA_API_KEY。\n",
+      );
+    }
+
+    if (runtime.embeddingConfigError) {
+      output.write(
+        `语义检索未启用：${runtime.embeddingConfigError}（暂时按主题词排序）\n`,
+      );
+    }
+
+    // 主动关心默认关闭；已开启时按设置恢复定时器。
+    const proactive = await runtime.proactiveService.start();
+    if (proactive.settings.enabled) {
+      output.write(
+        `主动关心已开启：每 ${proactive.settings.intervalMinutes} 分钟一次（/proactive off 可关闭）。\n`,
+      );
+    }
+
+    // 目录监听默认关闭；开启后自动按规则派活，错误只提示不阻塞 CLI。
+    void runtime.watchService
+      .start()
+      .then((watch) => {
+        if (watch.running) {
+          output.write(
+            `自动派活已开启：${watch.settings.rules.length} 条规则，监听 ${watch.activeDirectories.length} 个目录。\n`,
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        output.write(`自动派活启动失败：${getErrorMessage(error)}\n`);
+      });
 
     // QQ 外接工具按需常驻：未绑定时也留着进程，供 /qq bind 使用。
     const qqReady = await qq.ensureReady().catch((error: unknown) => {
-      output.write(`[qq] 工具启动失败：${getErrorMessage(error)}\n`);
+      output.write(`QQ：工具启动失败：${getErrorMessage(error)}\n`);
       return null;
     });
 
@@ -172,28 +285,33 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       await startQqRouter()
         .then(() => output.write(`QQ 通道已连接：${qq.status().state}\n`))
         .catch((error: unknown) => {
-          output.write(`[qq] 自动连接失败：${getErrorMessage(error)}\n`);
+          output.write(`QQ：自动连接失败：${getErrorMessage(error)}\n`);
         });
     }
 
-    if (sessionId) {
-      const session = await runtime.sessionService.get(sessionId);
-
-      if (!session) {
-        throw new Error(`会话不存在：${sessionId}`);
-      }
-
-      output.write(`已恢复会话：${session.id}\n`);
+    if (options.sessionId) {
+      // --session 是显式覆盖：会切换全局活动会话，其他入口下一条消息也会跟随。
+      const session = await runtime.sessionService.activate(options.sessionId);
+      output.write(
+        `已切换全局活动会话：${session.id}（--session 会影响 QQ 与值班台）\n`,
+      );
+      sessionId = session.id;
+    } else {
+      const active = await runtime.sessionService.getActive();
+      sessionId = active.id;
+      output.write(`当前活动会话：${sessionId}\n`);
     }
 
     while (true) {
+      // 每轮重新读取活动会话，跟随 QQ / 值班台等其他入口的切换。
+      sessionId = (await runtime.sessionService.getActive()).id;
       let line: string;
 
       try {
-        line = await readline.question(sessionId ? `kotana[${sessionId}]> ` : "kotana> ");
+        line = await readline.question(`kotana[${sessionId}]> `);
       } catch (error) {
         if (isReadlineClosedError(error)) {
-          output.write("\n已退出 Kotana Runtime CLI。\n");
+          output.write("\n已退出 Kotana CLI。\n");
           return;
         }
 
@@ -207,61 +325,13 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       }
 
       if (command === "/exit" || command === "/quit") {
-        output.write("已退出 Kotana Runtime CLI。\n");
+        output.write("已退出 Kotana CLI。\n");
         return;
       }
 
-      if (command === "/agents" || command.startsWith("/agents ")) {
+      if (command === "/agents test" || command.startsWith("/agents test ")) {
         try {
-          await handleAgentsCommand(command, runtime, readline);
-        } catch (error) {
-          output.write(`错误：${getErrorMessage(error)}\n`);
-        }
-
-        continue;
-      }
-
-      if (command === "/tools" || command.startsWith("/tools ")) {
-        const toolsOptions = parseToolsOptions(command);
-
-        if (toolsOptions === null) {
-          output.write(
-            "用法：/tools [--drives C,D] [--include-uncallable | --all]\n",
-          );
-          continue;
-        }
-
-        try {
-          const result = await runtime.softwareScanner.scan(toolsOptions);
-          output.write(`${formatSoftwareScan(result)}\n`);
-
-          if (!toolsOptions.includeUncallable) {
-            output.write(
-              "默认只显示可调用软件；使用 /tools --include-uncallable 查看目录内的不可调用软件，或 /tools --all 查看全部已安装软件。\n",
-            );
-          } else if (!toolsOptions.includeAll) {
-            output.write(
-              "使用 /tools --all 可查看注册表里未收录的其他已安装软件。\n",
-            );
-          }
-        } catch (error) {
-          output.write(`错误：${getErrorMessage(error)}\n`);
-        }
-
-        continue;
-      }
-
-      if (command === "/analyze" || command.startsWith("/analyze ")) {
-        const text = command.slice("/analyze".length).trim();
-
-        if (!text) {
-          output.write("用法：/analyze <任务文本>\n");
-          continue;
-        }
-
-        try {
-          const analysis = await runtime.taskAnalyzer.analyze(text);
-          output.write(`${formatTaskAnalysis(analysis)}\n`);
+          await handleAgentsTestCommand(command, runtime, readline);
         } catch (error) {
           output.write(`错误：${getErrorMessage(error)}\n`);
         }
@@ -290,19 +360,57 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         continue;
       }
 
-      try {
-        const nextSessionId = await handleCliCommand(command, runtime, sessionId);
-        sessionId = nextSessionId;
-      } catch (error) {
-        if (error instanceof RuntimeCancellationError) {
-          output.write("已取消本次生成。\n");
-        } else {
+      if (command === "/backup" || command.startsWith("/backup ")) {
+        try {
+          await handleBackupCommand(command, runtime, readline);
+        } catch (error) {
           output.write(`错误：${getErrorMessage(error)}\n`);
         }
+
+        continue;
       }
+
+      if (command === "/restore" || command.startsWith("/restore ")) {
+        try {
+          await handleRestoreCommand(command, runtime, readline);
+        } catch (error) {
+          output.write(`错误：${getErrorMessage(error)}\n`);
+        }
+
+        continue;
+      }
+
+      if (
+        command === "/clear" ||
+        command === "/clear-data" ||
+        command.startsWith("/clear ") ||
+        command.startsWith("/clear-data ")
+      ) {
+        try {
+          await handleClearCommand(runtime, readline);
+        } catch (error) {
+          output.write(`错误：${getErrorMessage(error)}\n`);
+        }
+
+        continue;
+      }
+
+      // 其余输入与 QQ 走同一条处理路径：普通聊天和内容命令行为完全一致。
+      // 桌面写操作逐次确认；CLI 用终端答复，QQ 用下一条消息答复。
+      sessionId = await handleMessage({
+        line: command,
+        runtime,
+        sessionId,
+        origin: "cli",
+        write: (text) => output.write(text),
+        approveDesktopWrite: (prompt) =>
+          approveDesktopWriteInCli(runtime, readline, output, prompt),
+      });
     }
   } finally {
     readline.close();
+    runtime.proactiveService.stop();
+    await runtime.watchService.stop().catch(() => undefined);
 
     // 先注销菜单再关桌宠：桌宠退出后注销请求必然失败。
     await petMenu?.stop();
@@ -317,132 +425,520 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     // 值班台跟随 Kotana 启停：只关闭自己拉起的实例。
     await webConsole.dispose();
 
+    // 退出前收敛所有等待中的审批，避免调用方永久挂起。
+    await runtime.approvalService.dispose().catch(() => undefined);
+
+    // 桌面工具可能已有常驻 MCP 子进程；退出前显式关闭，避免留下孤儿进程。
+    await runtime.desktopToolExecutor.dispose?.().catch(() => undefined);
+
     await instanceLock.release();
   }
 }
 
 /**
- * 处理 /agents 子命令。
+ * 处理 /agents test：真实调用一次 agent 前必须在终端确认。
  *
- * 无参数时展示检测结果与已设置岗位；role 子命令负责设置/清除岗位；
- * test 子命令在用户确认后真实调用一次 agent，会消耗额度或创建会话。
+ * 列表与岗位设置走共享消息处理（QQ 也能用）；真实调用会消耗额度或创建
+ * 会话，需要终端确认，因此只保留在 CLI。
  */
-async function handleAgentsCommand(
+async function approveDesktopWriteInCli(
+  runtime: ReturnType<typeof createRuntime>,
+  readline: {
+    question: (
+      query: string,
+      options?: { signal?: AbortSignal },
+    ) => Promise<string>;
+  },
+  output: { write: (text: string) => void },
+  prompt: ApprovalPrompt | string,
+): Promise<boolean> {
+  const normalized = normalizeApprovalPrompt(prompt);
+  const { id, result } = await runtime.approvalService.request(
+    approvalInputFromPrompt(normalized, "cli"),
+    (pending) => {
+      output.write(
+        `有一条待审批：${pending.title}（编号 ${pending.id}；也可在值班台「待审批」处理）\n`,
+      );
+    },
+  );
+
+  // 终端提问与审批结果并行：超时或 Web/QQ 先答复时，不能一直卡在 readline 上。
+  const controller = new AbortController();
+  const answerPromise = readline
+    .question(`${normalized.question} [y/N] `, {
+      signal: controller.signal,
+    })
+    .then((answer) => ({ kind: "answer" as const, answer }))
+    .catch((error: unknown) => {
+      if (isAbortError(error)) {
+        return { kind: "aborted" as const };
+      }
+
+      throw error;
+    });
+
+  const first = await Promise.race([
+    answerPromise,
+    result.then((outcome) => ({ kind: "resolved" as const, outcome })),
+  ]);
+
+  if (first.kind === "resolved") {
+    controller.abort();
+
+    if (first.outcome.status === "expired") {
+      throw new Error("桌面写操作审批超时，已取消执行。");
+    }
+
+    output.write("这次审批已在其它入口处理。\n");
+    return first.outcome.approved;
+  }
+
+  if (first.kind === "aborted") {
+    const outcome = await result;
+    controller.abort();
+
+    if (outcome.status === "expired") {
+      throw new Error("桌面写操作审批超时，已取消执行。");
+    }
+
+    return outcome.approved;
+  }
+
+  const answer = first.answer.trim().toLowerCase();
+  const approved = answer === "y" || answer === "yes" || answer === "是";
+  const responded = await runtime.approvalService.respond(id, approved, {
+    origin: "cli",
+  });
+  const outcome = await result;
+  controller.abort();
+
+  if (!responded.ok && responded.reason === "already-handled") {
+    output.write("这次审批已在其它入口处理。\n");
+  }
+
+  if (outcome.status === "expired") {
+    throw new Error("桌面写操作审批超时，已取消执行。");
+  }
+
+  return outcome.approved;
+}
+
+/** 判断是否为 AbortController 触发的取消错误。 */
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+async function handleAgentsTestCommand(
   line: string,
   runtime: ReturnType<typeof createRuntime>,
   readline: { question: (query: string) => Promise<string> },
 ): Promise<void> {
-  const subcommand = line.slice("/agents".length).trim();
+  const rest = line.slice("/agents test".length).trim();
 
-  if (!subcommand) {
-    const [result, roles] = await Promise.all([
-      runtime.agentScanner.scan(),
-      runtime.agentRoleStore.list(),
-    ]);
-    output.write(`${formatAgentScan(result, roles)}\n`);
-    return;
+  if (!rest) {
+    throw new Error("用法：/agents test <id> [要发送的文本]");
   }
 
-  if (subcommand === "role" || subcommand.startsWith("role ")) {
-    const rest = subcommand.slice("role".length).trim();
-    const separator = rest.search(/\s/u);
+  const separator = rest.search(/\s/u);
+  const agentId = separator < 0 ? rest : rest.slice(0, separator);
+  const text =
+    separator < 0 ? undefined : rest.slice(separator).trim() || undefined;
+  const scan = await runtime.agentScanner.scan();
+  const item = scan.items.find((candidate) => candidate.id === agentId);
 
-    if (separator < 0) {
-      throw new Error("用法：/agents role <id> <岗位>（清除用 --clear）");
-    }
-
-    const agentId = rest.slice(0, separator);
-    const title = rest.slice(separator).trim();
-
-    if (!title) {
-      throw new Error("用法：/agents role <id> <岗位>（清除用 --clear）");
-    }
-
-    if (title === "--clear") {
-      const removed = await runtime.agentRoleStore.clear(agentId);
-      output.write(
-        removed ? `已清除 ${agentId} 的岗位。\n` : `${agentId} 还没有设置岗位。\n`,
-      );
-      return;
-    }
-
-    const scan = await runtime.agentScanner.scan();
-
-    if (!scan.items.some((item) => item.id === agentId)) {
-      throw new Error(`未检测到 agent：${agentId}`);
-    }
-
-    const assignment = await runtime.agentRoleStore.set(agentId, title);
-    output.write(`已设置 ${agentId} 的岗位：${assignment.title}\n`);
-    return;
+  if (item === undefined) {
+    throw new Error(`没有检测到执行者：${agentId}`);
   }
 
-  if (subcommand === "test" || subcommand.startsWith("test ")) {
-    const rest = subcommand.slice("test".length).trim();
+  if (!item.available) {
+    throw new Error(`${item.name} 未安装或当前不可用，无法调用。`);
+  }
 
-    if (!rest) {
-      throw new Error("用法：/agents test <id> [要发送的文本]");
-    }
+  if (item.kind === "app") {
+    throw new Error(`${item.name} 是桌面客户端，没有可用的非交互调用入口。`);
+  }
 
-    const separator = rest.search(/\s/u);
-    const agentId = separator < 0 ? rest : rest.slice(0, separator);
-    const text =
-      separator < 0 ? undefined : rest.slice(separator).trim() || undefined;
-    const scan = await runtime.agentScanner.scan();
-    const item = scan.items.find((candidate) => candidate.id === agentId);
+  if (item.kind === "service") {
+    throw new Error(`${item.name} 是本地模型服务，请直接调用其 HTTP 接口。`);
+  }
 
-    if (item === undefined) {
-      throw new Error(`未检测到 agent：${agentId}`);
-    }
-
-    if (!item.available) {
-      throw new Error(`${item.name} 未安装或当前不可用，无法调用。`);
-    }
-
-    if (item.kind === "app") {
-      throw new Error(`${item.name} 是桌面客户端，没有可用的非交互调用入口。`);
-    }
-
-    if (item.kind === "service") {
-      throw new Error(`${item.name} 是本地模型服务，请直接调用其 HTTP 接口。`);
-    }
-
-    if (item.invokable !== true) {
-      throw new Error(
-        `${item.name} 暂不支持真实调用；当前支持 dsh、claude、antigravity。`,
-      );
-    }
-
-    if (item.connection?.status === "failed") {
-      output.write(`${item.name} 的连接测试曾失败，仍将尝试真实调用。\n`);
-    }
-
-    const answer = (
-      await readline.question(
-        `这会真实调用 ${item.name}（可能消耗模型额度），继续？[y/N] `,
-      )
-    )
-      .trim()
-      .toLowerCase();
-
-    if (answer !== "y" && answer !== "yes" && answer !== "是") {
-      output.write("已取消。\n");
-      return;
-    }
-
-    output.write(`正在调用 ${item.name}……\n`);
-
-    const result = await runtime.agentScanner.invoke(
-      agentId,
-      text === undefined ? {} : { text },
+  if (item.invokable !== true) {
+    throw new Error(
+      `${item.name} 暂不支持真实调用；当前支持 dsh、claude、antigravity、doubao。`,
     );
-    output.write(`${formatAgentInvoke(result)}\n`);
+  }
+
+  if (item.connection?.status === "failed") {
+    output.write(`${item.name} 的连接测试曾失败，仍将尝试真实调用。\n`);
+  }
+
+  const answer = (
+    await readline.question(
+      `这会真实调用 ${item.name}（可能消耗模型额度），继续？[y/N] `,
+    )
+  )
+    .trim()
+    .toLowerCase();
+
+  if (answer !== "y" && answer !== "yes" && answer !== "是") {
+    output.write("已取消。\n");
     return;
   }
 
-  throw new Error(
-    "用法：/agents [role <id> <岗位> | role <id> --clear | test <id> [文本]]",
+  output.write(`正在调用 ${item.name}……\n`);
+
+  const result = await runtime.agentScanner.invoke(
+    agentId,
+    text === undefined ? {} : { text },
   );
+  output.write(`${formatAgentInvoke(result)}\n`);
+}
+
+/**
+ * 处理 /backup [路径] [--encrypt]。
+ *
+ * 不传路径时写到 `<dataDir>/backups/`；凭据文件由 data-backup 整体排除。
+ * 加 `--encrypt` 后在终端用隐藏输入设置口令，口令只留在本次进程内存中，
+ * 既不进入 shell 历史，也不写进归档或日志。
+ */
+async function handleBackupCommand(
+  command: string,
+  runtime: RuntimeComponents,
+  readline: CliQuestioner,
+): Promise<void> {
+  const options = parseBackupArguments(command);
+  let passphrase: string | undefined;
+
+  if (options.encrypt) {
+    passphrase = await readHiddenAnswer(
+      readline,
+      "设置归档口令（输入不回显）：",
+    );
+
+    if (passphrase.length === 0) {
+      throw new Error("口令不能为空；未生成归档。");
+    }
+
+    const confirmation = await readHiddenAnswer(
+      readline,
+      "再次输入口令确认：",
+    );
+
+    if (confirmation !== passphrase) {
+      output.write("两次口令不一致，已取消。\n");
+      return;
+    }
+  }
+
+  const result = await runtime.dataManagementService.createBackup({
+    ...(options.outputPath === undefined
+      ? {}
+      : { outputPath: options.outputPath }),
+    ...(passphrase === undefined ? {} : { passphrase }),
+  });
+
+  output.write(`已导出备份：${result.archivePath}\n`);
+  output.write(
+    `文件 ${result.fileCount} 个，共 ${formatBytes(result.totalBytes)}；生成时间 ${result.createdAt}\n`,
+  );
+  output.write(
+    result.encrypted
+      ? "归档已使用口令加密（AES-256-GCM）；恢复时必须提供同一口令。\n"
+      : "归档未加密（明文）；恢复不需要口令。\n",
+  );
+
+  for (const item of result.excluded) {
+    output.write(`已排除 ${item.path}：${item.reason}\n`);
+  }
+}
+
+/**
+ * 处理 /restore <归档> [merge|overwrite]。
+ *
+ * 先检查完整性与版本；加密归档会在检查结果里提示口令要求，终端用隐藏输入
+ * 读取口令后重新检查。有冲突且用户没指定策略时，必须输入 merge 或 overwrite。
+ */
+async function handleRestoreCommand(
+  command: string,
+  runtime: RuntimeComponents,
+  readline: CliQuestioner,
+): Promise<void> {
+  let rest = command.slice("/restore".length).trim();
+
+  if (rest === "") {
+    throw new Error("用法：/restore <归档路径> [merge|overwrite]");
+  }
+
+  let strategy: "merge" | "overwrite" | undefined;
+  const strategyMatch = /\s+(merge|overwrite)\s*$/iu.exec(rest);
+
+  if (strategyMatch !== null) {
+    strategy = strategyMatch[1]!.toLowerCase() as "merge" | "overwrite";
+    rest = rest.slice(0, strategyMatch.index).trim();
+  }
+
+  const archivePath = stripQuotes(rest);
+
+  if (archivePath === "") {
+    throw new Error("用法：/restore <归档路径> [merge|overwrite]");
+  }
+
+  let passphrase: string | undefined;
+  let inspection = await runtime.dataManagementService.inspectBackup({
+    archivePath,
+  });
+
+  if (!inspection.compatible && inspection.passwordRequired === true) {
+    passphrase = await readHiddenAnswer(
+      readline,
+      "该归档已加密，请输入口令（输入不回显）：",
+    );
+
+    if (passphrase.length === 0) {
+      output.write("已取消恢复。\n");
+      return;
+    }
+
+    inspection = await runtime.dataManagementService.inspectBackup({
+      archivePath,
+      passphrase,
+    });
+  }
+
+  if (!inspection.compatible) {
+    output.write(`无法恢复：${inspection.reason}\n`);
+    return;
+  }
+
+  output.write(
+    inspection.encrypted
+      ? "归档已加密（AES-256-GCM），口令校验通过。\n"
+      : "该归档未加密（明文），恢复不需要口令。\n",
+  );
+
+  const manifest = inspection.manifest;
+  output.write(
+    `归档可恢复：${manifest.fileCount} 个文件，共 ${formatBytes(manifest.totalBytes)}，数据版本 ${manifest.dataSchemaVersion}，生成于 ${manifest.createdAt}\n`,
+  );
+
+  for (const item of manifest.excluded) {
+    output.write(`归档已排除 ${item.path}：${item.reason}\n`);
+  }
+
+  if (inspection.conflicts.length > 0) {
+    output.write(
+      `检测到 ${inspection.conflicts.length} 个同名文件：${inspection.conflicts
+        .slice(0, 5)
+        .map((item) => item.path)
+        .join("、")}${inspection.conflicts.length > 5 ? " 等" : ""}\n`,
+    );
+
+    if (strategy === undefined) {
+      const answer = (
+        await readline.question(
+          "输入 merge（合并）或 overwrite（覆盖），其它输入取消：",
+        )
+      )
+        .trim()
+        .toLowerCase();
+
+      if (answer !== "merge" && answer !== "overwrite") {
+        output.write("已取消恢复。\n");
+        return;
+      }
+
+      strategy = answer;
+    }
+  }
+
+  const result = await runtime.dataManagementService.restoreBackup({
+    archivePath,
+    ...(strategy === undefined ? {} : { strategy }),
+    ...(passphrase === undefined ? {} : { passphrase }),
+  });
+
+  output.write(
+    `恢复完成（${result.strategy === "merge" ? "合并" : "覆盖"}）：写入 ${result.restored.length} 个，合并 ${result.merged.length} 个，跳过 ${result.skipped.length} 个。\n`,
+  );
+
+  if (result.restored.length > 0 && result.restored.length <= 20) {
+    output.write(`写入：${result.restored.join("、")}\n`);
+  }
+
+  if (result.merged.length > 0 && result.merged.length <= 20) {
+    output.write(`合并：${result.merged.join("、")}\n`);
+  }
+
+  if (result.autoBackupPath !== null) {
+    output.write(`恢复前的现有数据已自动备份：${result.autoBackupPath}\n`);
+  }
+
+  for (const item of result.skipped) {
+    output.write(`跳过 ${item.path}：${item.reason}\n`);
+  }
+
+  output.write("请重启 Kotana，让恢复后的数据完整生效。\n");
+}
+
+/**
+ * 处理 /clear 与 /clear-data。
+ *
+ * 删除前先列出内容，再要求输入 y 与 DELETE 两次确认；保留项同样说明原因。
+ */
+async function handleClearCommand(
+  runtime: RuntimeComponents,
+  readline: { question: (query: string) => Promise<string> },
+): Promise<void> {
+  const preview = await runtime.dataManagementService.previewClear();
+  const existing = preview.entries.filter((entry) => entry.exists);
+
+  if (existing.length === 0) {
+    output.write("没有可清除的本地数据。\n");
+    return;
+  }
+
+  output.write("将删除以下本地数据（不可恢复）：\n");
+
+  for (const entry of existing) {
+    output.write(
+      `  - ${entry.label}（${entry.path}）：${entry.fileCount} 个文件，${formatBytes(entry.totalBytes)}\n`,
+    );
+  }
+
+  output.write("会保留：\n");
+
+  for (const kept of preview.kept) {
+    output.write(`  - ${kept.label}（${kept.path}）：${kept.reason}\n`);
+  }
+
+  const first = (
+    await readline.question("确认删除以上内容？[y/N] ")
+  )
+    .trim()
+    .toLowerCase();
+
+  if (first !== "y" && first !== "yes" && first !== "是") {
+    output.write("已取消。\n");
+    return;
+  }
+
+  const second = (
+    await readline.question(
+      `这是不可恢复的操作。请输入 ${DELETE_CONFIRMATION} 确认：`,
+    )
+  ).trim();
+
+  if (second !== DELETE_CONFIRMATION) {
+    output.write("确认词不正确，已取消。\n");
+    return;
+  }
+
+  const result = await runtime.dataManagementService.clearLocalData({
+    confirmation: second,
+  });
+
+  output.write(`已删除 ${result.deleted.length} 项本地数据。\n`);
+  output.write("请重启 Kotana；部分设置会重新生成默认值。\n");
+}
+
+/** 去掉路径两侧成对的引号。 */
+function stripQuotes(value: string): string {
+  if (
+    (value.startsWith('"') && value.endsWith('"')) ||
+    (value.startsWith("'") && value.endsWith("'"))
+  ) {
+    return value.slice(1, -1);
+  }
+
+  return value;
+}
+
+/** CLI 只需要提问能力；隐藏输入会临时接管 readline 的回显。 */
+interface CliQuestioner {
+  question(query: string): Promise<string>;
+}
+
+/**
+ * 读取一行敏感输入。
+ *
+ * 终端支持时临时关闭回显；不支持时退回普通提示，口令始终只作为输入内容，
+ * 不会拼进命令行参数，因此不会进入 shell 历史。
+ */
+async function readHiddenAnswer(
+  readline: CliQuestioner,
+  prompt: string,
+): Promise<string> {
+  const internal = readline as unknown as {
+    _writeToOutput?: (this: unknown, text: string) => void;
+  };
+  const original = internal._writeToOutput;
+
+  if (!input.isTTY || typeof original !== "function") {
+    return readline.question(prompt);
+  }
+
+  let muted = false;
+  internal._writeToOutput = function (this: unknown, text: string): void {
+    if (!muted) {
+      original.call(this, text);
+    }
+  };
+
+  output.write(prompt);
+  muted = true;
+
+  try {
+    const answer = await readline.question("");
+    output.write("\n");
+    return answer;
+  } finally {
+    internal._writeToOutput = original;
+  }
+}
+
+/** 解析 `/backup` 的参数：可选路径与 `--encrypt` 标记。 */
+function parseBackupArguments(command: string): {
+  outputPath?: string;
+  encrypt: boolean;
+} {
+  const tokens = splitCommandTokens(command.slice("/backup".length));
+  const parts: string[] = [];
+  let encrypt = false;
+
+  for (const token of tokens) {
+    if (token === "--encrypt" || token === "-e") {
+      encrypt = true;
+      continue;
+    }
+
+    parts.push(token);
+  }
+
+  const outputPath = parts.join(" ").trim();
+  return {
+    ...(outputPath === "" ? {} : { outputPath }),
+    encrypt,
+  };
+}
+
+/** 按空白拆分参数，保留成对引号内的空格。 */
+function splitCommandTokens(text: string): string[] {
+  const tokens: string[] = [];
+  const pattern = /"([^"]*)"|'([^']*)'|(\S+)/gu;
+  let match: RegExpExecArray | null;
+
+  while ((match = pattern.exec(text)) !== null) {
+    tokens.push(match[1] ?? match[2] ?? match[3] ?? "");
+  }
+
+  return tokens;
+}
+
+/** 把字节数格式化成便于阅读的单位。 */
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 /**
@@ -585,733 +1081,9 @@ function maskId(value: string): string {
   return `${value.slice(0, 4)}***${value.slice(-4)}`;
 }
 
-/** 处理一条 CLI 输入，并返回下一次循环使用的会话 ID。 */
-async function handleCliCommand(
-  line: string,
-  runtime: ReturnType<typeof createRuntime>,
-  sessionId: string | undefined,
-): Promise<string | undefined> {
-  if (line === "/help") {
-    output.write(CLI_HELP);
-    return sessionId;
-  }
-
-  if (line === "/session") {
-    if (!sessionId) {
-      output.write("当前没有会话。\n");
-      return sessionId;
-    }
-
-    const session = await runtime.sessionService.get(sessionId);
-    output.write(`${JSON.stringify(session, null, 2)}\n`);
-    return sessionId;
-  }
-
-  if (line === "/sessions") {
-    const sessions = await runtime.sessionService.list();
-
-    if (sessions.length === 0) {
-      output.write("暂无会话。\n");
-      return sessionId;
-    }
-
-    for (const session of sessions) {
-      output.write(
-        `${session.id}\t${session.status}\t${session.title ?? "未命名"}\t${session.messages.length} 条消息\n`,
-      );
-    }
-
-    return sessionId;
-  }
-
-  if (line === "/new") {
-    const session = await runtime.sessionService.create();
-    output.write(`已创建会话：${session.id}\n`);
-    return session.id;
-  }
-
-  if (line === "/close") {
-    if (!sessionId) {
-      output.write("当前没有会话。\n");
-      return sessionId;
-    }
-
-    const closed = await runtime.sessionService.close(sessionId);
-    output.write(`已关闭会话：${closed.id}\n`);
-    return undefined;
-  }
-
-  if (line.startsWith("/memory")) {
-    const query = line.slice("/memory".length).trim();
-
-    if (!query) {
-      throw new Error("用法：/memory <关键词>");
-    }
-
-    const memories = await runtime.memoryService.search(query, {
-      status: "active",
-      limit: 10,
-    });
-
-    if (memories.length === 0) {
-      output.write("没有匹配的 active 记忆。\n");
-      return sessionId;
-    }
-
-    for (const memory of memories) {
-      output.write(`${memory.id}\t${memory.type}\t${memory.content}\n`);
-    }
-
-    return sessionId;
-  }
-
-  if (line === "/task" || line.startsWith("/task ")) {
-    const text = line.slice("/task".length).trim();
-
-    if (!text) {
-      throw new Error("用法：/task <要下属做的事>");
-    }
-
-    const preparation = await prepareDispatch(runtime, text);
-    const roleLabel =
-      preparation.agentRole === undefined ? "" : `（岗位：${preparation.agentRole}）`;
-    output.write(`已选择 ${preparation.agentName}${roleLabel}，正在派单……\n`);
-
-    const report = await runtime.facade.dispatchTask(
-      {
-        text,
-        context: {
-          agentId: preparation.agentId,
-          ...(preparation.agentRole === undefined
-            ? {}
-            : { agentRole: preparation.agentRole }),
-          toolCatalog: preparation.toolCatalog,
-        },
-      },
-      (event) => {
-        if (event.kind === "tool_call") {
-          const tool = event.raw["tool"];
-          output.write(`[进度] ${typeof tool === "string" ? tool : "工具调用"}\n`);
-        }
-      },
-    );
-
-    output.write(
-      `[结论] ${report.outcome}（${Math.round(report.durationMs / 1000)} 秒）\n`,
-    );
-    output.write(`${report.speech}\n`);
-
-    if (report.text.trim()) {
-      output.write(`\n${report.text}\n`);
-    }
-
-    return sessionId;
-  }
-
-  const result = await consumeRuntimeStream(
-    runtime.runtimeService.runStream({
-      ...(sessionId ? { sessionId } : {}),
-      content: line,
-    }),
-  );
-  sessionId = result.session.id;
-
-  for (const commandResult of result.commandResults) {
-    output.write(
-      `[命令 ${commandResult.kind}] ${commandResult.status}${
-        commandResult.error ? `：${commandResult.error.message}` : ""
-      }\n`,
-    );
-  }
-
-  return sessionId;
-}
-
-/** 一次派活前的选择结果。 */
-export interface DispatchPreparation {
-  readonly agentId: string;
-  readonly agentName: string;
-  readonly agentRole?: string;
-  readonly toolCatalog: string;
-}
-
-/** prepareDispatch 需要的最小运行时能力。 */
-export interface DispatchPreparationRuntime {
-  readonly taskAnalyzer: {
-    analyze(text: string): Promise<{ readonly suggestedRole: string }>;
-  };
-  readonly agentScanner: {
-    scan(): Promise<{ readonly items: readonly DispatchAgentCandidate[] }>;
-  };
-  readonly agentRoleStore: {
-    list(): Promise<DispatchRoleMap>;
-  };
-  readonly softwareScanner: {
-    scan(options?: { readonly includeUncallable?: boolean }): Promise<DispatchToolCatalog>;
-  };
-}
-
-/**
- * 在一次派活前分析任务、选择 agent，并生成本机工具清单。
- *
- * 任务分析失败时退回默认 agent；agent 检测失败则整次派活失败，避免把活
- * 派给未知的下属。软件检测失败不阻断派活，但会把失败原因写进工单。
- */
-export async function prepareDispatch(
-  runtime: DispatchPreparationRuntime,
-  text: string,
-): Promise<DispatchPreparation> {
-  let suggestedRole: string | undefined;
-
-  try {
-    const analysis = await runtime.taskAnalyzer.analyze(text);
-    suggestedRole = analysis.suggestedRole;
-  } catch (error) {
-    output.write(
-      `[派活] 任务分析失败：${getErrorMessage(error)}；按默认 agent 选择。\n`,
-    );
-  }
-
-  const [scan, roles, software] = await Promise.all([
-    runtime.agentScanner.scan(),
-    runtime.agentRoleStore.list(),
-    runtime.softwareScanner.scan({ includeUncallable: true }).then(
-      (result) => ({ result }),
-      (error: unknown) => ({ error: getErrorMessage(error) }),
-    ),
-  ]);
-  const selection = selectDispatchAgent(scan.items, roles, suggestedRole);
-
-  if (selection.agent === undefined) {
-    throw new Error("没有可真实调用的 agent，请先运行 /agents 检查");
-  }
-
-  const role = selection.reason === "role-match" ? selection.role : undefined;
-  const toolCatalog =
-    "result" in software
-      ? buildToolCatalogSection(software.result)
-      : [
-          "## 可调用工具",
-          `工具检测失败：${software.error}`,
-          "派活时不要假设任何软件一定存在。",
-        ].join("\n");
-
-  return {
-    agentId: selection.agent.id,
-    agentName: selection.agent.name,
-    ...(role === undefined ? {} : { agentRole: role }),
-    toolCatalog,
-  };
-}
-
-/**
- * 消费 Runtime 流式事件并把文本增量写到终端。
- *
- * assistant 消息和运行日志由 Runtime 在 completed 事件前完成持久化，
- * CLI 只负责展示增量，并在完成后继续展示命令执行结果。
- */
-export async function consumeRuntimeStream(
-  stream: AsyncIterable<RuntimeStreamEvent>,
-  write: (text: string) => void = (text) => output.write(text),
-): Promise<RuntimeRunResult> {
-  let result: RuntimeRunResult | undefined;
-  let wroteText = false;
-
-  try {
-    for await (const event of stream) {
-      if (event.type === "text.delta") {
-        write(event.text);
-        wroteText = true;
-        continue;
-      }
-
-      if (event.type === "completed") {
-        result = event.result;
-      }
-    }
-  } catch (error) {
-    // 流式响应中途失败时先换行，避免错误提示和已输出文本粘在同一行。
-    if (wroteText) {
-      write("\n");
-    }
-    throw error;
-  }
-
-  if (!result) {
-    throw new Error("Runtime 流式响应缺少 completed 事件");
-  }
-
-  if (wroteText) {
-    write("\n");
-  }
-
-  return result;
-}
-
-/** 把 agent 检测结果排成终端清单。 */
-function formatAgentScan(
-  result: AgentScanResult,
-  roles: Readonly<Record<string, AgentRoleAssignment>> = {},
-): string {
-  const callable = result.items.filter(
-    (item) => item.kind !== "app" && connectionStatus(item) === "ok",
-  );
-  const failed = result.items.filter(
-    (item) =>
-      item.kind !== "app" &&
-      item.available &&
-      connectionStatus(item) === "failed",
-  );
-  const desktopAvailable = result.items.filter(
-    (item) => item.kind === "app" && item.available,
-  );
-  const cli = result.items.filter((item) => item.kind === "cli");
-  const apps = result.items.filter((item) => item.kind === "app");
-  const services = result.items.filter((item) => item.kind === "service");
-  const summaryParts = [`检测到 ${callable.length} 个可调用 agent`];
-
-  if (failed.length > 0) {
-    summaryParts.push(`${failed.length} 个已安装但连接失败`);
-  }
-
-  if (desktopAvailable.length > 0) {
-    summaryParts.push(`${desktopAvailable.length} 个仅桌面客户端`);
-  }
-
-  const lines = [
-    `${summaryParts.join("，")}（${new Date(result.scannedAt).toLocaleString("zh-CN")}）。`,
-  ];
-
-  if (cli.length > 0) {
-    lines.push("", "CLI 智能体：", ...cli.map((item) => formatAgentItem(item, roles)));
-  }
-
-  if (apps.length > 0) {
-    lines.push("", "桌面客户端：", ...apps.map((item) => formatAgentItem(item, roles)));
-  }
-
-  if (services.length > 0) {
-    lines.push("", "本地模型服务：", ...services.map((item) => formatAgentItem(item, roles)));
-  }
-
-  return lines.join("\n");
-}
-
-/** 格式化单个 agent 或服务。 */
-function formatAgentItem(
-  item: AgentScanItem,
-  roles: Readonly<Record<string, AgentRoleAssignment>> = {},
-): string {
-  const role = roles[item.id];
-  const roleLine = role === undefined ? "" : `\n    岗位：${role.title}`;
-  const connectionLine = formatConnection(item);
-
-  if (item.kind === "app") {
-    if (!item.available) {
-      return `  [未安装] ${item.name}`;
-    }
-
-    return `  [仅桌面] ${item.name}${item.version ? ` ${item.version}` : ""}（${item.path ?? ""}；不可通过 CLI 调用）${roleLine}${connectionLine}`;
-  }
-
-  if (item.kind === "cli") {
-    if (!item.available) {
-      return `  [未安装] ${item.name}（${(item.commands ?? []).join(" / ")}）`;
-    }
-
-    const label = item.connection?.status === "failed" ? "[已安装]" : "[可用]";
-    const methods = item.methods !== undefined && item.methods.length > 0
-      ? `\n    调用方式：${item.methods.join("、")}`
-      : "";
-    const invokeHint =
-      item.invokable === true
-        ? `\n    真实调用：/agents test ${item.id}`
-        : "";
-    return `  ${label} ${item.name}${item.version ? ` ${item.version}` : ""}（${item.path ?? item.command ?? ""}）${roleLine}${connectionLine}${methods}${invokeHint}`;
-  }
-
-  if (!item.available) {
-    return `  [不可用] ${item.name}（${item.endpoint ?? ""}）${connectionLine}`;
-  }
-
-  const models = item.models !== undefined && item.models.length > 0
-    ? `；模型：${item.models.join("、")}`
-    : "";
-  const methods = item.methods !== undefined && item.methods.length > 0
-    ? `\n    调用方法：${item.methods.join("、")}`
-    : "";
-  return `  [可用] ${item.name}${item.version ? ` ${item.version}` : ""}（${item.endpoint ?? ""}${models}）${roleLine}${connectionLine}${methods}`;
-}
-
-/** 取连接状态；旧数据没有 connection 时按 available 推断。 */
-function connectionStatus(item: AgentScanItem): "ok" | "failed" | "skipped" {
-  return item.connection?.status ?? (item.available ? "ok" : "skipped");
-}
-
-/** 格式化连接状态、报错与可能原因。 */
-function formatConnection(item: AgentScanItem): string {
-  const connection = item.connection;
-
-  if (connection === undefined) {
-    return "";
-  }
-
-  if (connection.status === "ok") {
-    return "\n    连接：正常";
-  }
-
-  if (connection.status === "skipped") {
-    return connection.reason === undefined
-      ? ""
-      : `\n    连接：跳过（${connection.reason}）`;
-  }
-
-  const error = connection.error === undefined ? "" : `：${connection.error}`;
-  const hints =
-    connection.hints !== undefined && connection.hints.length > 0
-      ? `\n    可能原因：${connection.hints.map((hint) => `\n      - ${hint}`).join("")}`
-      : "";
-
-  return `\n    连接失败${error}${hints}`;
-}
-
-/** 把真实调用结果排成终端文本。 */
-function formatAgentInvoke(result: AgentInvokeResult): string {
-  const seconds = (result.durationMs / 1_000).toFixed(1);
-
-  if (result.ok) {
-    const lines = [`${result.name} 调用成功（${seconds} 秒）。`];
-
-    if (result.text) {
-      lines.push("", "输出：", result.text);
-    }
-
-    return lines.join("\n");
-  }
-
-  const lines = [`${result.name} 调用失败：${result.error ?? "未知错误"}`];
-
-  if (result.hints !== undefined && result.hints.length > 0) {
-    lines.push("", "可能原因：", ...result.hints.map((hint) => `  - ${hint}`));
-  }
-
-  if (result.text) {
-    lines.push("", "已产生的输出：", result.text);
-  }
-
-  return lines.join("\n");
-}
-
-/** 把软件检测结果排成终端清单。 */
-function formatSoftwareScan(result: SoftwareScanResult): string {
-  const callable = result.items.filter(
-    (item) => item.available && item.callable && softwareConnectionStatus(item) !== "failed",
-  );
-  const guiOnly = result.items.filter(
-    (item) => item.available && !item.callable,
-  );
-  const failed = result.items.filter(
-    (item) => item.available && softwareConnectionStatus(item) === "failed",
-  );
-  const missing = result.items.filter((item) => !item.available);
-  const programs = result.items.filter((item) => item.kind === "program");
-  const summaryParts = [`检测到 ${callable.length} 个可调用软件`];
-
-  if (guiOnly.length > 0) {
-    summaryParts.push(`另有 ${guiOnly.length} 个已安装但仅 GUI`);
-  }
-
-  if (programs.length > 0) {
-    summaryParts.push(`${programs.length} 个其他已安装软件未收录调用方式`);
-  }
-
-  if (failed.length > 0) {
-    summaryParts.push(`${failed.length} 个已安装但连接失败`);
-  }
-
-  if (missing.length > 0) {
-    summaryParts.push(`${missing.length} 个未安装（附替代方案）`);
-  }
-
-  const lines = [
-    `${summaryParts.join("，")}（${new Date(result.scannedAt).toLocaleString("zh-CN")}）。`,
-  ];
-
-  if (result.drives !== undefined && result.drives.length > 0) {
-    lines.push(
-      `文件搜索盘：${result.drives.join("、")}（注册表安装清单不受盘符限制）。`,
-    );
-  }
-
-  if (callable.length > 0) {
-    lines.push("", "可调用软件：", ...callable.map((item) => formatSoftwareItem(item, "available")));
-  }
-
-  if (guiOnly.length > 0 || failed.length > 0 || missing.length > 0) {
-    lines.push("", "不可调用软件：");
-  }
-
-  if (guiOnly.length > 0) {
-    lines.push(
-      "",
-      "已安装但仅 GUI（可启动，需要 UI 自动化或协议）：",
-      ...guiOnly.map((item) => formatSoftwareItem(item, "gui")),
-    );
-  }
-
-  if (failed.length > 0) {
-    lines.push(
-      "",
-      "已安装但连接失败：",
-      ...failed.map((item) => formatSoftwareItem(item, "failed")),
-    );
-  }
-
-  if (missing.length > 0) {
-    lines.push(
-      "",
-      "未安装软件（附替代方案）：",
-      ...missing.map((item) => formatSoftwareItem(item, "missing")),
-    );
-  }
-
-  if (programs.length > 0) {
-    lines.push(
-      "",
-      "其他已安装软件（未收录调用方式）：",
-      ...programs.map((item) => formatSoftwareItem(item, "program")),
-    );
-  }
-
-  return lines.join("\n");
-}
-
-/** `/tools` 的展示选项。 */
-export interface ToolsOptions {
-  readonly drives?: readonly string[];
-  readonly includeUncallable: boolean;
-  readonly includeAll: boolean;
-}
-
-/** 解析 `/tools [--drives C,D] [--include-uncallable | --all]`；null 表示用法错误。 */
-export function parseToolsOptions(command: string): ToolsOptions | null {
-  const tokens = command.trim().split(/\s+/u);
-
-  if (tokens[0] !== "/tools") {
-    return null;
-  }
-
-  const drives: string[] = [];
-  let includeUncallable = false;
-  let includeAll = false;
-
-  for (let index = 1; index < tokens.length; index += 1) {
-    const token = tokens[index];
-
-    if (token === "--all") {
-      includeAll = true;
-      includeUncallable = true;
-      continue;
-    }
-
-    if (token === "--include-uncallable") {
-      includeUncallable = true;
-      continue;
-    }
-
-    if (token === "--drives") {
-      const before = drives.length;
-      let cursor = index + 1;
-
-      while (cursor < tokens.length) {
-        const next = tokens[cursor];
-
-        if (next === undefined || next.startsWith("--")) {
-          break;
-        }
-
-        drives.push(
-          ...next
-            .split(",")
-            .map((part) => part.trim())
-            .filter((part) => part !== ""),
-        );
-        cursor += 1;
-      }
-
-      if (drives.length === before) {
-        return null;
-      }
-
-      index = cursor - 1;
-      continue;
-    }
-
-    return null;
-  }
-
-  return {
-    includeUncallable,
-    includeAll,
-    ...(drives.length === 0 ? {} : { drives }),
-  };
-}
-
-/** 格式化单个软件条目。 */
-function formatSoftwareItem(
-  item: SoftwareScanItem,
-  mode: "available" | "failed" | "gui" | "missing" | "program",
-): string {
-  if (mode === "program") {
-    return [
-      `  [未收录] ${item.name}${item.version ? ` ${item.version}` : ""}（${item.path ?? "路径未知"}）`,
-      ...(item.publisher === undefined ? [] : [`    发布者：${item.publisher}`]),
-      "    软件功能：未收录",
-      "    可执行任务：未收录",
-      "    调用方式：未收录",
-      item.alternatives.length > 0
-        ? `    替代方案：${item.alternatives.map((text) => `\n      - ${text}`).join("")}`
-        : "",
-    ]
-      .filter((line) => line !== "")
-      .join("\n");
-  }
-
-  if (mode === "missing") {
-    const lines = [
-      `  [未安装] ${item.name}${item.command === undefined ? "" : `（${item.command}）`}`,
-    ];
-
-    if (item.capabilities.length > 0) {
-      lines.push(`    软件功能：${item.capabilities.join("；")}`);
-    }
-
-    if (item.tasks.length > 0) {
-      lines.push(`    可执行任务：${item.tasks.join("；")}`);
-    }
-
-    if (item.alternatives.length > 0) {
-      lines.push(
-        `    替代方案：${item.alternatives.map((text) => `\n      - ${text}`).join("")}`,
-      );
-    }
-
-    return lines.join("\n");
-  }
-
-  const label =
-    mode === "gui"
-      ? "[仅 GUI]"
-      : item.kind === "app"
-        ? `[${item.callableVia ?? "仅 GUI"}]`
-        : mode === "failed"
-          ? "[已安装]"
-          : "[可用]";
-  const lines = [
-    `  ${label} ${item.name}${item.version ? ` ${item.version}` : ""}（${item.path ?? item.command ?? ""}）`,
-  ];
-
-  if (item.capabilities.length > 0) {
-    lines.push(`    软件功能：${item.capabilities.join("；")}`);
-  }
-
-  if (item.tasks.length > 0) {
-    lines.push(`    可执行任务：${item.tasks.join("；")}`);
-  }
-
-  if (item.methods.length > 0) {
-    lines.push(
-      `    ${mode === "gui" ? "启动/自动化方式" : "调用方式"}：${item.methods.join("；")}`,
-    );
-  }
-
-  const connection = formatSoftwareConnection(item);
-
-  if (connection) {
-    lines.push(connection);
-  }
-
-  if (mode !== "available" && item.alternatives.length > 0) {
-    lines.push(
-      `    替代方案：${item.alternatives.map((text) => `\n      - ${text}`).join("")}`,
-    );
-  }
-
-  return lines.join("\n");
-}
-
-/** 取软件连接状态；旧数据没有 connection 时按 available 推断。 */
-function softwareConnectionStatus(item: SoftwareScanItem): "ok" | "failed" | "skipped" {
-  return item.connection?.status ?? (item.available ? "ok" : "skipped");
-}
-
-/** 格式化软件连接状态、报错与可能原因。 */
-function formatSoftwareConnection(item: SoftwareScanItem): string {
-  const connection = item.connection;
-
-  if (connection === undefined) {
-    return "";
-  }
-
-  if (connection.status === "ok") {
-    return "    连接：正常";
-  }
-
-  if (connection.status === "skipped") {
-    return connection.reason === undefined
-      ? ""
-      : `    连接：跳过（${connection.reason}）`;
-  }
-
-  const error = connection.error === undefined ? "" : `：${connection.error}`;
-  const hints =
-    connection.hints !== undefined && connection.hints.length > 0
-      ? `\n    可能原因：${connection.hints.map((hint) => `\n      - ${hint}`).join("")}`
-      : "";
-
-  return `    连接失败${error}${hints}`;
-}
-
-/** 把任务分析结果排成终端文本。 */
-function formatTaskAnalysis(analysis: TaskAnalysis): string {
-  const complexityLabel =
-    analysis.complexity === "low" ? "低" : analysis.complexity === "high" ? "高" : "中";
-  const lines = [
-    `任务分析：${analysis.taskType.name} / ${complexityLabel}复杂度`,
-    `摘要：${analysis.summary}`,
-    `建议岗位：${analysis.suggestedRole}`,
-  ];
-
-  if (analysis.skills.length > 0) {
-    lines.push(`关键技能：${analysis.skills.join("、")}`);
-  }
-
-  if (analysis.keywords.length > 0) {
-    lines.push(`命中关键词：${analysis.keywords.join("、")}`);
-  }
-
-  if (analysis.risks.length > 0) {
-    lines.push("风险提示：", ...analysis.risks.map((risk) => `  - ${risk}`));
-  }
-
-  if (analysis.acceptanceCriteria.length > 0) {
-    lines.push(
-      "验收建议：",
-      ...analysis.acceptanceCriteria.map((item) => `  - ${item}`),
-    );
-  }
-
-  return lines.join("\n");
-}
-
 /** 判断 readline 是否因输入流结束而关闭。 */
 function isReadlineClosedError(error: unknown): boolean {
   return error instanceof Error && /closed|EOF|aborted/i.test(error.message);
-}
-
-/** 将未知异常转换为稳定的 CLI 错误文本。 */
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 if (import.meta.url === `file://${process.argv[1]?.replaceAll("\\", "/")}`) {

@@ -1,7 +1,7 @@
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeProvider } from "../../src/adapters/providers/fake-provider.js";
 import type { AgentTask } from "../../src/ports/agent-executor.js";
 import { createRuntime } from "../../src/runtime/create-runtime.js";
@@ -9,6 +9,7 @@ import { createRuntime } from "../../src/runtime/create-runtime.js";
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await Promise.all(
     temporaryDirectories.splice(0).map((directory) =>
       rm(directory, { recursive: true, force: true }),
@@ -36,6 +37,7 @@ describe("createRuntime", () => {
       config: {
         environment: "development",
         dataDir,
+        installDir: dataDir,
       },
       provider,
       now: () => "2026-11-21T04:00:00.000Z",
@@ -83,6 +85,7 @@ describe("createRuntime", () => {
       config: {
         environment: "development",
         dataDir,
+        installDir: dataDir,
       },
       providerConfig,
       now: () => "2026-11-22T00:00:00.000Z",
@@ -98,6 +101,52 @@ describe("createRuntime", () => {
     expect(files.join("\n")).not.toContain(providerConfig.apiKey);
   });
 
+  it("全新数据目录从引导待配置开始，成功聊过一句后记录第一句", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-runtime-"));
+    temporaryDirectories.push(dataDir);
+    const runtime = createRuntime({
+      config: {
+        environment: "development",
+        dataDir,
+        installDir: dataDir,
+      },
+      provider: new FakeProvider({
+        responses: [
+          {
+            content: "你好，我是 Kotana。",
+            toolCalls: [],
+            finishReason: "stop",
+          },
+        ],
+      }),
+      // 没有 API Key，Provider 步骤应保持待完成。
+      providerConfig: {
+        provider: "deepseek",
+        model: "deepseek-chat",
+        timeoutMs: 5_000,
+      },
+      now: () => "2026-11-23T00:00:00.000Z",
+    });
+
+    const fresh = await runtime.onboardingService.getStatus();
+    expect(fresh.started).toBe(false);
+    expect(fresh.steps.provider).toBe("pending");
+    expect(fresh.steps.firstChat).toBe("pending");
+    expect(fresh.completed).toBe(false);
+
+    // 开始引导会写入 started，重启后仍能继续。
+    await runtime.onboardingService.start();
+    expect((await runtime.onboardingService.getStatus()).started).toBe(true);
+
+    await runtime.runtimeService.run({ content: "你好" });
+
+    const afterChat = await runtime.onboardingService.getStatus();
+    expect(afterChat.steps.firstChat).toBe("done");
+    // Provider 仍没有 Key，不能因为聊过一句就误判为完成。
+    expect(afterChat.steps.provider).toBe("pending");
+    expect(afterChat.completed).toBe(false);
+  });
+
   it("注入执行代理后，门面可以派活并拿到验收报告", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "kotana-runtime-"));
     temporaryDirectories.push(dataDir);
@@ -106,6 +155,7 @@ describe("createRuntime", () => {
       config: {
         environment: "development",
         dataDir,
+        installDir: dataDir,
       },
       providerConfig: {
         provider: "fake",
@@ -136,6 +186,125 @@ describe("createRuntime", () => {
     expect(dispatched[0]?.cwd).toBe("D:/code-tasks");
     expect(dispatched[0]?.prompt).toContain("查一下下午在干嘛");
     expect(runtime.stewardService).toBeDefined();
+  });
+
+  it("默认启用 memoryWriter 近似度查重（merge 合并标签而不重复写入）", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-runtime-"));
+    temporaryDirectories.push(dataDir);
+    const runtime = createRuntime({
+      config: {
+        environment: "development",
+        dataDir,
+        installDir: dataDir,
+      },
+      provider: new FakeProvider(),
+      now: () => "2026-12-25T10:00:00.000Z",
+    });
+
+    const first = await runtime.memoryWriter.remember({
+      type: "preference",
+      content: "用户平时喜欢喝冰美式咖啡而且不加糖不加奶",
+      tags: ["饮品"],
+    });
+    const second = await runtime.memoryWriter.remember({
+      type: "preference",
+      content: "用户平时喜欢喝冰美式咖啡而且不加糖不加奶的",
+      tags: ["咖啡"],
+    });
+
+    expect(first.action).toBe("created");
+    expect(second.action).toBe("merged");
+    expect(second.memory.id).toBe(first.memory.id);
+    expect(second.memory.tags).toEqual(["饮品", "咖啡"]);
+    expect(await runtime.memoryService.list({ status: "active" })).toHaveLength(1);
+  });
+
+  it("启用远程嵌入时默认经过 redactBeforeEmbed 脱敏后再外发", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-runtime-"));
+    temporaryDirectories.push(dataDir);
+    const sentInputs: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          readonly input?: readonly string[];
+        };
+        const inputs = body.input ?? [];
+        sentInputs.push(...inputs);
+        return new Response(
+          JSON.stringify({
+            data: inputs.map((_item, index) => ({
+              index,
+              embedding: [1, 0, 0],
+            })),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+
+    const runtime = createRuntime({
+      config: {
+        environment: "development",
+        dataDir,
+        installDir: dataDir,
+      },
+      provider: new FakeProvider(),
+      embeddingConfig: {
+        provider: "siliconflow",
+        apiKey: "sf-test-key",
+        baseUrl: "https://embedding.test/v1",
+        model: "BAAI/bge-m3",
+      },
+      now: () => "2026-12-25T10:00:00.000Z",
+    });
+
+    await runtime.memoryService.create({
+      type: "note",
+      content:
+        "项目目录在 C:\\Users\\secretuser\\repo，密钥 sk-1234567890abcdef123456",
+      createdAt: "2026-12-25T10:00:00.000Z",
+    });
+
+    await runtime.memoryRetriever.retrieve({
+      text: "查一下 C:\\Users\\secretuser\\repo 的 sk-1234567890abcdef123456",
+    });
+
+    expect(sentInputs.length).toBeGreaterThanOrEqual(2);
+    for (const input of sentInputs) {
+      expect(input).not.toContain("secretuser");
+      expect(input).not.toContain("sk-1234567890abcdef123456");
+      expect(input).toContain("<user>");
+      expect(input).toContain("sk-***");
+    }
+  });
+
+  it("createRuntime 组装的 activityContext 已接入 memoryService 定期归档", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-runtime-"));
+    temporaryDirectories.push(dataDir);
+    const runtime = createRuntime({
+      config: {
+        environment: "development",
+        dataDir,
+        installDir: dataDir,
+      },
+      provider: new FakeProvider(),
+      now: () => "2026-12-25T10:00:00.000Z",
+    });
+
+    const expired = await runtime.memoryService.create({
+      type: "event",
+      content: "上个月的临时活动摘要",
+      createdAt: "2026-11-01T00:00:00.000Z",
+      expiresAt: "2026-12-01T00:00:00.000Z",
+    });
+
+    const archived = await runtime.activityContext.archiveExpiredIfDue();
+    expect(archived?.archivedIds).toEqual([expired.id]);
+    expect((await runtime.memoryService.get(expired.id))?.status).toBe(
+      "archived",
+    );
   });
 });
 

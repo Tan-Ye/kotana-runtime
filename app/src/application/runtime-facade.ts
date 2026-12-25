@@ -266,10 +266,13 @@ export class RuntimeFacade {
   ): Promise<StewardReport> {
     const service = this.options.stewardService;
     if (!service) {
-      throw new Error("当前 Runtime 未启用管家编排");
+      throw new Error("Kotana 主程序没有启用派活能力。");
     }
 
-    return service.dispatch(service.submit(input), onEvent);
+    return service.dispatch(
+      service.submit(input),
+      onEvent === undefined ? {} : { onEvent },
+    );
   }
 
   /** 读取运行日志；未配置日志端口时返回空列表。 */

@@ -221,21 +221,8 @@ describe("ButlerInsight", () => {
     });
   });
 
-  it("只给 dataDir 时按 <dataDir>/tools 约定找 butler、采集器和采集器数据目录", async () => {
-    const butlerDir = path.join(tempDir, "tools", "butler");
-    const collectorDir = path.join(tempDir, "tools", "collector");
-    mkdirSync(butlerDir, { recursive: true });
-    mkdirSync(collectorDir, { recursive: true });
-    writeFileSync(path.join(butlerDir, "lib.js"), FAKE_BUTLER_LIB, "utf8");
-    writeFileSync(path.join(collectorDir, "BehaviorCollector.exe"), "fake", "utf8");
-
-    const insight = new ButlerInsight({ dataDir: tempDir });
-    await insight.range(Date.now() - 60_000, Date.now());
-
-    expect(recorder().options).toEqual({
-      collector: path.join(collectorDir, "BehaviorCollector.exe"),
-      dataDir: path.join(collectorDir, "data-v2"),
-    });
+  it("没有显式路径和环境变量时给出可读配置错误", () => {
+    expect(() => new ButlerInsight()).toThrow("butler 入口未配置");
   });
 
   it("butler 入口不存在时报明确错误", async () => {

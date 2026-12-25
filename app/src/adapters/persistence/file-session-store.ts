@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import type { Session } from "../../domain/session.js";
 import { loadRuntimeConfig } from "../../runtime/config.js";
 import type { SessionStore } from "../../ports/session-store.js";
-import { FileWriteQueue } from "persistent-memory";
+import { FileWriteQueue } from "persistent-memory/adapters";
 
 /** 会话文件使用的当前数据格式版本。 */
 const SESSION_SCHEMA_VERSION = 1;
@@ -59,6 +59,10 @@ export class FileSessionStore implements SessionStore {
 
     if (!normalizedId) {
       throw new Error("会话 ID 不能为空");
+    }
+
+    if (normalizedId.toLowerCase() === "active") {
+      throw new Error("会话 ID 不能使用保留名称：active");
     }
 
     return resolve(
@@ -167,7 +171,7 @@ export class FileSessionStore implements SessionStore {
     await this.writeQueue.drain();
     await this.ensureSessionsDirectory();
     const files = (await readdir(this.sessionsDir))
-      .filter((fileName) => fileName.endsWith(".json"))
+      .filter((fileName) => fileName.endsWith(".json") && fileName !== "active.json")
       .sort();
 
     const sessions: Session[] = [];
@@ -241,8 +245,23 @@ function isSessionDocument(value: unknown): value is SessionDocument {
     (value.session.kind === undefined || value.session.kind === "standard" || value.session.kind === "companion") &&
     (value.session.status === "active" || value.session.status === "closed") &&
     Array.isArray(value.session.messages) &&
+    isOptionalSummary(value.session.summary) &&
     typeof value.session.createdAt === "string" &&
     typeof value.session.updatedAt === "string"
+  );
+}
+
+/** 可选摘要只校验最小结构；正文内容由领域层负责。 */
+function isOptionalSummary(value: unknown): boolean {
+  if (value === undefined) {
+    return true;
+  }
+
+  return (
+    isRecord(value) &&
+    typeof value.text === "string" &&
+    typeof value.throughMessageId === "string" &&
+    typeof value.updatedAt === "string"
   );
 }
 

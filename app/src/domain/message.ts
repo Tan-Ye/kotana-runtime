@@ -4,6 +4,13 @@ import { normalizeIsoTimestamp } from "./time.js";
 /** 会话消息的发送方类型，保持与具体模型供应商无关。 */
 export type MessageRole = "system" | "user" | "assistant" | "tool";
 
+/**
+ * 用户消息的来源入口。
+ *
+ * 只用于展示与排查，不参与人格、记忆和上下文装配；渠道不是权限边界。
+ */
+export type MessageOrigin = "cli" | "qq" | "web" | "system";
+
 /** Provider 请求或模型响应中的规范化工具调用。 */
 export interface MessageToolCall {
   /** 当前工具调用的稳定 ID。 */

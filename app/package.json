@@ -16,6 +16,7 @@
     "kotana": "tsx src/cli/entry.ts",
     "test": "vitest run",
     "test:watch": "vitest",
+    "eval:dialog": "tsx scripts/eval-dialog.ts",
     "typecheck": "tsc --noEmit",
     "pet:build": "node scripts/pet.mjs build",
     "pet:stage": "node scripts/pet.mjs stage",
@@ -44,10 +45,15 @@
   },
   "dependencies": {
     "agent-scanner": "workspace:*",
+    "companion-presence": "workspace:*",
+    "data-backup": "workspace:*",
     "persistent-memory": "workspace:*",
     "qq-channel": "workspace:*",
+    "runtime-doctor": "workspace:*",
     "software-scanner": "workspace:*",
     "task-analyzer": "workspace:*",
+    "usage-metering": "workspace:*",
+    "watch-dispatch": "workspace:*",
     "qrcode": "^1.5.4"
   }
 }

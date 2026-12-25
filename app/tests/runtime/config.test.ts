@@ -86,6 +86,7 @@ describe("运行时配置", () => {
     ).toEqual({
       environment: "production",
       dataDir: "C:\\Apps\\Kotana\\data",
+      installDir: "C:\\Apps\\Kotana",
     });
   });
 });

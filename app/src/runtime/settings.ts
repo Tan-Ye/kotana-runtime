@@ -11,12 +11,27 @@ export interface ProviderSettings {
   readonly baseUrl?: string;
 }
 
+/** Settings 文件中的桌宠配置。 */
+export interface PetSettings {
+  /**
+   * 是否在 Kotana 启动时拉起桌宠；缺省为 true。
+   *
+   * 这是持久化偏好，不由「本次运行」的启停按钮修改；
+   * 旧版本写入的 `enabled` 仅保留兼容，不再决定启动行为。
+   */
+  readonly autostart?: boolean;
+  /** 旧版本字段；保留解析但不参与启动判断。 */
+  readonly enabled?: boolean;
+}
+
 /** `<dataDir>/config.json` 的内容。 */
 export interface KotanaSettings {
   /** 设置文件 schema 版本。 */
   readonly schemaVersion: 1;
   /** 非敏感 Provider 设置。 */
   readonly provider?: ProviderSettings;
+  /** 桌宠设置。 */
+  readonly pet?: PetSettings;
 }
 
 /** 设置文件格式错误。 */
@@ -73,16 +88,27 @@ export function loadSettingsFile(dataDir: string): KotanaSettings {
   }
 
   const provider = readProviderSettings(parsed["provider"], filePath);
+  const pet = readPetSettings(parsed["pet"], filePath);
 
   return {
     schemaVersion: 1,
     ...(provider === undefined ? {} : { provider }),
+    ...(pet === undefined ? {} : { pet }),
   };
 }
 
 /** 只读取 Provider 部分；文件不存在时返回空对象。 */
 export function loadProviderSettings(dataDir: string): ProviderSettings {
   return loadSettingsFile(dataDir).provider ?? {};
+}
+
+/**
+ * 是否随 Kotana 启动桌宠；文件不存在或未配置时默认启用。
+ *
+ * 旧的 `pet.enabled=false` 视为「上次会话关闭桌宠」，不再阻止下次启动。
+ */
+export function loadPetAutostart(dataDir: string): boolean {
+  return loadSettingsFile(dataDir).pet?.autostart !== false;
 }
 
 /** 解析并校验 Provider 设置。 */
@@ -95,7 +121,7 @@ function readProviderSettings(
   }
 
   if (!isRecord(value)) {
-    throw new SettingsFileError(filePath, "设置文件 provider 必须是对象");
+    throw new SettingsFileError(filePath, "设置文件里的模型服务配置必须是对象。");
   }
 
   const provider = readOptionalString(value["provider"], "provider", filePath);
@@ -106,6 +132,36 @@ function readProviderSettings(
     ...(provider === undefined ? {} : { provider }),
     ...(model === undefined ? {} : { model }),
     ...(baseUrl === undefined ? {} : { baseUrl }),
+  };
+}
+
+/** 解析并校验桌宠设置。 */
+function readPetSettings(
+  value: unknown,
+  filePath: string,
+): PetSettings | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  if (!isRecord(value)) {
+    throw new SettingsFileError(filePath, "设置文件 pet 必须是对象");
+  }
+
+  const autostart = value["autostart"];
+  const enabled = value["enabled"];
+
+  if (autostart !== undefined && typeof autostart !== "boolean") {
+    throw new SettingsFileError(filePath, "设置文件 pet.autostart 必须是布尔值");
+  }
+
+  if (enabled !== undefined && typeof enabled !== "boolean") {
+    throw new SettingsFileError(filePath, "设置文件 pet.enabled 必须是布尔值");
+  }
+
+  return {
+    ...(autostart === undefined ? {} : { autostart }),
+    ...(enabled === undefined ? {} : { enabled }),
   };
 }
 

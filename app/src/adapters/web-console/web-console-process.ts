@@ -2,11 +2,13 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { redactControlText } from "../../control-plane/redaction.js";
 
-/** 值班台只读请求的处理函数；由 Kotana 的 WebConsoleService 提供。 */
+/** 值班台请求的处理函数；由 Kotana 的 WebConsoleService 提供。 */
 export type WebConsoleRequestHandler = (
   method: string,
   payload: unknown,
+  source?: string,
 ) => Promise<unknown>;
 
 /** 值班台日志级别。 */
@@ -230,15 +232,58 @@ export class WebConsoleProcess {
     await this.closeChild(3000);
   }
 
-  /** 配置子进程的输入输出转发。 */
+  /** 配置子进程的输入输出转发（带单行最大字节上限防 OOM，并捕获 stdin EPIPE）。 */
   private pipeChild(child: ChildProcess): void {
+    child.stdin?.on("error", (error) => {
+      this.log("warn", `值班台 stdin 写入异常：${redactControlText(formatError(error))}`);
+    });
+
     if (child.stdout !== null) {
-      const lines = createInterface({
-        input: child.stdout,
-        crlfDelay: Infinity,
-      });
-      lines.on("line", (line) => {
-        this.handleLine(line);
+      const maxLineBytes = 256 * 1024;
+      let pending = "";
+      let pendingBytes = 0;
+      let skippingOversized = false;
+
+      child.stdout.on("data", (chunk: Buffer) => {
+        const text = chunk.toString("utf8");
+        let start = 0;
+        for (let i = 0; i < text.length; i += 1) {
+          if (text[i] === "\n") {
+            const part = text.slice(start, i);
+            start = i + 1;
+            if (skippingOversized) {
+              skippingOversized = false;
+              pending = "";
+              pendingBytes = 0;
+              continue;
+            }
+            const partBytes = Buffer.byteLength(part, "utf8");
+            if (pendingBytes + partBytes > maxLineBytes) {
+              this.log("warn", `忽略超过 ${maxLineBytes} 字节的异常值班台消息行`);
+              pending = "";
+              pendingBytes = 0;
+              continue;
+            }
+            this.handleLine(pending + part);
+            pending = "";
+            pendingBytes = 0;
+          }
+        }
+        if (start < text.length) {
+          const rest = text.slice(start);
+          if (!skippingOversized) {
+            const restBytes = Buffer.byteLength(rest, "utf8");
+            if (pendingBytes + restBytes > maxLineBytes) {
+              this.log("warn", `忽略超过 ${maxLineBytes} 字节的异常值班台消息行`);
+              pending = "";
+              pendingBytes = 0;
+              skippingOversized = true;
+            } else {
+              pending += rest;
+              pendingBytes += restBytes;
+            }
+          }
+        }
       });
     }
 
@@ -249,7 +294,7 @@ export class WebConsoleProcess {
       });
       errors.on("line", (line) => {
         if (line.trim()) {
-          this.log("warn", `[值班台] ${line}`);
+          this.log("warn", `[值班台] ${truncateForLog(redactControlText(line))}`);
         }
       });
     }
@@ -305,7 +350,11 @@ export class WebConsoleProcess {
     try {
       message = JSON.parse(trimmed) as ConsoleRequestLine;
     } catch {
-      this.log("warn", `无法解析值班台消息：${trimmed.slice(0, 200)}`);
+      // 畸形请求可能夹带密钥或正文；日志只保留脱敏后的短片段。
+      this.log(
+        "warn",
+        `无法解析值班台消息：${truncateForLog(redactControlText(trimmed))}`,
+      );
       return;
     }
 
@@ -328,7 +377,7 @@ export class WebConsoleProcess {
     payload: unknown,
   ): Promise<void> {
     try {
-      const result = await this.handler(method, payload);
+      const result = await this.handler(method, payload, "web-console");
       this.write({ kind: "response", id, ok: true, result });
     } catch (error) {
       this.write({ kind: "response", id, ok: false, error: formatError(error) });
@@ -342,7 +391,11 @@ export class WebConsoleProcess {
       this.log("warn", "值班台已断开，响应未发送");
       return;
     }
-    stdin.write(`${JSON.stringify(message)}\n`);
+    try {
+      stdin.write(`${JSON.stringify(message)}\n`);
+    } catch (error) {
+      this.log("warn", `发送值班台响应失败：${redactControlText(formatError(error))}`);
+    }
   }
 
   /** 关闭子进程：先关 stdin 让 Tauri 自行退出，超时再强杀。 */
@@ -405,6 +458,11 @@ function defaultRun(
 /** 统一转换未知错误。 */
 function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** 日志里的畸形消息最多保留的字符数。 */
+function truncateForLog(text: string): string {
+  return text.length <= 200 ? text : `${text.slice(0, 200)}…`;
 }
 
 /** 环境变量开关：1 或 true 视为开启。 */

@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWebConsoleService } from "../src/runtime/web-console-service.js";
 import type { RuntimeComponents } from "../src/runtime/create-runtime.js";
+import { ControlPlaneService } from "../src/control-plane/control-plane-service.js";
+import type { ControlAuditEntry } from "../src/control-plane/audit.js";
 
 /** 测试期间的临时数据目录。 */
 const tempDirs: string[] = [];
@@ -83,8 +85,60 @@ const softwareResult = {
 function fakeRuntime(dataDir: string): {
   runtime: RuntimeComponents;
   facade: Record<string, ReturnType<typeof vi.fn>>;
+  dispatchService: {
+    list: ReturnType<typeof vi.fn>;
+    status: ReturnType<typeof vi.fn>;
+    cancel: ReturnType<typeof vi.fn>;
+    retry: ReturnType<typeof vi.fn>;
+  };
   softwareScanner: { scan: ReturnType<typeof vi.fn> };
   insightSource: { daily: ReturnType<typeof vi.fn>; range: ReturnType<typeof vi.fn> };
+  sessionService: {
+    activeSessionId: ReturnType<typeof vi.fn>;
+    activate: ReturnType<typeof vi.fn>;
+  };
+  approvalService: {
+    list: ReturnType<typeof vi.fn>;
+    respond: ReturnType<typeof vi.fn>;
+  };
+  capabilitiesService: { get: ReturnType<typeof vi.fn> };
+  memoryService: {
+    update: ReturnType<typeof vi.fn>;
+    archive: ReturnType<typeof vi.fn>;
+    delete: ReturnType<typeof vi.fn>;
+    exportAll: ReturnType<typeof vi.fn>;
+  };
+  personaService: {
+    get: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
+    reset: ReturnType<typeof vi.fn>;
+  };
+  proactiveService: {
+    status: ReturnType<typeof vi.fn>;
+    configure: ReturnType<typeof vi.fn>;
+    triggerNow: ReturnType<typeof vi.fn>;
+  };
+  activityContext: {
+    getDigest: ReturnType<typeof vi.fn>;
+    syncDailyMemory: ReturnType<typeof vi.fn>;
+  };
+  dataManagementService: {
+    createBackup: ReturnType<typeof vi.fn>;
+    inspectBackup: ReturnType<typeof vi.fn>;
+    restoreBackup: ReturnType<typeof vi.fn>;
+    previewClear: ReturnType<typeof vi.fn>;
+    clearLocalData: ReturnType<typeof vi.fn>;
+  };
+  selfCheckService: {
+    readLast: ReturnType<typeof vi.fn>;
+    run: ReturnType<typeof vi.fn>;
+  };
+  diagnosticsService: {
+    preview: ReturnType<typeof vi.fn>;
+    export: ReturnType<typeof vi.fn>;
+  };
+  controlPlane: ControlPlaneService;
+  auditEntries: ControlAuditEntry[];
 } {
   const facade = {
     getProviderConfig: vi.fn(() => providerView),
@@ -103,34 +157,478 @@ function fakeRuntime(dataDir: string): {
     range: vi.fn(async () => insightReport),
   };
   const softwareScanner = { scan: vi.fn(async () => softwareResult) };
+  const dispatchService = {
+    list: vi.fn(async () => []),
+    status: vi.fn(async () => null),
+    cancel: vi.fn(async () => ({ canceled: true })),
+    retry: vi.fn(async () => ({ id: "dispatch-retry" })),
+  };
+  const sessionService = {
+    activeSessionId: vi.fn(async () => "kotana-companion"),
+    activate: vi.fn(async (sessionId: string) => ({
+      id: sessionId,
+      status: "active",
+      messages: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    })),
+  };
+  const approvalService = {
+    list: vi.fn(() => []),
+    respond: vi.fn(async (id: string, approved: boolean) => ({
+      ok: true,
+      status: approved ? "approved" : "rejected",
+      request: { schemaVersion: 1, id, status: approved ? "approved" : "rejected" },
+    })),
+  };
+  const capabilitiesView = {
+    schemaVersion: 1 as const,
+    scannedAt: "2026-01-01T00:00:00.000Z",
+    self: { id: "kotana", name: "Kotana 自身", capabilities: [] },
+    executors: [],
+    rules: [],
+    examples: [],
+    software: { scanned: true, callableCount: 0 },
+  };
+  const capabilitiesService = { get: vi.fn(async () => capabilitiesView) };
+  const memory = {
+    id: "memory-1",
+    type: "fact" as const,
+    content: "用户常住上海",
+    status: "active" as const,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const memoryService = {
+    update: vi.fn(async () => ({ ...memory, content: "用户搬到杭州" })),
+    archive: vi.fn(async () => ({ ...memory, status: "archived" })),
+    delete: vi.fn(async () => true),
+    exportAll: vi.fn(async () => '{"schemaVersion":1,"count":1}'),
+  };
+  const persona = {
+    name: "大肥鱼",
+    summary: "本地管家",
+    description: "温和",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const personaService = {
+    get: vi.fn(async () => persona),
+    update: vi.fn(async () => ({ ...persona, name: "小肥鱼" })),
+    reset: vi.fn(async () => persona),
+  };
+  const proactiveSettings = { enabled: false, intervalMinutes: 120 };
+  const proactiveService = {
+    status: vi.fn(async () => ({ settings: proactiveSettings, running: false })),
+    configure: vi.fn(async () => ({
+      settings: { ...proactiveSettings, enabled: true },
+      running: true,
+    })),
+    triggerNow: vi.fn(async () => "今天也别忘了喝水。"),
+  };
+  const activityContext = {
+    getDigest: vi.fn(async () => "活跃约 30 分钟。"),
+    syncDailyMemory: vi.fn(async () => undefined),
+  };
+  const dataManagementService = {
+    createBackup: vi.fn(async (input: { outputPath?: string }) => ({
+      archivePath: input.outputPath ?? "D:/data/backups/archive.json",
+      fileCount: 1,
+      totalBytes: 10,
+      excluded: [],
+      skipped: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+    })),
+    inspectBackup: vi.fn(async (input: { archivePath: string }) => ({
+      compatible: true,
+      archivePath: input.archivePath,
+      manifest: {
+        format: "kotana-backup",
+        schemaVersion: 1,
+        dataSchemaVersion: 1,
+        appVersion: "0.1.0",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        fileCount: 1,
+        totalBytes: 10,
+        checksum: "checksum",
+        excluded: [],
+        skipped: [],
+      },
+      conflicts: [],
+    })),
+    restoreBackup: vi.fn(
+      async (input: { archivePath: string; strategy?: "merge" | "overwrite" }) => ({
+        archivePath: input.archivePath,
+        strategy: input.strategy ?? "overwrite",
+        restored: [],
+        merged: [],
+        skipped: [],
+        autoBackupPath: null,
+      }),
+    ),
+    previewClear: vi.fn(async () => ({
+      entries: [
+        {
+          id: "sessions",
+          label: "会话",
+          path: "sessions",
+          exists: true,
+          fileCount: 1,
+          totalBytes: 10,
+        },
+      ],
+      kept: [],
+    })),
+    clearLocalData: vi.fn(async () => ({ deleted: [], kept: [] })),
+  };
+  const auditEntries: ControlAuditEntry[] = [];
+  const controlPlane = new ControlPlaneService({
+    audit: {
+      append: async (entry) => {
+        auditEntries.push(entry);
+      },
+      readAll: async () => [...auditEntries],
+    },
+  });
+  const selfCheckResult = {
+    schemaVersion: 1,
+    type: "self-check",
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    overall: "pass",
+    blocking: false,
+    checks: [],
+  };
+  const diagnosticsPreview = {
+    schemaVersion: 1,
+    format: "kotana-diagnostics",
+    generatedAt: "2026-01-01T00:00:00.000Z",
+    range: { days: 1, from: "x", to: "y" },
+    entries: [],
+    excluded: [],
+    totalBytes: 0,
+    estimatedZipBytes: 512,
+    maxBytes: 1024,
+  };
+  const selfCheckService = {
+    readLast: vi.fn(async () => selfCheckResult),
+    run: vi.fn(async () => selfCheckResult),
+  };
+  const diagnosticsService = {
+    preview: vi.fn(async () => diagnosticsPreview),
+    export: vi.fn(async () => ({
+      ...diagnosticsPreview,
+      archivePath: "D:/diag.zip",
+      bytes: 100,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      manifest: {},
+    })),
+  };
   const runtime = {
     config: { dataDir },
     facade,
+    selfCheckService,
+    diagnosticsService,
     insightSource,
     activityCollector: { status: vi.fn(async () => collectorStatus) },
     softwareScanner,
+    dispatchService,
+    sessionService,
+    approvalService,
+    capabilitiesService,
+    memoryService,
+    personaService,
+    proactiveService,
+    activityContext,
+    dataManagementService,
+    controlPlane,
   } as unknown as RuntimeComponents;
 
-  return { runtime, facade, softwareScanner, insightSource };
+  return {
+    runtime,
+    facade,
+    dispatchService,
+    softwareScanner,
+    insightSource,
+    sessionService,
+    approvalService,
+    capabilitiesService,
+    memoryService,
+    personaService,
+    proactiveService,
+    activityContext,
+    dataManagementService,
+    selfCheckService,
+    diagnosticsService,
+    controlPlane,
+    auditEntries,
+  };
 }
 
 describe("createWebConsoleService", () => {
-  it("拒绝写入方法", async () => {
+  it("拒绝白名单外的方法", async () => {
     const { runtime } = fakeRuntime(makeDataDir());
     const service = createWebConsoleService(runtime);
 
     await expect(service.handle("chat.start", null)).rejects.toThrow(
-      "桌面端只读，拒绝写入请求：chat.start",
+      "值班台不支持请求：chat.start",
     );
   });
 
-  it("返回 Provider 的脱敏视图", async () => {
+  it("备份、恢复与清除请求交给 data-backup 服务", async () => {
+    const { runtime, dataManagementService } = fakeRuntime(makeDataDir());
+    const service = createWebConsoleService(runtime);
+
+    await expect(
+      service.handle("backup.create", { outputPath: "D:/b.json" }),
+    ).resolves.toMatchObject({ archivePath: "D:/b.json" });
+    expect(dataManagementService.createBackup).toHaveBeenCalledWith({
+      outputPath: "D:/b.json",
+    });
+
+    await expect(
+      service.handle("backup.inspect", { archivePath: "D:/b.json" }),
+    ).resolves.toMatchObject({ compatible: true });
+    await expect(
+      service.handle("backup.restore", {
+        archivePath: "D:/b.json",
+        strategy: "merge",
+        confirm: true,
+      }),
+    ).resolves.toMatchObject({ strategy: "merge" });
+    expect(dataManagementService.restoreBackup).toHaveBeenCalledWith({
+      archivePath: "D:/b.json",
+      strategy: "merge",
+    });
+
+    await expect(service.handle("data.clear.preview", null)).resolves.toMatchObject(
+      { entries: expect.any(Array) },
+    );
+    await expect(
+      service.handle("data.clear", { confirmation: "DELETE" }),
+    ).resolves.toBeTruthy();
+    expect(dataManagementService.clearLocalData).toHaveBeenCalledWith({
+      confirmation: "DELETE",
+    });
+  });
+
+  it("备份口令传给服务但不写入审计", async () => {
+    const { runtime, dataManagementService, auditEntries } =
+      fakeRuntime(makeDataDir());
+    const service = createWebConsoleService(runtime);
+    const passphrase = "audit-secret-passphrase";
+
+    await service.handle("backup.create", {
+      outputPath: "D:/b.json",
+      passphrase,
+    });
+    await service.handle("backup.inspect", {
+      archivePath: "D:/b.json",
+      passphrase,
+    });
+    await service.handle("backup.restore", {
+      archivePath: "D:/b.json",
+      strategy: "overwrite",
+      confirm: true,
+      passphrase,
+    });
+
+    expect(dataManagementService.createBackup).toHaveBeenCalledWith({
+      outputPath: "D:/b.json",
+      passphrase,
+    });
+    expect(dataManagementService.inspectBackup).toHaveBeenCalledWith({
+      archivePath: "D:/b.json",
+      passphrase,
+    });
+    expect(dataManagementService.restoreBackup).toHaveBeenCalledWith({
+      archivePath: "D:/b.json",
+      strategy: "overwrite",
+      passphrase,
+    });
+
+    const auditText = JSON.stringify(auditEntries);
+    expect(auditText).not.toContain(passphrase);
+    expect(auditText).toContain("[REDACTED]");
+  });
+
+  it("自检与诊断包请求路由到 runtime-doctor 服务", async () => {
+    const { runtime, selfCheckService, diagnosticsService } = fakeRuntime(
+      makeDataDir(),
+    );
+    const service = createWebConsoleService(runtime);
+
+    await expect(service.handle("doctor.selfcheck.get", null)).resolves.toMatchObject(
+      { type: "self-check" },
+    );
+    await expect(service.handle("doctor.selfcheck.run", null)).resolves.toMatchObject(
+      { overall: "pass" },
+    );
+    await expect(
+      service.handle("doctor.diagnostics.preview", { days: 1 }),
+    ).resolves.toMatchObject({ schemaVersion: 1 });
+    await expect(
+      service.handle("doctor.diagnostics.export", { days: 1 }),
+    ).resolves.toMatchObject({ archivePath: "D:/diag.zip" });
+
+    expect(selfCheckService.run).toHaveBeenCalledTimes(1);
+    expect(diagnosticsService.preview).toHaveBeenCalledWith({ days: 1 });
+    expect(diagnosticsService.export).toHaveBeenCalledWith({ days: 1 });
+  });
+
+  it("chat.send 交给共享消息处理并返回回复", async () => {
+    const { runtime } = fakeRuntime(makeDataDir());
+    const handleMessage = vi.fn(async () => "好的");
+    const service = createWebConsoleService(runtime, { handleMessage });
+
+    await expect(service.handle("chat.send", { text: "你好" })).resolves.toEqual({
+      text: "好的",
+      dispatch: null,
+      error: null,
+      memoryWritten: [],
+    });
+    expect(handleMessage).toHaveBeenCalledWith("你好");
+  });
+
+  it("chat.send 把本轮派活记录带回值班台", async () => {
+    const { runtime } = fakeRuntime(makeDataDir());
+    const dispatch = {
+      id: "dispatch-1",
+      status: "completed",
+      text: "打开谷歌浏览器",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:01.000Z",
+      events: [],
+    } as const;
+    const handleMessage = vi.fn(async () => ({ text: "已打开", dispatch }));
+    const service = createWebConsoleService(runtime, { handleMessage });
+
+    await expect(service.handle("chat.send", { text: "打开谷歌浏览器" })).resolves.toEqual({
+      text: "已打开",
+      dispatch,
+      error: null,
+      memoryWritten: [],
+    });
+  });
+
+  it("chat.send 把本轮写入的记忆提示带回值班台", async () => {
+    const { runtime } = fakeRuntime(makeDataDir());
+    const memoryWritten = [
+      {
+        id: "memory-1",
+        type: "event" as const,
+        content: "派活「打开计算器」已完成",
+      },
+    ];
+    const handleMessage = vi.fn(async () => ({
+      text: "已打开",
+      dispatch: null,
+      error: null,
+      memoryWritten,
+    }));
+    const service = createWebConsoleService(runtime, { handleMessage });
+
+    await expect(service.handle("chat.send", { text: "打开计算器" })).resolves.toEqual({
+      text: "已打开",
+      dispatch: null,
+      error: null,
+      memoryWritten,
+    });
+  });
+
+  it("dispatch.list 读取派活记录而不是只读验收报告", async () => {
+    const { runtime, dispatchService } = fakeRuntime(makeDataDir());
+    const records = [
+      { id: "dispatch-1", status: "completed", text: "打开谷歌浏览器" },
+    ];
+    dispatchService.list.mockResolvedValue(records);
+    const service = createWebConsoleService(runtime);
+
+    await expect(service.handle("dispatch.list", { limit: 5 })).resolves.toBe(records);
+    expect(dispatchService.list).toHaveBeenCalledWith(5);
+  });
+
+  it("dispatch.get、dispatch.cancel 与 dispatch.retry 转发到派活服务", async () => {
+    const { runtime, dispatchService } = fakeRuntime(makeDataDir());
+    const record = { id: "dispatch-1", status: "running", text: "跑长任务" };
+    dispatchService.status.mockResolvedValue(record);
+    const service = createWebConsoleService(runtime);
+
+    await expect(service.handle("dispatch.get", { id: "dispatch-1" })).resolves.toBe(
+      record,
+    );
+    await expect(
+      service.handle("dispatch.cancel", { id: "dispatch-1", confirm: true }),
+    ).resolves.toEqual({ canceled: true });
+    await expect(
+      service.handle("dispatch.retry", { id: "dispatch-1", confirm: true }),
+    ).resolves.toBe(record);
+
+    expect(dispatchService.cancel).toHaveBeenCalledWith("dispatch-1");
+    expect(dispatchService.retry).toHaveBeenCalledWith("dispatch-1");
+    expect(dispatchService.status).toHaveBeenCalledWith("dispatch-retry");
+  });
+
+  it("approval.list 返回所有渠道的 pending，approval.respond 以 Web 身份答复", async () => {
+    const { runtime, approvalService } = fakeRuntime(makeDataDir());
+    const pending = {
+      schemaVersion: 1 as const,
+      id: "approval-1",
+      origin: "qq" as const,
+      title: "桌面写操作：desktop_click",
+      detail: "{}",
+      risk: "write" as const,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      expiresAt: "2026-01-01T00:02:00.000Z",
+      status: "pending" as const,
+    };
+    approvalService.list.mockReturnValue([pending]);
+    const service = createWebConsoleService(runtime);
+
+    await expect(service.handle("approval.list", null)).resolves.toEqual([pending]);
+    await expect(
+      service.handle("approval.respond", { id: "approval-1", approved: true }),
+    ).resolves.toMatchObject({ ok: true, status: "approved" });
+    expect(approvalService.respond).toHaveBeenCalledWith("approval-1", true, {
+      origin: "web",
+    });
+  });
+
+  it("approval.respond 缺少布尔答复时返回可读错误", async () => {
+    const { runtime } = fakeRuntime(makeDataDir());
+    const service = createWebConsoleService(runtime);
+
+    await expect(
+      service.handle("approval.respond", { id: "approval-1", approved: "yes" }),
+    ).rejects.toThrow("approved 必须是布尔值");
+  });
+
+  it("未接入消息处理时拒绝 chat.send", async () => {
+    const { runtime } = fakeRuntime(makeDataDir());
+    const service = createWebConsoleService(runtime);
+
+    await expect(service.handle("chat.send", { text: "你好" })).rejects.toThrow(
+      "值班台未接入消息处理",
+    );
+  });
+
+  it("返回 Provider 的脱敏视图与当前活动会话", async () => {
     const { runtime } = fakeRuntime(makeDataDir());
     const service = createWebConsoleService(runtime);
 
     await expect(service.handle("metadata.get", null)).resolves.toEqual({
       provider: providerView,
+      activeSessionId: "kotana-companion",
+      embedding: { enabled: false, model: null, error: null },
     });
+  });
+
+  it("session.activate 切换活动会话并返回目标会话", async () => {
+    const { runtime, sessionService } = fakeRuntime(makeDataDir());
+    const service = createWebConsoleService(runtime);
+
+    await expect(
+      service.handle("session.activate", { sessionId: "session-2" }),
+    ).resolves.toMatchObject({ id: "session-2", status: "active" });
+    expect(sessionService.activate).toHaveBeenCalledWith("session-2");
   });
 
   it("把任务与日志查询转给 Runtime 门面", async () => {
@@ -150,6 +648,20 @@ describe("createWebConsoleService", () => {
 
     await expect(service.handle("insight.daily", null)).resolves.toBe(insightReport);
     expect(insightSource.daily).toHaveBeenCalledOnce();
+  });
+
+  it("capabilities.get 返回能力分工视图", async () => {
+    const { runtime, capabilitiesService } = fakeRuntime(makeDataDir());
+    const service = createWebConsoleService(runtime);
+
+    const result = await service.handle("capabilities.get", null);
+
+    expect(result).toMatchObject({
+      schemaVersion: 1,
+      self: { id: "kotana" },
+      software: { scanned: true },
+    });
+    expect(capabilitiesService.get).toHaveBeenCalledOnce();
   });
 
   it("缓存软件扫描结果", async () => {
@@ -181,5 +693,121 @@ describe("createWebConsoleService", () => {
       { at: "2026-01-02T00:00:00.000Z", report: { id: 2 } },
       { at: "2026-01-01T00:00:00.000Z", report: { id: 1 } },
     ]);
+  });
+
+  it("memory.update / archive / delete / export 转发到记忆服务", async () => {
+    const { runtime, memoryService } = fakeRuntime(makeDataDir());
+    const service = createWebConsoleService(runtime);
+
+    await service.handle("memory.update", {
+      id: "memory-1",
+      content: "用户搬到杭州",
+      type: "fact",
+      tags: ["地点"],
+    });
+    expect(memoryService.update).toHaveBeenCalledWith("memory-1", {
+      content: "用户搬到杭州",
+      type: "fact",
+      tags: ["地点"],
+    });
+
+    await expect(service.handle("memory.archive", { id: "memory-1" })).resolves.toMatchObject({
+      status: "archived",
+    });
+    await expect(service.handle("memory.delete", { id: "memory-1" })).resolves.toBe(true);
+    await expect(service.handle("memory.export", null)).resolves.toContain("schemaVersion");
+  });
+
+  it("memory.update 拒绝未知分类", async () => {
+    const { runtime } = fakeRuntime(makeDataDir());
+    const service = createWebConsoleService(runtime);
+
+    await expect(
+      service.handle("memory.update", { id: "memory-1", type: "unknown" }),
+    ).rejects.toThrow("type 必须是");
+  });
+
+  it("persona / proactive / activity 方法有真实调用方", async () => {
+    const { runtime, personaService, proactiveService, activityContext } =
+      fakeRuntime(makeDataDir());
+    const service = createWebConsoleService(runtime);
+
+    await expect(service.handle("persona.get", null)).resolves.toMatchObject({
+      name: "大肥鱼",
+    });
+    await service.handle("persona.update", { name: "小肥鱼" });
+    expect(personaService.update).toHaveBeenCalledWith({ name: "小肥鱼" });
+
+    await expect(service.handle("proactive.update", { enabled: true })).resolves.toMatchObject({
+      settings: { enabled: true },
+    });
+    expect(proactiveService.configure).toHaveBeenCalledWith({ enabled: true });
+    await expect(service.handle("proactive.trigger", null)).resolves.toEqual({
+      text: "今天也别忘了喝水。",
+    });
+
+    await expect(service.handle("activity.digest", null)).resolves.toEqual({
+      digest: "活跃约 30 分钟。",
+    });
+    await expect(service.handle("activity.remember", null)).resolves.toEqual({
+      ok: true,
+    });
+    expect(activityContext.syncDailyMemory).toHaveBeenCalled();
+  });
+
+  it("写方法经控制面留下审计，读方法不写审计", async () => {
+    const { runtime, auditEntries } = fakeRuntime(makeDataDir());
+    const handleMessage = vi.fn(async () => "好的");
+    const service = createWebConsoleService(runtime, { handleMessage });
+
+    await service.handle("metadata.get", null);
+    expect(auditEntries).toHaveLength(0);
+
+    await service.handle("chat.send", { text: "你好" });
+    await service.handle("memory.archive", { id: "memory-1" });
+
+    expect(auditEntries.map((entry) => entry.method)).toEqual([
+      "chat.send",
+      "memory.archive",
+    ]);
+    expect(auditEntries.every((entry) => entry.source === "web-console")).toBe(true);
+    expect(auditEntries.every((entry) => entry.outcome === "ok")).toBe(true);
+    expect(auditEntries.every((entry) => entry.durationMs >= 0)).toBe(true);
+  });
+
+  it("危险方法缺少确认时拒绝并写审计", async () => {
+    const { runtime, auditEntries } = fakeRuntime(makeDataDir());
+    const service = createWebConsoleService(runtime);
+
+    await expect(
+      service.handle("dispatch.cancel", { id: "dispatch-1" }),
+    ).rejects.toThrow("confirm=true");
+    await expect(
+      service.handle("data.clear", {}),
+    ).rejects.toThrow('confirmation="DELETE"');
+
+    expect(auditEntries.map((entry) => entry.outcome)).toEqual([
+      "confirmation-required",
+      "confirmation-required",
+    ]);
+    expect(auditEntries.every((entry) => entry.risk === "dangerous")).toBe(true);
+  });
+
+  it("只读审计查询与导出复用控制面存储", async () => {
+    const { runtime } = fakeRuntime(makeDataDir());
+    const service = createWebConsoleService(runtime);
+
+    await service.handle("memory.archive", { id: "memory-1" });
+    const queried = (await service.handle("audit.query", {
+      limit: 10,
+    })) as readonly { readonly method: string }[];
+
+    expect(queried.map((entry) => entry.method)).toEqual(["memory.archive"]);
+
+    const exported = (await service.handle("audit.export", {
+      limit: 10,
+    })) as { readonly count: number };
+
+    expect(exported.count).toBe(1);
   });
 });

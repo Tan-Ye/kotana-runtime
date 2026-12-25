@@ -5,6 +5,15 @@
  * 当前唯一实现是 dsh headless，未来可以换成别的执行器。
  */
 
+/** 网络访问策略。 */
+export type AgentNetworkPolicy = "inherit" | "allow" | "deny";
+
+/** 授权策略；决定什么动作必须先问用户。 */
+export type AgentApprovalPolicy =
+  | "none"
+  | "before-write"
+  | "before-external";
+
 /** 派给下属的一份活。 */
 export interface AgentTask {
   /** 任务 id，用于留痕与汇报对应。 */
@@ -17,6 +26,16 @@ export interface AgentTask {
   readonly agentId?: string;
   /** 超时时间，单位为毫秒；未提供时由实现使用默认值。 */
   readonly timeoutMs?: number;
+  /** 允许访问的路径；默认只包含工作目录。 */
+  readonly allowedPaths?: readonly string[];
+  /** 网络访问策略。 */
+  readonly networkPolicy?: AgentNetworkPolicy;
+  /** 是否需要桌面 UI 访问权限。 */
+  readonly uiAccess?: boolean;
+  /** 授权策略。 */
+  readonly approvalPolicy?: AgentApprovalPolicy;
+  /** 取消信号；实现应在收到后尽快结束子进程。 */
+  readonly signal?: AbortSignal;
 }
 
 /** 下属执行期间产生的进度事件。 */
@@ -30,7 +49,12 @@ export interface AgentEvent {
 }
 
 /** 验收结论。 */
-export type AgentOutcome = "done" | "failed" | "needs-approval" | "timed-out";
+export type AgentOutcome =
+  | "done"
+  | "failed"
+  | "needs-approval"
+  | "timed-out"
+  | "cancelled";
 
 /** 一次派活的最终结果。 */
 export interface AgentResult {
@@ -44,6 +68,14 @@ export interface AgentResult {
   readonly exitCode: number | null;
   /** 从开始到结束的耗时，单位为毫秒。 */
   readonly durationMs: number;
+  /** 下属进程的原始标准输出；用于留痕排查。 */
+  readonly stdout?: string;
+  /** 下属进程的原始标准错误；用于留痕排查。 */
+  readonly stderr?: string;
+  /** 下属报告的工具调用；来自进度事件。 */
+  readonly toolCalls?: readonly Record<string, unknown>[];
+  /** 最终结论（通常是回传格式的第一行）。 */
+  readonly conclusion?: string;
 }
 
 /** 执行代理端口。 */

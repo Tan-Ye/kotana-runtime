@@ -51,6 +51,27 @@ describe("FileSessionStore", () => {
     await expect(store.delete(session.id)).resolves.toBe(false);
   });
 
+  it("保存并恢复早前对话摘要", async () => {
+    const dataDir = await createTemporaryDataDirectory();
+    const store = new FileSessionStore({ dataDir });
+    const session = createSession({
+      id: "session-summary",
+      createdAt: "2026-11-20T04:00:00.000Z",
+    });
+    const withSummary = {
+      ...session,
+      summary: {
+        text: "用户在聊旅行计划",
+        throughMessageId: "message-4",
+        updatedAt: "2026-11-20T05:00:00.000Z",
+      },
+    };
+
+    await store.create(withSummary);
+
+    await expect(store.get(session.id)).resolves.toEqual(withSummary);
+  });
+
   it("重新创建存储实例后仍然可以恢复会话", async () => {
     const dataDir = await createTemporaryDataDirectory();
     const session = createSession({

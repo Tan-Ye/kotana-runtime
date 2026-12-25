@@ -1,8 +1,22 @@
+import { existsSync, readFileSync } from "node:fs";
+import { release as osRelease } from "node:os";
 import path from "node:path";
 import { AgentScanner } from "../adapters/agents/agent-scanner.js";
 import { FileAgentRoleStore } from "../adapters/agents/file-agent-role-store.js";
+import { AgentsService } from "./agents-service.js";
+import { CapabilitiesService } from "./capabilities-service.js";
 import { TaskAnalyzer } from "../adapters/analysis/task-analyzer.js";
 import { SoftwareScanner } from "../adapters/software/software-scanner.js";
+import { HostActionsToolExecutor } from "../adapters/host/host-actions-executor.js";
+import { AgentDesktopCliExecutor } from "../adapters/desktop/agent-desktop-cli-executor.js";
+import {
+  AgentDesktopMcpExecutor,
+  FallbackDesktopToolExecutor,
+} from "../adapters/desktop/agent-desktop-mcp-executor.js";
+import { DesktopTaskService } from "../application/desktop-task-service.js";
+import { RiskAssessmentService } from "../application/risk-assessment-service.js";
+import { ModelRiskClassifier } from "../message/risk-classifier.js";
+import { FileDispatchRecordStore } from "../adapters/persistence/file-dispatch-record-store.js";
 import { DshHeadlessExecutor } from "../adapters/execution/dsh-headless-executor.js";
 import { AgentCliExecutor } from "../adapters/execution/agent-cli-executor.js";
 import { CollectorProcess } from "../adapters/activity/collector-process.js";
@@ -10,11 +24,59 @@ import { ButlerInsight } from "../adapters/insight/butler-insight.js";
 import type { ActivityCollector } from "../ports/activity-collector.js";
 import type { InsightSource } from "../ports/insight-source.js";
 import { FileRunLogger } from "../adapters/logging/file-run-logger.js";
+import { FileActiveSessionStore } from "../adapters/persistence/file-active-session-store.js";
+import { FileApprovalStore } from "../adapters/persistence/file-approval-store.js";
+import { FileBlockedActionAudit } from "../adapters/persistence/file-blocked-action-audit.js";
+import { FileControlAudit } from "../adapters/persistence/file-control-audit.js";
+import { FileOnboardingStateStore } from "../adapters/persistence/file-onboarding-state-store.js";
 import { FileRuntimeStateStore } from "../adapters/persistence/file-runtime-state-store.js";
 import { FileSessionStore } from "../adapters/persistence/file-session-store.js";
+import { ProviderProactiveMessageModel } from "../adapters/companion/provider-proactive-model.js";
+import {
+  FilePersonaStore,
+  FileProactiveActivityStore,
+  FileProactiveSettingsStore,
+  SystemNotificationChannel,
+} from "companion-presence/adapters";
+import {
+  PersonaService,
+  ProactiveDeliveryService,
+  ProactiveService,
+  type ProactiveChannel,
+} from "companion-presence";
+import {
+  WatchService,
+  type WatchDispatchResult,
+} from "watch-dispatch";
+import {
+  FileWatchRecordStore,
+  FileWatchSettingsStore,
+  FileWatchStateStore,
+  NodeWatchFileSystem,
+} from "watch-dispatch/adapters";
+import { formatBlockedActionNotice } from "../domain/risk-policy.js";
+import { ExecutionPausedError } from "../domain/execution-control.js";
 import { DeepSeekProvider } from "../adapters/providers/deepseek-provider.js";
 import { OpenAICompatibleProvider } from "../adapters/providers/openai-compatible-provider.js";
 import { FakeProvider } from "../adapters/providers/fake-provider.js";
+import { MeteredProvider } from "../adapters/usage/metered-provider.js";
+import { UsageService } from "usage-metering";
+import {
+  FilePricingStore,
+  FileUsageStore,
+} from "usage-metering/adapters";
+import type { BackupService } from "data-backup";
+import {
+  DiagnosticsService,
+  SelfCheckService,
+  type DiagnosticsEnvironment,
+  type SelfCheckEnvironment,
+} from "runtime-doctor";
+import {
+  FileDiagnosticsIo,
+  FileSelfCheckStore,
+  FsSelfCheckProbes,
+} from "runtime-doctor/adapters";
 import { ModeTaskService } from "../application/mode-task-service.js";
 import {
   LocalPromptAssembler,
@@ -22,32 +84,77 @@ import {
 } from "../application/prompt-assembler.js";
 import { RuntimeCommandService } from "../application/runtime-command-service.js";
 import { RuntimeFacade } from "../application/runtime-facade.js";
+import { ApprovalService } from "../application/approval-service.js";
+import { OnboardingService } from "../application/onboarding-service.js";
 import { RuntimeService } from "../application/runtime-service.js";
+import {
+  ConversationContextService,
+  ProviderConversationSummarizer,
+  type ConversationSummarizer,
+} from "../application/conversation-context.js";
+import {
+  MemoryCaptureService,
+  ModelMemoryExtractor,
+} from "../application/memory-capture-service.js";
+import { ActivityContextService } from "../application/activity-context-service.js";
+
+
+import {
+  ModelMessageIntentClassifier,
+  type MessageIntentClassifier,
+} from "../message/message-intent.js";
 import { StewardService } from "../application/steward-service.js";
+import {
+  DispatchService,
+  type DispatchRunOutcome,
+} from "../application/dispatch-service.js";
+import { ExecutionControlService } from "../application/execution-control-service.js";
+import { FileExecutionControlStore } from "../adapters/persistence/file-execution-control-store.js";
+import { TaskResultNotifier } from "../application/task-result-notifier.js";
+import { prepareDispatch } from "../message/dispatch-preparation.js";
 import { SessionService } from "../application/session-service.js";
 import {
   EmbeddingMemoryRanker,
-  FileMemoryStore,
-  FileWriteQueue,
+  HybridMemoryRanker,
   MemoryRetriever,
   MemoryService,
-  SiliconFlowEmbeddingProvider,
+  MemoryWriter,
   TopicMemoryRanker,
-  loadEmbeddingConfig,
-  type EmbeddingConfig,
+  type EmbeddingProvider,
   type MemoryRanker,
   type MemoryStore,
+  type NearDuplicateOptions,
 } from "persistent-memory";
+import {
+  FileEmbeddingCache,
+  FileMemoryStore,
+  FileWriteQueue,
+  SiliconFlowEmbeddingProvider,
+} from "persistent-memory/adapters";
 import type { Provider } from "../ports/provider.js";
 import type { AgentExecutor } from "../ports/agent-executor.js";
 import type { AgentRoleStore } from "../ports/agent-role-store.js";
+import type { HostActionExecutor } from "../ports/host-action-executor.js";
+import type { DesktopToolExecutor } from "../ports/desktop-tool-executor.js";
+import type { DispatchRecordStore } from "../ports/dispatch-record-store.js";
+import type { ActiveSessionStore } from "../ports/active-session-store.js";
+import type { ApprovalStore } from "../ports/approval-store.js";
 import type { ProviderConfig } from "../ports/provider-config.js";
 import type { RunLogger } from "../ports/run-logger.js";
 import type { RuntimeStateStore } from "../ports/runtime-state-store.js";
 import type { SessionStore } from "../ports/session-store.js";
+import { ControlPlaneService } from "../control-plane/control-plane-service.js";
+import { DEFAULT_WEB_CONSOLE_RATE_LIMIT_MAX_REQUESTS } from "../control-plane/rate-limiter.js";
 import { loadRuntimeConfig, type RuntimeConfig } from "./config.js";
+import { createDataManagementService } from "./data-management-service.js";
+import {
+  loadEmbeddingConfig,
+  redactMemoryTextForEmbedding,
+  type EmbeddingConfig,
+} from "./embedding-config.js";
 import { loadProviderConfig, validateProviderConfig } from "./provider-config.js";
 import { loadProviderSettings } from "./settings.js";
+import { resolveToolPaths, type ToolPaths } from "./tool-paths.js";
 
 /** Runtime 组装入口的可选依赖。 */
 export interface CreateRuntimeOptions {
@@ -59,6 +166,8 @@ export interface CreateRuntimeOptions {
   readonly providerConfig?: ProviderConfig;
   /** 会话存储；未提供时使用本地 JSON 文件存储。 */
   readonly sessionStore?: SessionStore;
+  /** 活动会话指针存储；未提供时使用本地 JSON 文件存储。 */
+  readonly activeSessionStore?: ActiveSessionStore;
   /** 运行状态存储；未提供时使用本地 JSON 文件存储。 */
   readonly runtimeStateStore?: RuntimeStateStore;
   /** 记忆存储；未提供时使用本地 JSON 文件存储。 */
@@ -69,10 +178,33 @@ export interface CreateRuntimeOptions {
   readonly memoryRetriever?: MemoryRetriever;
   /** 嵌入检索配置；未提供时从环境变量解析。 */
   readonly embeddingConfig?: EmbeddingConfig;
+  /** 外发嵌入接口前的文本脱敏钩子；未提供时使用默认密钥与用户路径脱敏。 */
+  readonly redactBeforeEmbed?: (text: string) => string;
+  /** 记忆写入近似度查重配置；未提供时默认开启 merge 策略。 */
+  readonly memoryNearDuplicate?: NearDuplicateOptions;
   /** 运行日志；未提供时使用本地 JSONL 文件日志。 */
   readonly runLogger?: RunLogger;
   /** 提示装配器；未提供时使用本地默认实现。 */
   readonly promptAssembler?: PromptAssembler;
+  /** 人格服务；未提供时使用 `<dataDir>/persona.json`。 */
+  readonly personaService?: PersonaService;
+  /** 会话上下文窗口与摘要服务；未提供时使用默认窗口。 */
+  readonly conversationContext?: ConversationContextService;
+  /** 对话摘要器；未提供时用当前 Provider 生成。 */
+  readonly conversationSummarizer?: ConversationSummarizer;
+  /** 记忆采集服务；未提供时用当前 Provider 抽取并写入。 */
+  readonly memoryCapture?: MemoryCaptureService;
+  /** 活动上下文服务；未提供时按采集分析端口组装。 */
+  readonly activityContext?: ActivityContextService;
+  /** 主动关心服务；未提供时按 Provider / 人格 / 设置存储组装。 */
+  readonly proactiveService?: ProactiveService;
+  /**
+   * 主动问候的投递渠道。
+   *
+   * 宿主按 QQ、桌宠、值班台、系统通知的顺序注入；未提供时只装配系统通知，
+   * 保证无头/ SDK 场景仍有一个可用的兜底渠道。
+   */
+  readonly proactiveChannels?: readonly ProactiveChannel[];
   /** 执行代理（下属）实现；未提供时使用 dsh headless。 */
   readonly agentExecutor?: AgentExecutor;
   /** 行为采集器控制；未提供时使用进程级命令控制 BehaviorCollector。 */
@@ -81,12 +213,40 @@ export interface CreateRuntimeOptions {
   readonly insightSource?: InsightSource;
   /** 本机 agent 检测器；未提供时使用 workspace 工具 agent-scanner。 */
   readonly agentScanner?: AgentScanner;
+  /** Agents 状态服务；未提供时按 agentScanner 组装。 */
+  readonly agentsService?: AgentsService;
   /** agent 岗位存储；未提供时使用本地 JSON 文件存储。 */
   readonly agentRoleStore?: AgentRoleStore;
   /** 派活文字分析器；未提供时使用 workspace 工具 task-analyzer。 */
   readonly taskAnalyzer?: TaskAnalyzer;
+  /** 输入意图分类器；未提供时使用当前 Provider 判断聊天或任务。 */
+  readonly messageIntentClassifier?: MessageIntentClassifier;
   /** 本机可调用软件检测器；未提供时使用 workspace 工具 software-scanner。 */
   readonly softwareScanner?: SoftwareScanner;
+  /** 宿主机动作执行器；未提供时使用独立工具 host-actions。 */
+  readonly hostActionExecutor?: HostActionExecutor;
+  /** 桌面工具执行器；未提供时使用 agent-desktop 的 MCP + CLI 组合。 */
+  readonly desktopToolExecutor?: DesktopToolExecutor;
+  /** 派活记录存储；未提供时写入 `<dataDir>/steward`。 */
+  readonly dispatchRecordStore?: DispatchRecordStore;
+  /** 目录监听与自动派单服务；未提供时按数据目录组装。 */
+  readonly watchService?: WatchService;
+  /** 用量计量服务；未提供时写入 `<dataDir>/usage` 与 `usage-pricing.json`。 */
+  readonly usageService?: UsageService;
+  /** 审批审计存储；未提供时写入 `<dataDir>/approvals`。 */
+  readonly approvalStore?: ApprovalStore;
+  /** 统一审批服务；未提供时按 approvalStore 组装。 */
+  readonly approvalService?: ApprovalService;
+  /** 全局执行控制服务；未提供时按数据目录组装。 */
+  readonly executionControlService?: ExecutionControlService;
+  /** 首次使用引导服务；未提供时按数据目录组装。 */
+  readonly onboardingService?: OnboardingService;
+  /** 数据备份、恢复与清除服务；未提供时按数据目录组装。 */
+  readonly dataManagementService?: BackupService;
+  /** 启动自检服务；未提供时按数据目录与当前环境组装。 */
+  readonly selfCheckService?: SelfCheckService;
+  /** 一键诊断包服务；未提供时按数据目录组装。 */
+  readonly diagnosticsService?: DiagnosticsService;
   /** 派活时下属的工作目录；未提供时使用当前进程目录。 */
   readonly stewardWorkDir?: string;
   /** 注入统一的当前时间函数。 */
@@ -97,10 +257,14 @@ export interface CreateRuntimeOptions {
 export interface RuntimeComponents {
   /** 实际生效的运行时配置。 */
   readonly config: RuntimeConfig;
+  /** 独立工具的解析路径；设置中心 Agents 页用它定位内置 agent-desktop。 */
+  readonly toolPaths: ToolPaths;
   /** 当前 Provider。 */
   readonly provider: Provider;
   /** 当前生效的 Provider 配置。 */
   readonly providerConfig: ProviderConfig;
+  /** 模型调用与派活的用量计量、聚合与导出。 */
+  readonly usageService: UsageService;
   /** 会话存储。 */
   readonly sessionStore: SessionStore;
   /** 会话应用服务。 */
@@ -111,6 +275,20 @@ export interface RuntimeComponents {
   readonly memoryStore: MemoryStore;
   /** 记忆应用服务。 */
   readonly memoryService: MemoryService;
+  /** 带去重与覆盖策略的记忆写入器。 */
+  readonly memoryWriter: MemoryWriter;
+  /** 从对话、会话收尾和派活结果抽取记忆。 */
+  readonly memoryCapture: MemoryCaptureService;
+  /** 人格服务；系统提示与主动关心共用。 */
+  readonly personaService: PersonaService;
+  /** 会话滑动窗口与摘要。 */
+  readonly conversationContext: ConversationContextService;
+  /** 采集数据变成的对话上下文与记忆。 */
+  readonly activityContext: ActivityContextService;
+  /** 主动关心：可配置、可关闭。 */
+  readonly proactiveService: ProactiveService;
+  /** 嵌入配置错误；未启用语义检索且有错误时用于诊断。 */
+  readonly embeddingConfigError: string | undefined;
   /** 记忆相关度排序器。 */
   readonly memoryRanker: MemoryRanker;
   /** 记忆检索服务。 */
@@ -133,12 +311,46 @@ export interface RuntimeComponents {
   readonly insightSource: InsightSource;
   /** 本机 agent 检测器。 */
   readonly agentScanner: AgentScanner;
+  /** Agents 页与能力视图共用的 agent 状态服务。 */
+  readonly agentsService: AgentsService;
+  /** 能力边界视图：复用能力表、agent 扫描与软件清单。 */
+  readonly capabilitiesService: CapabilitiesService;
   /** agent 岗位存储。 */
   readonly agentRoleStore: AgentRoleStore;
   /** 派活文字分析器。 */
   readonly taskAnalyzer: TaskAnalyzer;
+  /** 输入意图分类器：判断聊天还是任务，并提取关键词与记忆。 */
+  readonly messageIntentClassifier: MessageIntentClassifier;
   /** 本机可调用软件检测器。 */
   readonly softwareScanner: SoftwareScanner;
+  /** 宿主机动作执行器：启动软件与打开 URL。 */
+  readonly hostActionExecutor: HostActionExecutor;
+  /** 桌面工具执行器：agent-desktop 的 MCP + CLI 组合。 */
+  readonly desktopToolExecutor: DesktopToolExecutor;
+  /** 桌面任务：模型驱动的桌面观察与操作。 */
+  readonly desktopTaskService: DesktopTaskService;
+  /** 派活编排：直接动作分流、agent 工单、记录与取消。 */
+  readonly dispatchService: DispatchService;
+  /** 目录监听与自动派单：规则、去重与触发记录。 */
+  readonly watchService: WatchService;
+  /** 任务终态通知：按派活 ID 去重，交给陪伴投递链路。 */
+  readonly taskNotifier: TaskResultNotifier;
+  /** 统一审批：CLI / QQ / Web 读写同一份 pending。 */
+  readonly approvalService: ApprovalService;
+  /** 全局执行控制：急停、恢复与新任务放行判断。 */
+  readonly executionControlService: ExecutionControlService;
+  /** 首次使用引导：文件状态 + 真实检测校正。 */
+  readonly onboardingService: OnboardingService;
+  /** 数据备份、恢复、检查与清除；归档逻辑在独立 data-backup 包内。 */
+  readonly dataManagementService: BackupService;
+  /** 启动自检：数据目录、控制端口、版本、Provider、agent、模型目录与磁盘。 */
+  readonly selfCheckService: SelfCheckService;
+  /** 一键诊断包：脱敏日志、审计、健康快照与环境信息。 */
+  readonly diagnosticsService: DiagnosticsService;
+  /** 控制面审计：写方法、限流与超限事实都落在这里。 */
+  readonly controlAudit: FileControlAudit;
+  /** 控制面执行服务：白名单、确认、限流与审计统一入口。 */
+  readonly controlPlane: ControlPlaneService;
   /** Runtime 对外稳定门面，供 SDK 和 UI 复用。 */
   readonly facade: RuntimeFacade;
 }
@@ -153,10 +365,29 @@ export interface RuntimeComponents {
 export function createRuntime(
   options: CreateRuntimeOptions = {},
 ): RuntimeComponents {
-  const config = options.config ?? loadRuntimeConfig();
+  const rawConfig = options.config ?? loadRuntimeConfig();
+  const config: RuntimeConfig = {
+    ...rawConfig,
+    dataDir: path.resolve(rawConfig.dataDir),
+    installDir: path.resolve(rawConfig.installDir),
+  };
   const now = options.now;
   // 默认文件适配器共享一个写入队列，避免同一 Runtime 内并发写文件。
   const fileWriteQueue = new FileWriteQueue();
+  const toolPaths = resolveToolPaths(config);
+
+  // 1. 控制面、状态、会话、日志与 Provider 计量底座。
+  // 控制面审计与判定独立于具体传输；值班台与控制接口都复用它。
+  // 值班台会按秒轮询多个只读接口，因此共享控制面放宽到 600/分钟；
+  // HTTP 控制接口仍由自己的 120/分钟限流器单独约束。
+  const controlAudit = new FileControlAudit({
+    dataDir: config.dataDir,
+    writeQueue: fileWriteQueue,
+  });
+  const controlPlane = new ControlPlaneService({
+    audit: controlAudit,
+    rateLimitMaxRequests: DEFAULT_WEB_CONSOLE_RATE_LIMIT_MAX_REQUESTS,
+  });
   const runtimeStateStore =
     options.runtimeStateStore ??
     new FileRuntimeStateStore({
@@ -171,27 +402,14 @@ export function createRuntime(
     });
   const sessionService = new SessionService({
     sessionStore,
+    activeSessionStore:
+      options.activeSessionStore ??
+      new FileActiveSessionStore({
+        dataDir: config.dataDir,
+        writeQueue: fileWriteQueue,
+      }),
     ...(now ? { now } : {}),
   });
-  const memoryStore =
-    options.memoryStore ??
-    new FileMemoryStore({
-      dataDir: config.dataDir,
-      writeQueue: fileWriteQueue,
-    });
-  const memoryService = new MemoryService({
-    memoryStore,
-    ...(now ? { now } : {}),
-  });
-  const embeddingConfig = options.embeddingConfig ?? loadEmbeddingConfig();
-  const memoryRanker =
-    options.memoryRanker ?? createMemoryRanker(embeddingConfig);
-  const memoryRetriever =
-    options.memoryRetriever ??
-    new MemoryRetriever({
-      memoryStore,
-      ranker: memoryRanker,
-    });
   const runLogger =
     options.runLogger ??
     new FileRunLogger({
@@ -202,19 +420,401 @@ export function createRuntime(
     stateStore: runtimeStateStore,
     ...(now ? { now } : {}),
   });
-  const runtimeCommandService = new RuntimeCommandService({
-    modeTaskService,
-    memoryService,
-    runLogger,
-    ...(now ? { now } : {}),
-  });
   // 无论配置来自环境变量还是设置面板，都在 Runtime 边界统一校验并复制。
   // 设置文件只提供非敏感字段；认证密钥仍从环境变量读取，不落盘。
   const providerConfig = validateProviderConfig(
     options.providerConfig ??
       loadProviderConfig({ file: loadProviderSettings(config.dataDir) }),
   );
-  const provider = options.provider ?? createConfiguredProvider(providerConfig);
+  const usageService =
+    options.usageService ??
+    new UsageService({
+      store: new FileUsageStore({
+        dataDir: path.resolve(config.dataDir),
+        writeQueue: fileWriteQueue,
+      }),
+      pricingStore: new FilePricingStore({
+        dataDir: path.resolve(config.dataDir),
+        writeQueue: fileWriteQueue,
+      }),
+    });
+  // 所有模型调用都经过计量包装；usage 缺失时由 usage-metering 明确记 unknown。
+  const provider = new MeteredProvider({
+    provider: options.provider ?? createConfiguredProvider(providerConfig),
+    recorder: usageService,
+    ...(providerConfig.model ? { model: providerConfig.model } : {}),
+  });
+
+  // 2. 长期记忆、外发脱敏嵌入、近似查重与命令执行。
+  const memory = assembleMemorySystem({
+    dataDir: config.dataDir,
+    fileWriteQueue,
+    options,
+    now,
+  });
+  const runtimeCommandService = new RuntimeCommandService({
+    modeTaskService,
+    memoryService: memory.memoryService,
+    runLogger,
+    ...(now ? { now } : {}),
+  });
+
+  // 3. 外部工具、agent/软件检测与能力视图。
+  const tooling = assembleToolingAndCapabilities({
+    config,
+    toolPaths,
+    fileWriteQueue,
+    provider,
+    options,
+    now,
+  });
+
+  // 4. 人格、对话上下文、记忆抽取、活动摘要、主动关心与主对话循环。
+  const companion = assembleCompanionSystem({
+    dataDir: config.dataDir,
+    fileWriteQueue,
+    provider,
+    sessionStore,
+    sessionService,
+    runLogger,
+    modeTaskService,
+    runtimeCommandService,
+    memory,
+    insightSource: tooling.insightSource,
+    options,
+    now,
+  });
+
+  // 5. 风控、急停、桌面任务、审批、管家派活与目录自动派单。
+  const execution = assembleSafetyAndExecution({
+    dataDir: config.dataDir,
+    fileWriteQueue,
+    provider,
+    runLogger,
+    tooling,
+    usageService,
+    proactiveDelivery: companion.proactiveDelivery,
+    taskNotifier: companion.taskNotifier,
+    options,
+    now,
+  });
+
+  // 6. 首次引导、备份恢复、启动自检与一键诊断包。
+  const operations = assembleOperationsServices({
+    config,
+    fileWriteQueue,
+    providerConfig,
+    sessionStore,
+    agentsService: tooling.agentsService,
+    options,
+    now,
+  });
+
+  // 7. 对外稳定门面（SDK / UI 复用）。
+  const facade = new RuntimeFacade({
+    runtimeService: companion.runtimeService,
+    sessionService,
+    memoryService: memory.memoryService,
+    memoryRanker: memory.memoryRanker,
+    memoryRetriever: memory.memoryRetriever,
+    modeTaskService,
+    runtimeCommandService,
+    runLogger,
+    providerConfig,
+    stewardService: execution.stewardService,
+  });
+
+  return {
+    config,
+    toolPaths,
+    provider,
+    providerConfig,
+    usageService,
+    sessionStore,
+    sessionService,
+    runtimeStateStore,
+    memoryStore: memory.memoryStore,
+    memoryService: memory.memoryService,
+    memoryWriter: memory.memoryWriter,
+    memoryCapture: companion.memoryCapture,
+    personaService: companion.personaService,
+    conversationContext: companion.conversationContext,
+    activityContext: companion.activityContext,
+    proactiveService: companion.proactiveService,
+    embeddingConfigError: memory.embeddingConfigError,
+    memoryRanker: memory.memoryRanker,
+    memoryRetriever: memory.memoryRetriever,
+    embeddingConfig: memory.embeddingConfig,
+    runLogger,
+    modeTaskService,
+    runtimeCommandService,
+    runtimeService: companion.runtimeService,
+    stewardService: execution.stewardService,
+    activityCollector: tooling.activityCollector,
+    insightSource: tooling.insightSource,
+    agentScanner: tooling.agentScanner,
+    agentsService: tooling.agentsService,
+    capabilitiesService: tooling.capabilitiesService,
+    agentRoleStore: tooling.agentRoleStore,
+    taskAnalyzer: tooling.taskAnalyzer,
+    messageIntentClassifier: tooling.messageIntentClassifier,
+    softwareScanner: tooling.softwareScanner,
+    hostActionExecutor: tooling.hostActionExecutor,
+    desktopToolExecutor: tooling.desktopToolExecutor,
+    desktopTaskService: execution.desktopTaskService,
+    dispatchService: execution.dispatchService,
+    watchService: execution.watchService,
+    taskNotifier: companion.taskNotifier,
+    approvalService: execution.approvalService,
+    executionControlService: execution.executionControlService,
+    onboardingService: operations.onboardingService,
+    dataManagementService: operations.dataManagementService,
+    selfCheckService: operations.selfCheckService,
+    diagnosticsService: operations.diagnosticsService,
+    controlAudit,
+    controlPlane,
+    facade,
+  };
+}
+
+/** 组装持久化记忆、外发脱敏嵌入、近似度查重与混合检索。 */
+function assembleMemorySystem(input: {
+  readonly dataDir: string;
+  readonly fileWriteQueue: FileWriteQueue;
+  readonly options: CreateRuntimeOptions;
+  readonly now: (() => string) | undefined;
+}) {
+  const { dataDir, fileWriteQueue, options, now } = input;
+  const memoryStore =
+    options.memoryStore ??
+    new FileMemoryStore({
+      dataDir,
+      writeQueue: fileWriteQueue,
+    });
+  const memoryService = new MemoryService({
+    memoryStore,
+    ...(now ? { now } : {}),
+  });
+  // 语义检索是默认排序器：配置缺失时不让启动失败，但把可操作错误暴露出来，
+  // 同时退回主题词排序，保证聊天与记忆仍然可用。
+  // 外发远程嵌入前统一经过脱敏钩子，同时供向量排序与写入近似度检测复用。
+  const redactBeforeEmbed =
+    options.redactBeforeEmbed ?? redactMemoryTextForEmbedding;
+  const embedding = resolveEmbeddingConfig(options.embeddingConfig);
+  const embeddingConfig = embedding.config;
+  const embeddingConfigError = embedding.error;
+  const embeddingProvider = createEmbeddingProvider(
+    embeddingConfig,
+    redactBeforeEmbed,
+  );
+  const memoryWriter = new MemoryWriter({
+    memoryService,
+    nearDuplicate: options.memoryNearDuplicate ?? {
+      enabled: true,
+      strategy: "merge",
+      ...(embeddingProvider === undefined
+        ? {}
+        : { embedding: embeddingProvider }),
+    },
+    ...(now ? { now } : {}),
+  });
+  const memoryRanker =
+    options.memoryRanker ??
+    createMemoryRanker(
+      embeddingProvider,
+      dataDir,
+      fileWriteQueue,
+      redactBeforeEmbed,
+      now,
+    );
+  const memoryRetriever =
+    options.memoryRetriever ??
+    new MemoryRetriever({
+      memoryStore,
+      ranker: memoryRanker,
+      ...(now ? { now } : {}),
+    });
+
+  return {
+    memoryStore,
+    memoryService,
+    memoryWriter,
+    memoryRanker,
+    memoryRetriever,
+    embeddingConfig,
+    embeddingConfigError,
+  };
+}
+
+/** 组装外部工具适配器、agent/软件检测与能力边界视图。 */
+function assembleToolingAndCapabilities(input: {
+  readonly config: RuntimeConfig;
+  readonly toolPaths: ToolPaths;
+  readonly fileWriteQueue: FileWriteQueue;
+  readonly provider: Provider;
+  readonly options: CreateRuntimeOptions;
+  readonly now: (() => string) | undefined;
+}) {
+  const { config, toolPaths, fileWriteQueue, provider, options, now } = input;
+  // 私有安装目录只追加到 Kotana 自己启动的子进程 PATH，不修改系统全局 PATH。
+  const privateAgentsBin = path.join(
+    config.installDir,
+    "tools",
+    "agents",
+    "node_modules",
+    ".bin",
+  );
+  const runtimePathEnv = prependPath(process.env, [privateAgentsBin]);
+  // 采集与分析都是「用到才动」的组件：这里只组装，不启动进程、不读数据库。
+  const activityCollector =
+    options.activityCollector ??
+    new CollectorProcess({
+      exePath: toolPaths.collectorExe,
+      collectorDataDir: toolPaths.collectorDataDir,
+    });
+  const insightSource =
+    options.insightSource ??
+    new ButlerInsight({
+      libPath: toolPaths.butlerLib,
+      collectorPath: toolPaths.collectorExe,
+      collectorDataDir: toolPaths.collectorDataDir,
+    });
+  const agentScanner =
+    options.agentScanner ??
+    new AgentScanner({ pathPrepend: [privateAgentsBin] });
+  const agentRoleStore =
+    options.agentRoleStore ??
+    new FileAgentRoleStore({
+      dataDir: config.dataDir,
+      writeQueue: fileWriteQueue,
+    });
+  const taskAnalyzer = options.taskAnalyzer ?? new TaskAnalyzer();
+  // 分流器与聊天共用同一个 Provider：输入先判聊天还是任务，再决定是否派活。
+  const messageIntentClassifier =
+    options.messageIntentClassifier ??
+    new ModelMessageIntentClassifier({
+      provider,
+      ...(now ? { now } : {}),
+    });
+  // 软件清单独立于 agent 清单：前者回答“派出去的活能用什么工具”，
+  // 后者回答“活派给谁”。两者都只在需要时工作。
+  const softwareScanner =
+    options.softwareScanner ??
+    new SoftwareScanner({ registeredExecutors: ["windows-shell", "browser"] });
+  // Agents 页与能力分工共用同一份扫描结果；能力视图不再另写状态判断。
+  const agentsService =
+    options.agentsService ??
+    new AgentsService({
+      dataDir: config.dataDir,
+      installDir: config.installDir,
+      scanner: agentScanner,
+      agentDesktopExe: toolPaths.agentDesktopExe,
+    });
+  const capabilitiesService = new CapabilitiesService({
+    agents: agentsService,
+    roles: agentRoleStore,
+    software: softwareScanner,
+  });
+  // 宿主机动作是独立工具：Kotana 只下发结构化动作，不在进程内启动 GUI。
+  const hostActionExecutor =
+    options.hostActionExecutor ??
+    new HostActionsToolExecutor({ entryPath: toolPaths.hostActionsEntry });
+  // 桌面工具同样走独立工具：MCP 优先复用同一进程和快照状态，
+  // 传输层失败时回退到短命 CLI。两者都不在 Kotana 进程内操作 UI。
+  const desktopToolExecutor =
+    options.desktopToolExecutor ??
+    new FallbackDesktopToolExecutor({
+      primary: new AgentDesktopMcpExecutor({
+        exePath: toolPaths.agentDesktopExe,
+        stateDir: toolPaths.agentDesktopStateDir,
+      }),
+      fallback: new AgentDesktopCliExecutor({
+        exePath: toolPaths.agentDesktopExe,
+        stateDir: toolPaths.agentDesktopStateDir,
+      }),
+    });
+
+  return {
+    runtimePathEnv,
+    activityCollector,
+    insightSource,
+    agentScanner,
+    agentRoleStore,
+    taskAnalyzer,
+    messageIntentClassifier,
+    softwareScanner,
+    agentsService,
+    capabilitiesService,
+    hostActionExecutor,
+    desktopToolExecutor,
+  };
+}
+
+/** 组装陪伴人格、对话上下文、记忆抽取、活动上下文、主动关心与主对话循环。 */
+function assembleCompanionSystem(input: {
+  readonly dataDir: string;
+  readonly fileWriteQueue: FileWriteQueue;
+  readonly provider: Provider;
+  readonly sessionStore: SessionStore;
+  readonly sessionService: SessionService;
+  readonly runLogger: RunLogger;
+  readonly modeTaskService: ModeTaskService;
+  readonly runtimeCommandService: RuntimeCommandService;
+  readonly memory: ReturnType<typeof assembleMemorySystem>;
+  readonly insightSource: InsightSource;
+  readonly options: CreateRuntimeOptions;
+  readonly now: (() => string) | undefined;
+}) {
+  const {
+    dataDir,
+    fileWriteQueue,
+    provider,
+    sessionStore,
+    sessionService,
+    runLogger,
+    modeTaskService,
+    runtimeCommandService,
+    memory,
+    insightSource,
+    options,
+    now,
+  } = input;
+
+  const personaService =
+    options.personaService ??
+    new PersonaService({
+      store: new FilePersonaStore({
+        dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      ...(now ? { now } : {}),
+    });
+  const conversationContext =
+    options.conversationContext ??
+    new ConversationContextService(now ? { now } : {});
+  const conversationSummarizer =
+    options.conversationSummarizer ??
+    new ProviderConversationSummarizer({
+      provider,
+      ...(now ? { now } : {}),
+    });
+  const memoryCapture =
+    options.memoryCapture ??
+    new MemoryCaptureService({
+      extractor: new ModelMemoryExtractor({
+        provider,
+        ...(now ? { now } : {}),
+      }),
+      writer: memory.memoryWriter,
+    });
+  const activityContext =
+    options.activityContext ??
+    new ActivityContextService({
+      insightSource,
+      memoryWriter: memory.memoryWriter,
+      memoryService: memory.memoryService,
+      ...(now ? { now: () => Date.parse(now()) } : {}),
+    });
   const runtimeService = new RuntimeService({
     sessionStore,
     sessionService,
@@ -222,114 +822,682 @@ export function createRuntime(
     runLogger,
     runtimeStateReader: modeTaskService,
     runtimeCommandService,
-    memoryStore,
-    memoryRanker,
-    memoryRetriever,
+    memoryStore: memory.memoryStore,
+    memoryRanker: memory.memoryRanker,
+    memoryRetriever: memory.memoryRetriever,
     promptAssembler: options.promptAssembler ?? new LocalPromptAssembler(),
+    personaService,
+    conversationContext,
+    conversationSummarizer,
+    memoryCapture,
+    activityContextProvider: () => activityContext.getDigest(),
     ...(now ? { now } : {}),
   });
-  const agentExecutor = options.agentExecutor ?? new DshHeadlessExecutor();
-  // 采集与分析都是「用到才动」的组件：这里只组装，不启动进程、不读数据库。
-  // 两者都是独立外部工具，路径按 `<dataDir>/tools/…` 约定解析，不猜兄弟仓库。
-  // 采集器实例目录必须由同一处算出后同时交给控制端和分析端，否则可能出现
-  // 「Kotana 控制 A 实例、butler 分析 B 实例」。
-  const collectorDataDir = resolveCollectorDataDir(config.dataDir);
-  const activityCollector =
-    options.activityCollector ??
-    new CollectorProcess({ dataDir: config.dataDir, collectorDataDir });
-  const insightSource =
-    options.insightSource ?? new ButlerInsight({ dataDir: config.dataDir, collectorDataDir });
-  // agent 检测、岗位存储与文字分析都只在 CLI 命令触发时工作，不参与派活。
-  const agentScanner = options.agentScanner ?? new AgentScanner();
-  const agentRoleStore =
-    options.agentRoleStore ??
-    new FileAgentRoleStore({ dataDir: config.dataDir, writeQueue: fileWriteQueue });
-  const taskAnalyzer = options.taskAnalyzer ?? new TaskAnalyzer();
-  // 软件清单独立于 agent 清单：前者回答“派出去的活能用什么工具”，
-  // 后者回答“活派给谁”。两者都只在 CLI 命令触发时工作。
-  const softwareScanner = options.softwareScanner ?? new SoftwareScanner();
-  // 管家只负责派活和验收；工作目录显式给出，避免下属跑到别的地方。
-  // dsh 用自己的流式执行器；Claude Code、Antigravity 走 agent-scanner 的真实调用。
-  const agentCliExecutor = new AgentCliExecutor({ invoker: agentScanner });
-  const stewardService = new StewardService({
-    executor: agentExecutor,
-    ...(options.agentExecutor === undefined
-      ? { executors: { claude: agentCliExecutor, antigravity: agentCliExecutor } }
-      : {}),
-    cwd: options.stewardWorkDir ?? process.cwd(),
+  const proactiveActivityStore = new FileProactiveActivityStore({
+    dataDir,
+    writeQueue: fileWriteQueue,
+  });
+  const proactiveDelivery = new ProactiveDeliveryService({
+    channels: options.proactiveChannels ?? [new SystemNotificationChannel()],
+    activityStore: proactiveActivityStore,
     ...(now ? { now } : {}),
   });
-  const facade = new RuntimeFacade({
-    runtimeService,
-    sessionService,
-    memoryService,
-    memoryRanker,
-    memoryRetriever,
-    modeTaskService,
-    runtimeCommandService,
-    runLogger,
-    providerConfig,
-    stewardService,
+  const proactiveService =
+    options.proactiveService ??
+    new ProactiveService({
+      store: new FileProactiveSettingsStore({
+        dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      model: new ProviderProactiveMessageModel(provider),
+      delivery: proactiveDelivery,
+      personaService,
+      activityContext,
+      activityStore: proactiveActivityStore,
+      ...(now ? { now: () => Date.parse(now()) } : {}),
+    });
+  // 任务终态只在这里生成一次事实，实际渠道由 companion-presence 选择。
+  const taskNotifier = new TaskResultNotifier({
+    delivery: proactiveDelivery,
   });
 
   return {
-    config,
+    personaService,
+    conversationContext,
+    memoryCapture,
+    activityContext,
+    runtimeService,
+    proactiveDelivery,
+    proactiveService,
+    taskNotifier,
+  };
+}
+
+/** 组装风控审计、全局急停、桌面任务、统一审批、管家派活与目录自动派单。 */
+function assembleSafetyAndExecution(input: {
+  readonly dataDir: string;
+  readonly fileWriteQueue: FileWriteQueue;
+  readonly provider: Provider;
+  readonly runLogger: RunLogger;
+  readonly tooling: ReturnType<typeof assembleToolingAndCapabilities>;
+  readonly usageService: UsageService;
+  readonly proactiveDelivery: ProactiveDeliveryService;
+  readonly taskNotifier: TaskResultNotifier;
+  readonly options: CreateRuntimeOptions;
+  readonly now: (() => string) | undefined;
+}) {
+  const {
+    dataDir,
+    fileWriteQueue,
     provider,
+    runLogger,
+    tooling,
+    usageService,
+    proactiveDelivery,
+    taskNotifier,
+    options,
+    now,
+  } = input;
+
+  // 风险策略阻断的事实单独审计；与派活记录分开，避免被当成失败任务。
+  const blockedActionAudit = new FileBlockedActionAudit({
+    dataDir,
+    writeQueue: fileWriteQueue,
+  });
+  // 词表规则之外，再对可能产生副作用的输入做一次保守的模型风险分类。
+  // 分类失败、超时或输出无效时退回词表结果，不会因此放行规则拦下的动作。
+  const riskAssessment = new RiskAssessmentService({
+    classifier: new ModelRiskClassifier({
+      provider,
+      ...(now ? { now } : {}),
+    }),
+    audit: blockedActionAudit,
+    ...(now ? { now } : {}),
+  });
+  // 急停状态先于任务服务组装：桌面任务与派活都要读取它来拒绝新任务。
+  const executionControlService =
+    options.executionControlService ??
+    new ExecutionControlService({
+      store: new FileExecutionControlStore({
+        dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      ...(now ? { now } : {}),
+    });
+  // 桌面任务由模型在普通输入中判断触发，不进入派活链路。
+  const desktopTaskService = new DesktopTaskService({
+    provider,
+    executor: tooling.desktopToolExecutor,
+    runLogger,
+    blockedAudit: blockedActionAudit,
+    riskAssessment,
+    screenshotDir: path.join(dataDir, "desktop-screenshots"),
+    control: executionControlService,
+    ...(now ? { now } : {}),
+  });
+  // 管家只负责派活和验收；工作目录显式给出，避免下属跑到别的地方。
+  // dsh 用自己的流式执行器；Claude Code、Antigravity、豆包走 agent-scanner 的真实调用。
+  // 所有执行器都显式注册；未注册的 agent 不会静默回退到 dsh。
+  const agentExecutor =
+    options.agentExecutor ??
+    new DshHeadlessExecutor({ env: tooling.runtimePathEnv });
+  const agentCliExecutor = new AgentCliExecutor({
+    invoker: tooling.agentScanner,
+  });
+  const executors: Record<string, AgentExecutor> = {
+    dsh: agentExecutor,
+    ...(options.agentExecutor === undefined
+      ? {
+          claude: agentCliExecutor,
+          antigravity: agentCliExecutor,
+          doubao: agentCliExecutor,
+        }
+      : {}),
+  };
+  const stewardService = new StewardService({
+    executor: agentExecutor,
+    executors,
+    cwd: options.stewardWorkDir ?? process.cwd(),
+    ...(now ? { now } : {}),
+  });
+  const dispatchRecordStore =
+    options.dispatchRecordStore ??
+    new FileDispatchRecordStore({
+      dataDir,
+      writeQueue: fileWriteQueue,
+    });
+  // 审批审计与其它本地存储共用写入队列；pending 本身只在进程内等待。
+  const approvalService =
+    options.approvalService ??
+    new ApprovalService({
+      store:
+        options.approvalStore ??
+        new FileApprovalStore({
+          dataDir,
+          writeQueue: fileWriteQueue,
+        }),
+      ...(now ? { now } : {}),
+    });
+  const dispatchService = new DispatchService({
+    hostActions: tooling.hostActionExecutor,
+    steward: stewardService,
+    journal: dispatchRecordStore,
+    cwd: options.stewardWorkDir ?? process.cwd(),
+    prepareAgentJob: (text, notify) =>
+      prepareDispatch(
+        {
+          taskAnalyzer: tooling.taskAnalyzer,
+          agentScanner: tooling.agentScanner,
+          agentRoleStore: tooling.agentRoleStore,
+          softwareScanner: tooling.softwareScanner,
+        },
+        text,
+        notify,
+      ),
+    // 能力路由判定为 Kotana 自执行的桌面任务，统一走 agent-desktop 白名单工具。
+    runDesktopTask: (desktopInput) => desktopTaskService.run(desktopInput),
+    resolveAppLaunch: (name) => resolveAppLaunch(tooling.softwareScanner, name),
+    blockedAudit: blockedActionAudit,
+    riskAssessment,
+    control: executionControlService,
+    // 派活终态单独记一条用量，和模型调用分开聚合。
+    recordDispatchUsage: (recordInput) =>
+      usageService.recordDispatch(recordInput).then(() => undefined),
+    notifyTerminal: (notifyInput) => {
+      void taskNotifier.notify(notifyInput);
+    },
+    ...(now ? { now } : {}),
+  });
+  // 目录监听只负责发现与去重；自动派活复用上面的 DispatchService，
+  // 因此风险判定、能力路由、执行与验收与手动派活完全一致。
+  const watchService =
+    options.watchService ??
+    new WatchService({
+      settingsStore: new FileWatchSettingsStore({
+        dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      recordStore: new FileWatchRecordStore({
+        dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      stateStore: new FileWatchStateStore({
+        dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      fileSystem: new NodeWatchFileSystem(),
+      baseDir: dataDir,
+      ...(now ? { now } : {}),
+      dispatcher: {
+        dispatch: async ({ text }) => {
+          try {
+            return toWatchResult(
+              await dispatchService.run(text, {
+                channel: "system",
+                notify: () => undefined,
+              }),
+            );
+          } catch (error) {
+            // 急停等进入执行前就被拒绝的情况：明确拒绝，不假装成执行失败。
+            if (error instanceof ExecutionPausedError) {
+              return { status: "rejected", error: error.message };
+            }
+
+            return {
+              status: "failed",
+              error: error instanceof Error ? error.message : String(error),
+            };
+          }
+        },
+      },
+      notifier: {
+        notify: async (text) => {
+          await proactiveDelivery.deliver(text);
+        },
+      },
+      onError: (error) => {
+        // 单条规则或单个文件的错误不能影响其它规则；写入运行日志便于排查。
+        process.stderr.write(
+          `[watch] ${error instanceof Error ? error.message : String(error)}\n`,
+        );
+      },
+    });
+
+  return {
+    executionControlService,
+    desktopTaskService,
+    stewardService,
+    approvalService,
+    dispatchService,
+    watchService,
+  };
+}
+
+/** 组装首次使用引导、数据备份与清理、启动自检和一键诊断包服务。 */
+function assembleOperationsServices(input: {
+  readonly config: RuntimeConfig;
+  readonly fileWriteQueue: FileWriteQueue;
+  readonly providerConfig: ProviderConfig;
+  readonly sessionStore: SessionStore;
+  readonly agentsService: AgentsService;
+  readonly options: CreateRuntimeOptions;
+  readonly now: (() => string) | undefined;
+}) {
+  const {
+    config,
+    fileWriteQueue,
     providerConfig,
     sessionStore,
-    sessionService,
-    runtimeStateStore,
-    memoryStore,
-    memoryService,
-    memoryRanker,
-    memoryRetriever,
-    embeddingConfig,
-    runLogger,
-    modeTaskService,
-    runtimeCommandService,
-    runtimeService,
-    stewardService,
-    activityCollector,
-    insightSource,
-    agentScanner,
-    agentRoleStore,
-    taskAnalyzer,
-    softwareScanner,
-    facade,
+    agentsService,
+    options,
+    now,
+  } = input;
+
+  // 首次使用引导只保存「跳过/关闭」偏好；Provider、QQ 与第一句都由真实状态判断。
+  // agent 步骤不在 Runtime 首屏扫描：由值班台复用 Agents 页的扫描结果。
+  const onboardingService =
+    options.onboardingService ??
+    new OnboardingService({
+      store: new FileOnboardingStateStore({
+        dataDir: config.dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      providerConfigured: () =>
+        providerConfig.provider === "fake" ||
+        Boolean(providerConfig.apiKey?.trim()),
+      qqBound: () =>
+        existsSync(
+          path.join(config.dataDir, "channels", "qq", "credentials.json"),
+        ),
+      firstChatDone: async () =>
+        (await sessionStore.list()).some(
+          (session) =>
+            session.messages.some((message) => message.role === "user") &&
+            session.messages.some((message) => message.role === "assistant"),
+        ),
+      ...(now ? { now } : {}),
+    });
+  const appVersion = process.env.KOTANA_VERSION?.trim() || "0.1.0";
+  // 备份与恢复只作用于数据目录；归档格式、校验和与合并策略都在 data-backup 包内。
+  const dataManagementService =
+    options.dataManagementService ??
+    createDataManagementService({
+      dataDir: config.dataDir,
+      appVersion,
+      ...(now ? { now } : {}),
+    });
+  const modelDir = resolveModelDir(config.dataDir);
+  // 自检环境由装配层收集：版本、Provider 与 agent 状态都来自同一份事实。
+  // 这里绝不把 API Key 放进快照，只保留是否已配置。
+  const collectSelfCheckEnvironment = async (): Promise<SelfCheckEnvironment> => {
+    const agents = await agentsService.list();
+    return {
+      checkedAt: now?.() ?? new Date().toISOString(),
+      dataDir: config.dataDir,
+      installDir: config.installDir,
+      environment: config.environment,
+      appVersion,
+      shellVersion: readTauriShellVersion(config.installDir),
+      provider: {
+        provider: providerConfig.provider,
+        model: providerConfig.model ?? null,
+        configured:
+          providerConfig.provider === "fake" ||
+          Boolean(providerConfig.apiKey?.trim()),
+      },
+      agents: agents.items.map((item) => ({
+        id: item.id,
+        name: item.name,
+        status: item.status,
+        ...(item.version === undefined ? {} : { version: item.version }),
+        loginHint: item.loginHint,
+      })),
+      modelDir: modelDir.path,
+      modelDirConfigured: modelDir.configured,
+      platform: process.platform,
+      nodeVersion: process.version,
+    };
+  };
+  const selfCheckService =
+    options.selfCheckService ??
+    new SelfCheckService({
+      probes: new FsSelfCheckProbes(),
+      environment: collectSelfCheckEnvironment,
+      store: new FileSelfCheckStore(config.dataDir),
+      ...(now ? { now: () => new Date(now()) } : {}),
+    });
+  const collectDiagnosticsEnvironment = async (): Promise<DiagnosticsEnvironment> => {
+    const selfCheckEnvironment = await collectSelfCheckEnvironment();
+    return {
+      os: {
+        platform: process.platform,
+        release: osRelease(),
+        arch: process.arch,
+      },
+      nodeVersion: process.version,
+      appVersion,
+      shellVersion: selfCheckEnvironment.shellVersion,
+      environment: config.environment,
+      dataDir: config.dataDir,
+      installDir: config.installDir,
+      provider: selfCheckEnvironment.provider,
+      agents: selfCheckEnvironment.agents.map((agent) => ({
+        id: agent.id,
+        name: agent.name,
+        status: agent.status,
+        ...(agent.version === undefined ? {} : { version: agent.version }),
+      })),
+    };
+  };
+  const diagnosticsService =
+    options.diagnosticsService ??
+    new DiagnosticsService({
+      io: new FileDiagnosticsIo(config.dataDir),
+      environment: collectDiagnosticsEnvironment,
+      health: () => selfCheckService.readLast(),
+      ...(now ? { now: () => new Date(now()) } : {}),
+    });
+
+  return {
+    onboardingService,
+    dataManagementService,
+    selfCheckService,
+    diagnosticsService,
   };
 }
 
 /**
- * 解析采集器实例数据目录。
+ * 在子进程环境里把目录追加到 PATH 前面。
  *
- * 控制端和分析端必须指向同一个实例：显式环境变量优先，
- * 否则使用部署约定 `<dataDir>/tools/collector/data-v2`。
+ * 只影响 Kotana 自己启动的子进程；不写系统环境变量。
  */
-function resolveCollectorDataDir(dataDir: string): string {
-  const explicit = process.env.KOTANA_COLLECTOR_DATA_DIR?.trim();
-  return explicit ? path.resolve(explicit) : path.join(dataDir, "tools", "collector", "data-v2");
+function prependPath(
+  baseEnv: NodeJS.ProcessEnv,
+  directories: readonly string[],
+): NodeJS.ProcessEnv {
+  const cleaned = directories.map((item) => item.trim()).filter(Boolean);
+
+  if (cleaned.length === 0) {
+    return baseEnv;
+  }
+
+  const separator = process.platform === "win32" ? ";" : ":";
+  const current = baseEnv["PATH"] ?? baseEnv["Path"] ?? "";
+  const merged = [...cleaned, current].filter(Boolean).join(separator);
+
+  return {
+    ...baseEnv,
+    PATH: merged,
+    ...(process.platform === "win32" ? { Path: merged } : {}),
+  };
+}
+
+/** 常用软件中文别名；只做名称归一，不扩张可调用范围。 */
+const APP_ALIASES: Readonly<Record<string, string>> = {
+  蒸汽: "steam",
+  word: "officeword",
+  excel: "officeexcel",
+  powerpoint: "officepowerpoint",
+  ppt: "officepowerpoint",
+  谷歌浏览器: "chrome",
+  微软浏览器: "edge",
+};
+
+/**
+ * 按软件名查当前是否真的可启动。
+ *
+ * 只接受已安装、已登记 `launch` 动作且当前宿主注册了执行器的软件；
+ * 不在名单里时返回可读拒绝原因，交给调用方直接拒绝。
+ */
+async function resolveAppLaunch(
+  scanner: SoftwareScanner,
+  name: string,
+): Promise<
+  | {
+      readonly ok: true;
+      readonly target: {
+        readonly id: string;
+        readonly name: string;
+        readonly path: string;
+      };
+    }
+  | { readonly ok: false; readonly reason: string }
+> {
+  const normalized = normalizeAppName(name);
+  let scan;
+
+  try {
+    scan = await scanner.scan({ includeUncallable: true });
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `软件检测失败，无法确认「${name}」是否可启动：${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    };
+  }
+
+  const item = scan.items.find(
+    (candidate) =>
+      normalizeAppName(candidate.id) === normalized ||
+      normalizeAppName(candidate.name) === normalized,
+  );
+
+  if (item === undefined) {
+    return {
+      ok: false,
+      reason: `「${name}」不在可调用的软件名单中。可先用 /tools 查看当前可用软件。`,
+    };
+  }
+
+  if (item.installed === false) {
+    return { ok: false, reason: `「${item.name}」未安装，无法启动。` };
+  }
+
+  if (!item.callable) {
+    return {
+      ok: false,
+      reason: `「${item.name}」已安装，但没有登记可调用的启动方式，不能直接执行。`,
+    };
+  }
+
+  const launch = item.actions?.find((action) => action.id === "launch");
+
+  if (launch === undefined || item.path === undefined) {
+    return {
+      ok: false,
+      reason: `「${item.name}」没有登记启动动作或可执行文件路径，不能直接执行。`,
+    };
+  }
+
+  return {
+    ok: true,
+    target: { id: item.id, name: item.name, path: item.path },
+  };
+}
+
+/**
+ * 把派活结果收敛成自动派单记录需要的状态。
+ *
+ * 阻断与「没有可用执行者」必须保留可读原因，供值班台时间线与通知展示。
+ */
+function toWatchResult(outcome: DispatchRunOutcome): WatchDispatchResult {
+  const preparation = outcome.preparation;
+  const agent =
+    preparation !== undefined && preparation.kind === "agent"
+      ? preparation
+      : undefined;
+  const desktopCapability =
+    outcome.plan.kind === "desktop-task" ? outcome.plan.capability : undefined;
+  const error = outcome.actionableError?.message ?? outcome.error;
+  const message =
+    outcome.status === "blocked" && outcome.blocked !== undefined
+      ? formatBlockedActionNotice(outcome.blocked)
+      : outcome.report?.speech;
+
+  return {
+    status:
+      outcome.status === "failed" &&
+      outcome.actionableError?.code === "NO_CAPABLE_EXECUTOR"
+        ? "rejected"
+        : watchStatusOf(outcome.status),
+    dispatchId: outcome.id,
+    ...(agent === undefined
+      ? {}
+      : {
+          agentId: agent.agentId,
+          agentName: agent.agentName,
+          capability: agent.capability,
+          capabilityLabel: agent.capabilityLabel,
+        }),
+    ...(agent === undefined && desktopCapability !== undefined
+      ? { capability: desktopCapability }
+      : {}),
+    ...(message === undefined ? {} : { message }),
+    ...(error === undefined ? {} : { error }),
+  };
+}
+
+/** 把派活状态映射成自动派单记录状态。 */
+function watchStatusOf(
+  status: DispatchRunOutcome["status"],
+): WatchDispatchResult["status"] {
+  switch (status) {
+    case "blocked":
+      return "blocked";
+    case "completed":
+      return "completed";
+    case "timed-out":
+      return "timed-out";
+    case "cancelled":
+      return "cancelled";
+    case "needs-approval":
+      return "needs-approval";
+    default:
+      return "failed";
+  }
+}
+
+/** 软件名归一：小写、去空格与分隔符，并套用常用别名。 */
+function normalizeAppName(value: string): string {  const trimmed = value.trim().toLocaleLowerCase();
+  const aliased = APP_ALIASES[trimmed];
+
+  return (aliased ?? trimmed).replace(/[\s_-]/gu, "");
+}
+
+/** 创建带外发脱敏钩子的远程嵌入提供方；未启用嵌入时返回 undefined。 */
+function createEmbeddingProvider(
+  config: EmbeddingConfig | undefined,
+  redactBeforeEmbed: (text: string) => string,
+): EmbeddingProvider | undefined {
+  if (!config) {
+    return undefined;
+  }
+
+  return new SiliconFlowEmbeddingProvider({
+    apiKey: config.apiKey,
+    baseUrl: config.baseUrl,
+    model: config.model,
+    redactBeforeEmbed,
+  });
 }
 
 /**
  * 创建默认记忆排序器。
  *
- * 配置了嵌入检索就用语义排序，否则退回本地主题词排序；
- * 两者都实现 MemoryRanker，上层与界面无感知。
+ * 配置了嵌入检索就用「语义（带本地派生向量缓存与外发脱敏）+ 主题词」混合排序，
+ * 否则退回本地主题词排序；两者都实现 MemoryRanker，上层与界面无感知。
  */
 function createMemoryRanker(
-  config: EmbeddingConfig | undefined,
+  embeddingProvider: EmbeddingProvider | undefined,
+  dataDir: string,
+  writeQueue: FileWriteQueue,
+  redactBeforeEmbed: (text: string) => string,
+  now: (() => string) | undefined,
 ): MemoryRanker {
-  if (!config) {
+  if (!embeddingProvider) {
     return new TopicMemoryRanker();
   }
 
-  return new EmbeddingMemoryRanker({
-    embedding: new SiliconFlowEmbeddingProvider({
-      apiKey: config.apiKey,
-      baseUrl: config.baseUrl,
-      model: config.model,
+  const semanticRanker = new EmbeddingMemoryRanker({
+    embedding: embeddingProvider,
+    cache: new FileEmbeddingCache({
+      dataDir,
+      writeQueue,
     }),
+    redactBeforeEmbed,
+    ...(now ? { now } : {}),
   });
+
+  return new HybridMemoryRanker({
+    semanticRanker,
+    lexicalRanker: new TopicMemoryRanker(),
+    ...(now ? { now } : {}),
+  });
+}
+
+/** 解析嵌入配置；显式配置优先，错误转成可读提示而不是让启动失败。 */
+function resolveEmbeddingConfig(explicit: EmbeddingConfig | undefined): {
+  readonly config: EmbeddingConfig | undefined;
+  readonly error: string | undefined;
+} {
+  if (explicit !== undefined) {
+    return { config: explicit, error: undefined };
+  }
+
+  try {
+    return { config: loadEmbeddingConfig(), error: undefined };
+  } catch (error) {
+    return {
+      config: undefined,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/** 解析模型目录：KOTANA_MODEL_DIR 优先，否则使用数据目录下的 models。 */
+function resolveModelDir(dataDir: string): {
+  readonly path: string;
+  readonly configured: boolean;
+} {
+  const configured = process.env.KOTANA_MODEL_DIR?.trim();
+  return configured
+    ? { path: path.resolve(configured), configured: true }
+    : { path: path.join(dataDir, "models"), configured: false };
+}
+
+/**
+ * 读取 Tauri 壳版本。
+ *
+ * 开发环境在仓库根能找到 `web-console/src-tauri/tauri.conf.json`；
+ * 正式环境由安装包携带同一文件。读取不到时返回 null，自检会给出警告。
+ */
+function readTauriShellVersion(installDir: string): string | null {
+  const candidates = [
+    path.join(installDir, "surfaces", "web-console", "src-tauri", "tauri.conf.json"),
+    path.join(installDir, "web-console", "src-tauri", "tauri.conf.json"),
+    path.join(installDir, "web-console", "tauri.conf.json"),
+    path.join(installDir, "src-tauri", "tauri.conf.json"),
+    path.join(process.cwd(), "surfaces", "web-console", "src-tauri", "tauri.conf.json"),
+    path.join(process.cwd(), "web-console", "src-tauri", "tauri.conf.json"),
+  ];
+
+  for (const file of candidates) {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        typeof (parsed as Record<string, unknown>)["version"] === "string"
+      ) {
+        return (parsed as Record<string, string>)["version"]!;
+      }
+    } catch {
+      // 继续尝试下一个候选路径。
+    }
+  }
+
+  return null;
 }
 
 /** 根据通用 Provider 配置创建当前阶段已注册的内置 Provider。 */

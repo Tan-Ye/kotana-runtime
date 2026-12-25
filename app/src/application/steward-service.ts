@@ -1,7 +1,11 @@
-import { DEFAULT_PERSONA } from "../domain/persona.js";
+import { DEFAULT_PERSONA } from "companion-presence";
+import type { ActionableError } from "../domain/actionable-error.js";
+import { agentNotInstalledError } from "./error-catalog.js";
 import type {
+  AgentApprovalPolicy,
   AgentEvent,
   AgentExecutor,
+  AgentNetworkPolicy,
   AgentOutcome,
   AgentResult,
 } from "../ports/agent-executor.js";
@@ -46,6 +50,38 @@ export interface StewardReport {
   readonly speech: string;
   readonly durationMs: number;
   readonly eventCount: number;
+  /** 下属进程退出码；用于留痕。 */
+  readonly exitCode?: number | null;
+  /** 下属进程的原始标准输出。 */
+  readonly stdout?: string;
+  /** 下属进程的原始标准错误。 */
+  readonly stderr?: string;
+  /** 下属报告的工具调用。 */
+  readonly toolCalls?: readonly Record<string, unknown>[];
+  /** 最终结论。 */
+  readonly conclusion?: string;
+  /** 结构化的失败原因；例如未注册的 agent。 */
+  readonly error?: ActionableError;
+}
+
+/** 传给下属的执行契约；缺省值由管家补齐。 */
+export interface StewardExecutionContract {
+  readonly cwd: string;
+  readonly allowedPaths: readonly string[];
+  readonly timeoutMs: number;
+  readonly networkPolicy: AgentNetworkPolicy;
+  readonly uiAccess: boolean;
+  readonly approvalPolicy: AgentApprovalPolicy;
+}
+
+/** 一次派发的可选参数。 */
+export interface StewardDispatchOptions {
+  /** 下属进度事件回调。 */
+  readonly onEvent?: (event: AgentEvent) => void;
+  /** 取消信号。 */
+  readonly signal?: AbortSignal;
+  /** 覆盖默认执行契约。 */
+  readonly contract?: Partial<StewardExecutionContract>;
 }
 
 /** 管家服务依赖。 */
@@ -97,22 +133,48 @@ export class StewardService {
   /** 把任务装成工单并派给下属，返回验收报告。 */
   async dispatch(
     task: StewardTask,
-    onEvent?: (event: AgentEvent) => void,
+    options: StewardDispatchOptions = {},
   ): Promise<StewardReport> {
-    const prompt = buildWorkOrder(task);
     const agentId = readContextText(task.context, "agentId");
-    const executor =
-      agentId === undefined
-        ? this.executor
-        : (this.executors[agentId] ?? this.executor);
+    const executor = this.resolveExecutor(agentId);
+
+    // 未注册的 agent 不得静默回退到默认执行器：直接失败并说明原因。
+    if (executor === undefined) {
+      const text = `未注册的 agent：${agentId ?? "unknown"}；已注册：${
+        Object.keys(this.executors).join("、") || "无"
+      }`;
+
+      return {
+        task,
+        outcome: "failed",
+        text,
+        speech: `没派出去：${text}`,
+        durationMs: 0,
+        eventCount: 0,
+        error: agentNotInstalledError(
+          agentId ?? "未知执行者",
+          agentId,
+          text,
+        ),
+      };
+    }
+
+    const contract = resolveContract(this.cwd, options.contract);
+    const prompt = buildWorkOrder(task, contract);
     const result = await executor.run(
       {
         id: task.id,
         prompt,
-        cwd: this.cwd,
+        cwd: contract.cwd,
+        timeoutMs: contract.timeoutMs,
+        allowedPaths: contract.allowedPaths,
+        networkPolicy: contract.networkPolicy,
+        uiAccess: contract.uiAccess,
+        approvalPolicy: contract.approvalPolicy,
         ...(agentId === undefined ? {} : { agentId }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
       },
-      ...(onEvent === undefined ? [] : [onEvent]),
+      ...(options.onEvent === undefined ? [] : [options.onEvent]),
     );
 
     return {
@@ -122,8 +184,39 @@ export class StewardService {
       speech: buildSpeech(result),
       durationMs: result.durationMs,
       eventCount: result.events.length,
+      exitCode: result.exitCode,
+      ...(result.stdout === undefined ? {} : { stdout: result.stdout }),
+      ...(result.stderr === undefined ? {} : { stderr: result.stderr }),
+      ...(result.toolCalls === undefined ? {} : { toolCalls: result.toolCalls }),
+      ...(result.conclusion === undefined ? {} : { conclusion: result.conclusion }),
     };
   }
+
+  /** 解析目标执行器；dsh 是默认执行器，未注册的其他 agent 返回 undefined。 */
+  private resolveExecutor(agentId: string | undefined): AgentExecutor | undefined {
+    if (agentId === undefined) {
+      return this.executor;
+    }
+
+    return this.executors[agentId] ?? (agentId === "dsh" ? this.executor : undefined);
+  }
+}
+
+/** 合并默认执行契约与调用方覆盖项。 */
+export function resolveContract(
+  cwd: string,
+  overrides: Partial<StewardExecutionContract> = {},
+): StewardExecutionContract {
+  const resolvedCwd = overrides.cwd ?? cwd;
+
+  return {
+    cwd: resolvedCwd,
+    allowedPaths: overrides.allowedPaths ?? [resolvedCwd],
+    timeoutMs: overrides.timeoutMs ?? 120_000,
+    networkPolicy: overrides.networkPolicy ?? "inherit",
+    uiAccess: overrides.uiAccess ?? false,
+    approvalPolicy: overrides.approvalPolicy ?? "before-write",
+  };
 }
 
 /**
@@ -131,7 +224,10 @@ export class StewardService {
  *
  * 下属每次被唤起都是失忆的，因此工单必须自带人格、任务原文、汇报要求与回传格式。
  */
-export function buildWorkOrder(task: StewardTask): string {
+export function buildWorkOrder(
+  task: StewardTask,
+  contract?: StewardExecutionContract,
+): string {
   const role = readContextText(task.context, "agentRole");
   const toolCatalog = readContextText(task.context, "toolCatalog");
 
@@ -142,6 +238,18 @@ export function buildWorkOrder(task: StewardTask): string {
     `${DEFAULT_PERSONA.name}：${DEFAULT_PERSONA.summary}`,
     "",
     ...(role === undefined ? [] : ["## 你的岗位", role, ""]),
+    ...(contract === undefined
+      ? []
+      : [
+          "## 执行约束",
+          `- 工作目录：${contract.cwd}`,
+          `- 允许访问：${contract.allowedPaths.join("、")}`,
+          `- 超时：${contract.timeoutMs} 毫秒`,
+          `- 网络：${networkPolicyLabel(contract.networkPolicy)}`,
+          `- 桌面 UI：${contract.uiAccess ? "允许" : "不允许"}`,
+          `- 授权：${approvalPolicyLabel(contract.approvalPolicy)}`,
+          "",
+        ]),
     "## 任务",
     task.text,
     "",
@@ -191,6 +299,34 @@ export function buildSpeech(result: AgentResult): string {
         : "这项需要授权，但我没拿到具体说明。";
     case "timed-out":
       return "到时间没干完，我先把它停了。";
+    case "cancelled":
+      return "任务已取消。";
+  }
+}
+
+/** 网络策略展示文本。 */
+function networkPolicyLabel(policy: StewardExecutionContract["networkPolicy"]): string {
+  switch (policy) {
+    case "allow":
+      return "允许";
+    case "deny":
+      return "禁止";
+    case "inherit":
+      return "沿用本机默认";
+  }
+}
+
+/** 授权策略展示文本。 */
+function approvalPolicyLabel(
+  policy: StewardExecutionContract["approvalPolicy"],
+): string {
+  switch (policy) {
+    case "none":
+      return "不需要额外确认";
+    case "before-write":
+      return "写文件前先要授权";
+    case "before-external":
+      return "对外副作用前先要授权";
   }
 }
 

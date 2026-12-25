@@ -6,12 +6,15 @@ import {
   type CreateSessionInput,
   type Session,
 } from "../domain/session.js";
+import type { ActiveSessionStore } from "../ports/active-session-store.js";
 import type { SessionStore } from "../ports/session-store.js";
 
 /** SessionService 的依赖项。 */
 export interface SessionServiceOptions {
   /** 会话持久化端口。 */
   readonly sessionStore: SessionStore;
+  /** 活动会话指针持久化端口。 */
+  readonly activeSessionStore: ActiveSessionStore;
   /** 当前时间函数，测试时可以注入固定时间。 */
   readonly now?: () => string;
 }
@@ -77,6 +80,67 @@ export class SessionService {
       if (created && isCompanionSession(created)) return created;
       throw error;
     }
+  }
+
+  /**
+   * 读取当前活动会话。
+   *
+   * 指针缺失、指向已关闭或已删除的会话、或指针文件损坏时，回退到长期聊天
+   * 会话并把回退结果写回指针，保证所有入口下一条消息都进入同一会话。
+   */
+  async getActive(): Promise<Session> {
+    let pointer: string | null = null;
+
+    try {
+      pointer = await this.options.activeSessionStore.read();
+    } catch {
+      // 指针损坏只影响「当前用哪条会话」，不丢会话数据；回退后重写指针修复。
+      pointer = null;
+    }
+
+    if (pointer !== null) {
+      const session = await this.get(pointer);
+
+      if (session !== null && session.status === "active") {
+        return session;
+      }
+    }
+
+    const companion = await this.getOrCreateCompanion();
+    await this.options.activeSessionStore.write(companion.id);
+    return companion;
+  }
+
+  /** 读取当前活动会话 ID；没有可用指针时回退 companion 并修复指针。 */
+  async activeSessionId(): Promise<string> {
+    return (await this.getActive()).id;
+  }
+
+  /** 切换活动会话；只接受存在且仍为 active 的会话。 */
+  async activate(sessionId: string): Promise<Session> {
+    const session = await this.getRequiredSession(sessionId);
+
+    if (session.status !== "active") {
+      throw new Error(`会话已关闭，不能切换：${session.id}`);
+    }
+
+    await this.options.activeSessionStore.write(session.id);
+    return session;
+  }
+
+  /** 创建普通会话并立即切换为活动会话。 */
+  async createAndActivate(input: CreateSessionInput = {}): Promise<Session> {
+    const session = await this.create(input);
+    await this.options.activeSessionStore.write(session.id);
+    return session;
+  }
+
+  /** 关闭会话后回退到长期聊天会话，并把它设为活动会话。 */
+  async closeAndFallback(sessionId: string): Promise<Session> {
+    await this.close(sessionId);
+    const companion = await this.getOrCreateCompanion();
+    await this.options.activeSessionStore.write(companion.id);
+    return companion;
   }
 
   /** 关闭一个会话，并持久化关闭后的快照。 */

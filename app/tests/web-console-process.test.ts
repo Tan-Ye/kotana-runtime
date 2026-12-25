@@ -138,7 +138,58 @@ describe("WebConsoleProcess", () => {
       ok: true,
       result: { method: "task.list" },
     });
-    expect(handler).toHaveBeenCalledWith("task.list", null);
+    expect(handler).toHaveBeenCalledWith("task.list", null, "web-console");
+  });
+
+  it("chat.send 挂起等待审批时，approval.list 仍能独立处理", async () => {
+    let releaseChat: (() => void) | undefined;
+    const handler = vi.fn(async (method: string) => {
+      if (method === "chat.send") {
+        await new Promise<void>((resolve) => {
+          releaseChat = resolve;
+        });
+        return { output: "审批通过" };
+      }
+
+      if (method === "approval.list") {
+        return [{ id: "approval-1", status: "pending" }];
+      }
+
+      return null;
+    });
+    const harness = createHarness(handler);
+    await harness.instance.start();
+
+    harness.child.stdout.write(
+      `${JSON.stringify({
+        kind: "request",
+        id: "web-chat",
+        method: "chat.send",
+        payload: { text: "点击保存" },
+      })}\n`,
+    );
+    harness.child.stdout.write(
+      `${JSON.stringify({
+        kind: "request",
+        id: "web-approval",
+        method: "approval.list",
+        payload: null,
+      })}\n`,
+    );
+
+    await vi.waitFor(() => {
+      expect(harness.lines.some((line) => line.includes("web-approval"))).toBe(
+        true,
+      );
+    });
+    // chat.send 仍在等待，说明两个请求没有被串行阻塞。
+    expect(harness.lines.some((line) => line.includes("web-chat"))).toBe(false);
+
+    releaseChat?.();
+
+    await vi.waitFor(() => {
+      expect(harness.lines.some((line) => line.includes("web-chat"))).toBe(true);
+    });
   });
 
   it("接口层报错时写回错误响应", async () => {

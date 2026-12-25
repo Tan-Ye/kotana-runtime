@@ -6,6 +6,31 @@ import {
 } from "node:http";
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { CollectorStatus } from "../ports/activity-collector.js";
+import type { ControlMethodPolicy } from "../control-plane/method-policy.js";
+import type { ControlPlaneService } from "../control-plane/control-plane-service.js";
+import { redactControlText } from "../control-plane/redaction.js";
+import {
+  DEFAULT_CONTROL_MAX_BODY_BYTES,
+  DEFAULT_CONTROL_RATE_LIMIT_MAX_REQUESTS,
+  DEFAULT_CONTROL_RATE_LIMIT_WINDOW_MS,
+  RequestRateLimiter,
+} from "../control-plane/rate-limiter.js";
+import type {
+  AgentActionView,
+  AgentInstallScope,
+  AgentsStatusView,
+} from "./agents-service.js";
+
+/** 控制接口里的桌宠状态。 */
+export interface PetControlStatus {
+  /** 设置中的桌宠开关是否开启。 */
+  readonly enabled: boolean;
+  /** 桌宠进程是否在运行。 */
+  readonly running: boolean;
+  /** 桌宠控制端口；未运行时省略。 */
+  readonly port?: number;
+}
 
 /** 控制接口里 QQ 的状态快照。 */
 export interface QqControlStatus {
@@ -60,6 +85,8 @@ export interface ControlStatusPayload {
   readonly qq: QqControlStatus;
   /** 值班台状态。 */
   readonly web: WebControlStatus;
+  /** 桌宠状态。 */
+  readonly pet: PetControlStatus;
 }
 
 /** 控制接口的业务处理函数；由无头 Runtime 注入。 */
@@ -76,6 +103,30 @@ export interface ControlServerHandlers {
   readonly startQqBind: () => Promise<QqBindStatus>;
   /** 读取扫码绑定阶段。 */
   readonly qqBindStatus: () => Promise<QqBindStatus>;
+  /** 读取桌宠状态。 */
+  readonly petStatus: () => Promise<PetControlStatus>;
+  /** 立即启动桌宠。 */
+  readonly petStart: () => Promise<PetControlStatus>;
+  /** 立即停止桌宠。 */
+  readonly petStop: () => Promise<PetControlStatus>;
+  /** 读取采集器状态。 */
+  readonly collectorStatus: () => Promise<CollectorStatus>;
+  /** 启动采集器。 */
+  readonly collectorStart: () => Promise<CollectorStatus>;
+  /** 停止采集器。 */
+  readonly collectorStop: () => Promise<CollectorStatus>;
+  /** 暂停采集。 */
+  readonly collectorPause: () => Promise<CollectorStatus>;
+  /** 继续采集。 */
+  readonly collectorResume: () => Promise<CollectorStatus>;
+  /** 读取 agent 卡片状态。 */
+  readonly agentsStatus: () => Promise<AgentsStatusView>;
+  /** 真实调用一次 agent 并记录结果。 */
+  readonly agentsTest: (id: string) => Promise<AgentActionView>;
+  /** 安装 agent；安装后自动测试。 */
+  readonly agentsInstall: (id: string, scope: AgentInstallScope) => Promise<AgentActionView>;
+  /** 保存或清除用户指定的安装路径。 */
+  readonly agentsSetPath: (id: string, filePath: string) => Promise<AgentActionView>;
   /** 请求 Runtime 退出。 */
   readonly shutdown: (reason: string) => void;
 }
@@ -100,6 +151,18 @@ export interface ControlServerOptions {
   readonly startedAt?: string;
   /** 日志出口。 */
   readonly log?: ControlServerLog;
+  /** 单个来源地址在窗口内允许的最大请求数；默认 120。 */
+  readonly rateLimitMaxRequests?: number;
+  /** 限流窗口；默认 60 秒。 */
+  readonly rateLimitWindowMs?: number;
+  /** 单个请求体最大字节数；默认 64 KiB。 */
+  readonly maxBodyBytes?: number;
+  /**
+   * 控制面服务；提供时写操作、限流与超限都会落审计。
+   *
+   * 未提供时保持旧行为，仅执行不审计（测试或嵌入式调用可省略）。
+   */
+  readonly controlPlane?: ControlPlaneService;
 }
 
 /** 运行中的控制接口。 */
@@ -147,8 +210,27 @@ export async function startControlServer(
   const host = options.host ?? "127.0.0.1";
   const token = randomBytes(32).toString("hex");
   const log = options.log ?? (() => undefined);
+  const limiter = new RequestRateLimiter({
+    maxRequests:
+      options.rateLimitMaxRequests ?? DEFAULT_CONTROL_RATE_LIMIT_MAX_REQUESTS,
+    windowMs:
+      options.rateLimitWindowMs ?? DEFAULT_CONTROL_RATE_LIMIT_WINDOW_MS,
+  });
+  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_CONTROL_MAX_BODY_BYTES;
+  if (!Number.isInteger(maxBodyBytes) || maxBodyBytes <= 0) {
+    throw new Error("控制接口请求体上限必须是正整数");
+  }
   const server = createServer((request, response) => {
-    void handleRequest(request, response, token, options.handlers, log);
+    void handleRequest(
+      request,
+      response,
+      token,
+      options.handlers,
+      log,
+      limiter,
+      maxBodyBytes,
+      options.controlPlane,
+    );
   });
 
   await new Promise<void>((resolvePromise, reject) => {
@@ -220,18 +302,58 @@ async function handleRequest(
   token: string,
   handlers: ControlServerHandlers,
   log: ControlServerLog,
+  limiter: RequestRateLimiter,
+  maxBodyBytes: number,
+  controlPlane: ControlPlaneService | undefined,
 ): Promise<void> {
-  // 控制请求没有请求体，直接把可能存在的 body 排空，避免连接挂住。
-  request.resume();
+  const source = request.socket.remoteAddress ?? "unknown";
+  const method = (request.method ?? "GET").toUpperCase();
+  let methodLabel = `${method} /`;
 
   try {
+    const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+    methodLabel = `${method} ${path}`;
     if (!isAuthorized(request, token)) {
-      fail(response, 401, "未授权");
+      request.resume();
+      fail(response, 401, "没有有效的访问令牌。");
       return;
     }
 
-    const method = (request.method ?? "GET").toUpperCase();
-    const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+    const retryAfter = limiter.check(source);
+    if (retryAfter !== undefined) {
+      request.resume();
+      response.setHeader("Retry-After", String(retryAfter));
+      await recordRejection(
+        controlPlane,
+        methodLabel,
+        source,
+        "rate-limited",
+        "控制接口请求过于频繁",
+        log,
+      );
+      fail(response, 429, "控制接口请求过于频繁");
+      return;
+    }
+
+    const body = await readBody(request, maxBodyBytes);
+
+    // 写路由统一经过控制面；成功与失败都会留下审计。
+    const runWrite = (
+      run: () => Promise<unknown>,
+      payload: unknown = writePayload(body),
+    ): Promise<unknown> =>
+      controlPlane === undefined
+        ? run()
+        : controlPlane.execute(
+            {
+              method: methodLabel,
+              source,
+              payload,
+              target: path,
+              policy: CONTROL_SERVER_WRITE_POLICY,
+            },
+            run,
+          );
 
     if (method === "GET" && path === "/status") {
       ok(response, await handlers.status());
@@ -244,7 +366,7 @@ async function handleRequest(
     }
 
     if (method === "POST" && path === "/qq/bind") {
-      ok(response, await handlers.startQqBind(), 202);
+      ok(response, await runWrite(() => handlers.startQqBind()), 202);
       return;
     }
 
@@ -253,18 +375,96 @@ async function handleRequest(
       return;
     }
 
+    if (method === "GET" && path === "/pet/status") {
+      ok(response, await handlers.petStatus());
+      return;
+    }
+
+    if (method === "POST" && path === "/pet/start") {
+      ok(response, await runWrite(() => handlers.petStart()));
+      return;
+    }
+
+    if (method === "POST" && path === "/pet/stop") {
+      ok(response, await runWrite(() => handlers.petStop()));
+      return;
+    }
+
+    if (method === "GET" && path === "/collector/status") {
+      ok(response, await handlers.collectorStatus());
+      return;
+    }
+
+    if (method === "POST" && path === "/collector/start") {
+      ok(response, await runWrite(() => handlers.collectorStart()));
+      return;
+    }
+
+    if (method === "POST" && path === "/collector/stop") {
+      ok(response, await runWrite(() => handlers.collectorStop()));
+      return;
+    }
+
+    if (method === "POST" && path === "/collector/pause") {
+      ok(response, await runWrite(() => handlers.collectorPause()));
+      return;
+    }
+
+    if (method === "POST" && path === "/collector/resume") {
+      ok(response, await runWrite(() => handlers.collectorResume()));
+      return;
+    }
+
+    if (method === "GET" && path === "/agents/status") {
+      ok(response, await handlers.agentsStatus());
+      return;
+    }
+
+    if (method === "POST" && path === "/agents/test") {
+      const id = readRequiredString(body, "id");
+      ok(response, await runWrite(() => handlers.agentsTest(id), { id }));
+      return;
+    }
+
+    if (method === "POST" && path === "/agents/install") {
+      const id = readRequiredString(body, "id");
+      const scope = readRequiredString(body, "scope");
+      if (scope !== "private" && scope !== "global") {
+        fail(response, 400, "scope 必须是 private 或 global");
+        return;
+      }
+      ok(
+        response,
+        await runWrite(() => handlers.agentsInstall(id, scope), { id, scope }),
+      );
+      return;
+    }
+
+    if (method === "POST" && path === "/agents/path") {
+      const id = readRequiredString(body, "id");
+      const filePath = readRequiredString(body, "path", true);
+      ok(
+        response,
+        await runWrite(() => handlers.agentsSetPath(id, filePath), {
+          id,
+          path: filePath,
+        }),
+      );
+      return;
+    }
+
     if (method === "POST" && path === "/web/start") {
-      ok(response, await handlers.webStart());
+      ok(response, await runWrite(() => handlers.webStart()));
       return;
     }
 
     if (method === "POST" && path === "/web/stop") {
-      ok(response, await handlers.webStop());
+      ok(response, await runWrite(() => handlers.webStop()));
       return;
     }
 
     if (method === "POST" && path === "/shutdown") {
-      ok(response, { shuttingDown: true }, 202);
+      ok(response, await runWrite(async () => ({ shuttingDown: true }), {}), 202);
       // 先把响应发出去，再让 Runtime 进入退出流程。
       setImmediate(() => handlers.shutdown("control"));
       return;
@@ -272,11 +472,26 @@ async function handleRequest(
 
     fail(response, 404, `未知控制接口：${method} ${path}`);
   } catch (error) {
-    const message = formatError(error);
+    const message = redactControlText(formatError(error));
     log("warn", `控制接口请求失败：${message}`);
 
+    if (error instanceof RequestBodyTooLargeError) {
+      await recordRejection(
+        controlPlane,
+        methodLabel,
+        source,
+        "too-large",
+        message,
+        log,
+      );
+    }
+
     if (!response.headersSent) {
-      fail(response, 500, message);
+      if (error instanceof RequestBodyTooLargeError) {
+        fail(response, 413, message);
+      } else {
+        fail(response, 500, message);
+      }
     } else {
       response.end();
     }
@@ -328,6 +543,100 @@ function writeJson(
   response.setHeader("Content-Type", "application/json; charset=utf-8");
   response.setHeader("Content-Length", Buffer.byteLength(text));
   response.end(text);
+}
+
+/** 控制接口写路由的统一风险策略；确认由启动器/UI 负责。 */
+const CONTROL_SERVER_WRITE_POLICY: ControlMethodPolicy = {
+  method: "control-server.write",
+  risk: "write",
+};
+
+/** 写路由的审计参数：只保留有限的请求体片段。 */
+function writePayload(body: string): unknown {
+  const trimmed = body.trim();
+  return trimmed === "" ? {} : { body: trimmed };
+}
+
+/**
+ * 记录传输层直接拒绝的请求。
+ *
+ * 审计写失败只记录日志，不改变已经确定的 HTTP 响应；正常路径仍会经过
+ * 控制面的 execute 并写入审计。
+ */
+async function recordRejection(
+  controlPlane: ControlPlaneService | undefined,
+  method: string,
+  source: string,
+  outcome: "rate-limited" | "too-large",
+  error: string,
+  log: ControlServerLog,
+): Promise<void> {
+  if (controlPlane === undefined) {
+    return;
+  }
+
+  try {
+    await controlPlane.recordRejection({
+      method,
+      source,
+      outcome,
+      error,
+      risk: "write",
+    });
+  } catch (auditError) {
+    log("error", `控制面审计写入失败：${formatError(auditError)}`);
+  }
+}
+
+/** 请求体超出控制接口允许的字节上限。 */
+class RequestBodyTooLargeError extends Error {
+  constructor(maxBodyBytes: number) {
+    super(`请求体过大，最多允许 ${maxBodyBytes} 字节`);
+    this.name = "RequestBodyTooLargeError";
+  }
+}
+
+/** 读取请求体；无 body 时返回空字符串。 */
+async function readBody(request: IncomingMessage, maxBodyBytes: number): Promise<string> {
+  const declaredLength = Number(request.headers["content-length"] ?? "");
+  if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+    request.resume();
+    throw new RequestBodyTooLargeError(maxBodyBytes);
+  }
+
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buffer.length;
+    if (total > maxBodyBytes) {
+      request.resume();
+      throw new RequestBodyTooLargeError(maxBodyBytes);
+    }
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** 从 JSON 请求体读取字符串字段。 */
+function readRequiredString(
+  body: string,
+  field: string,
+  allowEmpty = false,
+): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body.trim() === "" ? "{}" : body);
+  } catch (error) {
+    throw new Error(`请求体不是有效 JSON：${formatError(error)}`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("请求体必须是对象");
+  }
+  const value = (parsed as Record<string, unknown>)[field];
+  if (typeof value !== "string") throw new Error(`${field} 必须是字符串`);
+  if (!allowEmpty && value.trim() === "") throw new Error(`${field} 不能为空`);
+  return value;
 }
 
 /** 统一转换未知错误。 */
