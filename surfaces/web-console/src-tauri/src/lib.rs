@@ -387,7 +387,8 @@ fn notify_existing_instance(lock_path: &Path, message: &str) -> bool {
 fn serve_instance_requests(listener: TcpListener, app: tauri::AppHandle) {
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let mut reader = BufReader::new(&stream);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut reader = BufReader::new(stream.take(1024));
             let mut line = String::new();
             if reader.read_line(&mut line).is_err() {
                 continue;
@@ -668,7 +669,10 @@ async fn kotana_request(
     if !is_allowed_method(&method) {
         return Err(format!("值班台不支持请求：{method}"));
     }
-    request(state.inner(), &method, payload)
+    let bridge = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || request(&bridge, &method, payload))
+        .await
+        .map_err(|error| format!("值班台请求调度失败：{error}"))?
 }
 
 /// 转发一条启动器控制请求；仅设置中心使用，路径由白名单限定。
@@ -683,7 +687,12 @@ async fn launcher_request(
         return Err(format!("启动器接口不在白名单：{method} {path}"));
     }
 
-    launcher_request_inner(data_dir.inner(), &method, &path, payload)
+    let data_dir = data_dir.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher_request_inner(&data_dir, &method, &path, payload)
+    })
+    .await
+    .map_err(|error| format!("启动器请求调度失败：{error}"))?
 }
 
 /// 启动器控制文件（与启动器 `control.rs` 的 `ControlFile` 一致）。
@@ -794,10 +803,15 @@ fn launcher_exchange(
         .and_then(|_| stream.write_all(body))
         .map_err(|error| format!("写入启动器请求失败：{error}"))?;
 
+    const MAX_LAUNCHER_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
     let mut raw = Vec::new();
     stream
+        .take(MAX_LAUNCHER_RESPONSE_BYTES + 1)
         .read_to_end(&mut raw)
         .map_err(|error| format!("读取启动器响应失败：{error}"))?;
+    if raw.len() as u64 > MAX_LAUNCHER_RESPONSE_BYTES {
+        return Err("启动器响应超过 8 MiB 上限".to_string());
+    }
 
     parse_http_response(&raw)
 }
@@ -844,13 +858,6 @@ fn request(bridge: &BridgeState, method: &str, payload: Value) -> Result<Value, 
     }
 
     let request_id = format!("web-{}", bridge.next_id.fetch_add(1, Ordering::SeqCst) + 1);
-    let (sender, receiver) = mpsc::channel();
-    bridge
-        .pending
-        .lock()
-        .map_err(|_| "请求表锁已损坏".to_string())?
-        .insert(request_id.clone(), sender);
-
     let line = serde_json::to_string(&json!({
         "kind": "request",
         "id": request_id,
@@ -859,11 +866,23 @@ fn request(bridge: &BridgeState, method: &str, payload: Value) -> Result<Value, 
     }))
     .map_err(|error| format!("编码请求失败：{error}"))?;
 
+    let (sender, receiver) = mpsc::channel();
+    bridge
+        .pending
+        .lock()
+        .map_err(|_| "请求表锁已损坏".to_string())?
+        .insert(request_id.clone(), sender);
+
     {
-        let mut output = bridge
-            .output
-            .lock()
-            .map_err(|_| "输出锁已损坏".to_string())?;
+        let mut output = match bridge.output.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                if let Ok(mut pending) = bridge.pending.lock() {
+                    pending.remove(&request_id);
+                }
+                return Err("输出锁已损坏".to_string());
+            }
+        };
         if let Err(error) = writeln!(output, "{line}").and_then(|_| output.flush()) {
             if let Ok(mut pending) = bridge.pending.lock() {
                 pending.remove(&request_id);
@@ -872,9 +891,21 @@ fn request(bridge: &BridgeState, method: &str, payload: Value) -> Result<Value, 
         }
     }
 
-    receiver
-        .recv()
-        .map_err(|_| "Kotana 未返回请求结果".to_string())?
+    match receiver.recv_timeout(Duration::from_secs(120)) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            if let Ok(mut pending) = bridge.pending.lock() {
+                pending.remove(&request_id);
+            }
+            Err("等待 Kotana 响应超时".to_string())
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            if let Ok(mut pending) = bridge.pending.lock() {
+                pending.remove(&request_id);
+            }
+            Err("Kotana 未返回请求结果".to_string())
+        }
+    }
 }
 
 /// 等待 Kotana 握手；超时返回 false。
@@ -906,6 +937,9 @@ fn start_stdin_reader(app: tauri::AppHandle, bridge: BridgeState) {
         }
 
         // 父进程关闭 stdin 表示 Kotana 已退出；值班台跟随退出。
+        if let Ok(mut connected) = bridge.connected.lock() {
+            *connected = false;
+        }
         fail_pending(&bridge.pending, "Kotana 已退出");
         app.exit(0);
     });

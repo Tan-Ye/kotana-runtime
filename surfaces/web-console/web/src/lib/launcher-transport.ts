@@ -275,6 +275,8 @@ export class LauncherTransport {
       method,
       path,
       payload: payload ?? null,
+    }).catch((error: unknown) => {
+      throw error instanceof Error ? error : new Error(String(error));
     });
   }
 }

@@ -1,7 +1,7 @@
 {
   "name": "web-console",
   "version": "0.1.0",
-  "description": "Kotana 值班台：只读展示工具（Tauri 壳 + React 页面）",
+  "description": "Kotana 值班台：分级权限本地控制台（Tauri 壳 + React 页面）",
   "private": true,
   "type": "module",
   "license": "MIT",

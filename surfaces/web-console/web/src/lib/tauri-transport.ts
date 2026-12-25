@@ -519,9 +519,13 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
     };
   }
 
-  /** 发送普通请求并统一解包 Tauri 侧错误。 */
+  /** 发送普通请求并统一把 Tauri 字符串拒绝规范化为 Error 实例。 */
   private request<T>(method: string, payload: unknown = {}): Promise<T> {
-    return this.invoke<T>("kotana_request", { method, payload });
+    return this.invoke<T>("kotana_request", { method, payload }).catch(
+      (error: unknown) => {
+        throw error instanceof Error ? error : new Error(String(error));
+      },
+    );
   }
 }
 

@@ -1,7 +1,7 @@
 [package]
 name = "kotana-web-console"
 version = "0.1.0"
-description = "Kotana 值班台：只读展示壳"
+description = "Kotana 值班台：分级权限本地控制台（Tauri 壳）"
 license = "MIT"
 authors = ["Kotana"]
 edition = "2021"

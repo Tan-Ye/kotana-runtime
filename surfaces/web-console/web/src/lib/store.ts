@@ -185,7 +185,8 @@ export class KotanaStore {
     this.set({ refreshing: true });
     const warnings: string[] = [];
 
-    const [
+    try {
+      const [
       meta,
       tasks,
       logs,
@@ -235,9 +236,10 @@ export class KotanaStore {
       refreshedAt: new Date().toISOString(),
       warnings,
     });
-
-    this.refreshing = false;
-    this.set({ refreshing: false });
+    } finally {
+      this.refreshing = false;
+      this.set({ refreshing: false });
+    }
     void this.loadSoftware(false);
   }
 

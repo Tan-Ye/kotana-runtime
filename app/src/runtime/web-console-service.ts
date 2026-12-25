@@ -118,7 +118,7 @@ export function createWebConsoleService(
       case "memory.search": {
         const object = readObject(payload);
         return runtime.facade.searchMemories(
-          readString(object.query, "query"),
+          readString(object, "query"),
           object.options as Parameters<RuntimeFacade["searchMemories"]>[1],
         );
       }

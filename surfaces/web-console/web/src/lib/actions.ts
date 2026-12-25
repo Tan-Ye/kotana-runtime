@@ -49,7 +49,9 @@ export async function runErrorAction(
       handlers.notify?.(`已复制命令：${action.command}`);
       return;
     case "open-url":
-      window.open(action.url, "_blank", "noopener,noreferrer");
+      if (isSafeExternalUrl(action.url)) {
+        window.open(action.url, "_blank", "noopener,noreferrer");
+      }
       return;
     case "open-view":
       handlers.openView?.(action.view, action.agentId, action.orderId);
@@ -78,6 +80,16 @@ async function copyText(text: string): Promise<void> {
   input.select();
   document.execCommand("copy");
   document.body.removeChild(input);
+}
+
+/** 仅允许 https / http 外部链接，拒绝 javascript:/file:/data: 等危险协议。 */
+function isSafeExternalUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
 }
 
 /** 判断错误是否还有可执行动作。 */

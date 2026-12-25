@@ -59,6 +59,7 @@ Kotana 值班台：Tauri 壳加 React 页面的分级权限本地界面（表达
 node node_modules/typescript/bin/tsc -p web/tsconfig.json
 node --experimental-strip-types --experimental-specifier-resolution=node --test test/*.test.ts
 node node_modules/vite/bin/vite.js build --config web/vite.config.ts
+cargo test --manifest-path src-tauri/Cargo.toml
 node --experimental-strip-types --experimental-specifier-resolution=node scripts/standalone.mjs --smoke --no-rebuild
 ```
 

@@ -874,11 +874,14 @@ function QqCard({
         </div>
 
         {qq.state === "qr" ? (
-          <div
-            className="size-[168px] shrink-0 rounded border border-desk-line bg-white p-2 [&_svg]:size-full"
-            // 二维码 SVG 来自本机 Runtime 的 qrcode 库，不经过外部输入。
-            dangerouslySetInnerHTML={{ __html: qq.qrSvg }}
-          />
+          <div className="size-[168px] shrink-0 rounded border border-desk-line bg-white p-2">
+            {/* 通过 <img> data URL 隔离渲染 SVG，杜绝高权限 WebView 内执行任意脚本。 */}
+            <img
+              src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qq.qrSvg)}`}
+              alt="QQ 绑定二维码"
+              className="size-full object-contain"
+            />
+          </div>
         ) : null}
       </div>
     </section>

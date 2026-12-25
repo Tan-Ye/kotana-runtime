@@ -154,6 +154,11 @@ export function ChatView({
   } | null>(null);
   const [events, setEvents] = useState<readonly ChatTimelineEvent[]>([]);
 
+  // 切换会话时清空旧会话的局部事件卡片，防止跨会话串线。
+  useEffect(() => {
+    setEvents([]);
+  }, [session?.id]);
+
   // 将本轮派活事件与快照里的实时派活状态合并，取消/完成/步骤增长自动同步到卡片。
   const liveEvents = useMemo(
     () => syncDispatchEvents(events, dispatches, dispatchDetails),

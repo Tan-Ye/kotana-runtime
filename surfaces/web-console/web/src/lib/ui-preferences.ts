@@ -69,6 +69,10 @@ function isConsoleTheme(value: unknown): value is ConsoleTheme {
   return value === "porcelain" || value === "abyss" || value === "sage";
 }
 
+/** 仅允许安全位图 Data URL，禁止 image/svg+xml 等可执行负载。 */
+const SAFE_AVATAR_DATA_URL =
+  /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/iu;
+
 function isSavedAvatarRecord(value: unknown): value is SavedAvatarRecord {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Record<string, unknown>;
@@ -77,7 +81,8 @@ function isSavedAvatarRecord(value: unknown): value is SavedAvatarRecord {
     candidate["id"].trim() !== "" &&
     typeof candidate["name"] === "string" &&
     typeof candidate["dataUrl"] === "string" &&
-    candidate["dataUrl"].startsWith("data:image/") &&
+    candidate["dataUrl"].length <= MAX_AVATAR_DATA_URL_LENGTH &&
+    SAFE_AVATAR_DATA_URL.test(candidate["dataUrl"]) &&
     typeof candidate["createdAt"] === "string"
   );
 }
@@ -243,7 +248,7 @@ export class UiPreferencesStore {
     readonly now?: Date;
   }): SavedAvatarRecord {
     const dataUrl = input.dataUrl.trim();
-    if (!dataUrl.startsWith("data:image/")) {
+    if (!SAFE_AVATAR_DATA_URL.test(dataUrl)) {
       throw new Error("头像格式不受支持，请选择 PNG、JPG、WebP 或 GIF 图片。");
     }
     if (dataUrl.length > MAX_AVATAR_DATA_URL_LENGTH) {
@@ -337,13 +342,28 @@ export class UiPreferencesStore {
       inspectorOpen: this.snapshot.inspectorOpen,
       storageError: null,
     };
-    this.commit(clean);
+    this.commit(clean, { allowOverwriteCorrupted: true });
   }
 
-  private commit(next: UiPreferencesSnapshot): void {
+  private commit(
+    next: UiPreferencesSnapshot,
+    options: { readonly allowOverwriteCorrupted?: boolean } = {},
+  ): void {
+    // 本地存在未清理的损坏记录时，普通主题/侧栏切换绝不覆盖原损坏数据，
+    // 只有显式 resetCorruptedStorage() 才允许覆写恢复。
+    if (
+      this.snapshot.storageError !== null &&
+      options.allowOverwriteCorrupted !== true
+    ) {
+      this.snapshot = {
+        ...next,
+        storageError: this.snapshot.storageError,
+      };
+      for (const listener of this.listeners) listener();
+      return;
+    }
+
     let storageError: string | null = null;
-    // 本地存在未清理的损坏记录时，只有显式 resetCorruptedStorage 才覆盖原记录，
-    // 但若当前快照无损坏或正在执行写入，则直接序列化写入。
     if (this.storage !== null) {
       const payload: PersistedUiPreferencesV1 = {
         schemaVersion: 1,
@@ -359,6 +379,12 @@ export class UiPreferencesStore {
           error instanceof Error
             ? `保存外观或头像记录失败：${error.message}`
             : "保存外观或头像记录失败（可能超出本地存储配额）。";
+        this.snapshot = {
+          ...this.snapshot,
+          storageError,
+        };
+        for (const listener of this.listeners) listener();
+        return;
       }
     }
 

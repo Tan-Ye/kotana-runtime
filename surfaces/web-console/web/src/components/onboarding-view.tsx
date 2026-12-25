@@ -803,10 +803,13 @@ function QqStep({
             <p className="text-[11px] leading-5 text-desk-muted">{qqStateText(qq)}</p>
           </div>
           {qq.state === "qr" ? (
-            <div
-              className="size-[168px] shrink-0 rounded border border-desk-line bg-white p-2 [&_svg]:size-full"
-              dangerouslySetInnerHTML={{ __html: qq.qrSvg }}
-            />
+            <div className="size-[168px] shrink-0 rounded border border-desk-line bg-white p-2">
+              <img
+                src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qq.qrSvg)}`}
+                alt="QQ 绑定二维码"
+                className="size-full object-contain"
+              />
+            </div>
           ) : null}
         </div>
       )}
