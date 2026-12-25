@@ -8,9 +8,10 @@
 ## 0. 本项目自身
 
 - 本项目自有代码采用 **MIT** 许可，全文见仓库根目录 [LICENSE](LICENSE)。
-- MIT **只覆盖本项目自有代码与文档**，不能覆盖随包第三方素材的许可限制，
-  尤其是第 1 节的大肥鱼形象（CC BY-NC-SA 4.0，禁止商业化）。
-  换句话说：你可以按 MIT 使用代码，但仓库里的立绘不能拿去做商业产品。
+- 值班台默认 Q 版管家头像（`surfaces/web-console/web/public/personas/kotana-chibi-512.jpg`、`kotana-chibi-192.jpg`）为本项目独立生成的自有头像素材，随本项目按 **MIT** 许可提供，加载失败时自动回退至自绘矢量图。
+- MIT **只覆盖本项目自有代码、文档与上述自有生成素材**，不能覆盖随包第三方素材的许可限制，
+  尤其是第 1 节的历史大肥鱼立绘（CC BY-NC-SA 4.0，禁止商业化）。
+  换句话说：你可以按 MIT 使用代码，但仓库里的第三方 CC BY-NC-SA 立绘不能拿去做商业产品。
 
 ---
 
@@ -67,7 +68,19 @@
 
 ---
 
-## 5. 维护约定
+## 5. agent-desktop 桌面工具
+
+- **源码**：[vercel-labs/agent-desktop](https://github.com/vercel-labs/agent-desktop)，采用 **Apache-2.0** 许可。
+- **随包分发**：仓库内置官方 win-x64 release 二进制 `tools/agent-desktop/agent-desktop-win32-x64.exe`，
+  版本、平台与 sha256 锁定在根目录 `agent-desktop.source.json`；便携包逐字节校验后复制到
+  `tools/agent-desktop/`，并在同目录写入 `version.json`（版本、平台、sha256）。
+- **许可文本**：上游 release 未单独附带 LICENSE 文件；分发时请按 Apache-2.0 保留上游版权与许可声明，
+  许可全文见 <https://github.com/vercel-labs/agent-desktop/blob/main/LICENSE>。
+- **修改**：本项目不修改 agent-desktop 源码或二进制，只负责复制、版本校验和进程调用。
+
+---
+
+## 6. 维护约定
 
 - 新增任何第三方素材（立绘、音效、动画、字体）时，必须在本文件补一节：
   出处、作者、许可、对素材做的修改。

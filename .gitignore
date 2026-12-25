@@ -15,16 +15,16 @@ coverage/
 *.log
 
 # Tauri / Vite / Cargo 生成目录
-web-console/src-tauri/target/
-web-console/src-tauri/gen/
-web-console/dist-web/
+surfaces/web-console/src-tauri/target/
+surfaces/web-console/src-tauri/gen/
+surfaces/web-console/dist-web/
 launcher/target/
 launcher/.test-tmp/
 
 # 便携包输出
 dist-portable/
 # 本地设计探索产物（三方向演示与截图），不入库
-web-console/web/design-demos/
+surfaces/web-console/web/design-demos/
 ui-dist/
 
 # 桌宠打包产物；源码按 pet.source.json 拉取，暂存目录不入库
@@ -36,18 +36,18 @@ bin/
 obj/
 
 # 本地桌宠源码与打包产物；源码按 pet.source.json 拉取，不入库
-/dsh-pet-main/
+/surfaces/dsh-pet-main/
 /.cache/pet/
 
 # 采集器与 butler 的本地实例数据
-/behavior-collector/data/
-/behavior-collector/data-v2/
-/behavior-collector/artifacts-controlpipe/
-/behavior-collector/artifacts-review/
-/behavior-collector/.tmp/
-/behavior-collector/config.json
-/butler/.tmp/
-/butler/reports/
+/tools/behavior-collector/data/
+/tools/behavior-collector/data-v2/
+/tools/behavior-collector/artifacts-controlpipe/
+/tools/behavior-collector/artifacts-review/
+/tools/behavior-collector/.tmp/
+/tools/behavior-collector/config.json
+/tools/butler/.tmp/
+/tools/butler/reports/
 
 # 本地代理工具与浏览器自动化产物，不入库
 .huashu-design/

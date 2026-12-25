@@ -4,16 +4,33 @@
 
 ## 适用范围
 
-本规范适用于本仓库的所有工具：
+本规范区分 **独立工具（Tools）**、**Workspace 领域包（Libraries）** 与 **表达出口/启动器（Surfaces & Launcher）** 三类子项目：
 
-- `agent-scanner/`：进程型 + 类式库 API，`new AgentScanner()` 提供 `scan()` / `invoke()`。
-- `software-scanner/`：进程型 + 类式库 API，`new SoftwareScanner()` 提供 `scan()`；扫描盘通过 `scan({ drives: ["C:", "D:"] })` 显式传入，默认系统盘；默认只返回可调用软件，`scan({ includeUncallable: true })` 追加目录内的不可调用条目，`scan({ includeAll: true })` 再追加注册表里未收录的其他已安装程序。
-- `task-analyzer/`：进程型 + 类式库 API，`new TaskAnalyzer()` 提供 `analyze()`。
-- `qq-channel/`：长驻进程型 + 类式启动 API，`new QqChannelServer(options).start()`。
-- `butler/`：库型，`new Butler({ collector, dataDir })`；同时保留独立 CLI。
-- `behavior-collector/`：.NET 进程型，命令行与控制管道是调用方 API；不适用 Node 包的双入口约定。
+### 1. 独立工具（Tools，适用本规范全部严格规则）
 
-`app/` 不是工具，而是 Kotana 的骨架和工具集成方：它决定工具的数据目录、程序路径与生命周期，并按本规范调用工具。采集器和分析器都不能在自身实现里持有默认数据目录、程序路径或端口。
+- `tools/agent-scanner/`：进程型 + 类式库 API，`new AgentScanner()` 提供 `scan()` / `invoke()`。
+- `tools/software-scanner/`：进程型 + 类式库 API，`new SoftwareScanner()` 提供 `scan()`；扫描盘通过 `scan({ drives: ["C:", "D:"] })` 显式传入，默认系统盘；默认只返回可调用软件，`scan({ includeUncallable: true })` 追加目录内的不可调用条目，`scan({ includeAll: true })` 再追加注册表里未收录的其他已安装程序。
+- `tools/task-analyzer/`：进程型 + 类式库 API，`new TaskAnalyzer()` 提供 `analyze()`。
+- `tools/host-actions/`：进程型 + 类式库 API，`new HostActionExecutor()` 执行结构化的 `app.launch` / `browser.open` 等宿主机动作。
+
+- `tools/butler/`：库型，`new Butler({ collector, dataDir })`；同时保留独立 CLI（`./entry`）。
+- `tools/behavior-collector/`：.NET 进程型，命令行与控制管道是调用方 API；不适用 Node 包的双入口约定。作为 Kotana 工具集成时必须由宿主显式传入 `--data-dir`；程序级默认实例仅用于独立调试或人工直接启动。
+
+- `tools/agent-desktop/`：私有内置 win-x64 二进制，按 `agent-desktop.source.json` 锁定版本与 SHA-256，由宿主通过 MCP stdio / CLI 调用并显式传入状态目录。
+
+### 2. Workspace 领域包（Libraries）
+
+- 包括：`packages/persistent-memory/`、`packages/companion-presence/`、`packages/usage-metering/`、`packages/watch-dispatch/`、`packages/data-backup/`、`packages/runtime-doctor/`。
+- 契约特点：不设独立进程入口（无 `./entry`）；分为 `"."`（稳定领域模型、端口、纯函数与用例服务，导入零副作用）和 `"./adapters"`（文件持久化、渠道或平台适配器，供 `app/` 装配层引入）。
+- 同样遵守**基础配置显式传入**（不默认读取 `KOTANA_DATA_DIR` 或 `KOTANA_EMBEDDING_*`）与**只写给定 `dataDir`** 原则；环境变量解析统一归宿主 `app/` 配置层。
+
+### 3. 表达出口与启动器（Surfaces & Launcher）
+
+- `surfaces/qq-channel/`：长驻进程型表达通道，提供 `new QqChannelServer(options).start()` 与 stdio JSONL 协议，不裁剪 Kotana 能力。
+- `surfaces/web-console/`：Tauri 壳 + React 控制台，由 `app/` 通过 `WebConsoleService`（stdio JSONL）供数，配置写操作经 `launcher/` 控制面。
+- `launcher/`：Win32 托盘启动器，负责 Runtime 启停、凭据管理与便携包完整性校验。
+
+`app/` 不是工具，而是 Kotana 的核心与集成方：它决定工具的数据目录、程序路径与生命周期，并按本规范调用工具。采集器和分析器都不能在自身实现里持有默认数据目录、程序路径或端口。
 
 ## 独立执行与 API 暴露
 
@@ -30,7 +47,7 @@
 ## 原则
 
 1. **基础配置显式传入。** 工具不得从用户目录、安装目录、当前工作目录、注册表、自己的配置文件或兄弟仓库相对路径推断基础配置。可独立运行的工具没有缺省路径：关键参数缺失、为空或非法时直接报错，不予启动。
-2. **一个工具一个入口，库用构造函数。** 进程用命令行参数；库型 API 用类或等价的构造函数，调用方通过 `new Tool(options)` 创建实例后调用方法。模块顶层只导出类型与构造函数，不把模块级函数、工厂函数或单例作为公共 API。包入口按「独立执行与 API 暴露」执行：`"."` 必须是副作用为零的库入口，`"./entry"` 是进程入口。
+2. **一个工具一个入口，库用构造函数。** 进程用命令行参数；独立工具（`tools/`）的库型 API 用类或等价的构造函数，调用方通过 `new Tool(options)` 创建实例后调用方法，模块顶层只导出类型与构造函数（`packages/` 下的 Workspace 领域包例外：允许在 `"."` 导出零副作用的领域纯函数与类型，并将 I/O 适配器隔离在 `"./adapters"`）。包入口按「独立执行与 API 暴露」执行：`"."` 必须是副作用为零的库入口，`"./entry"` 是进程入口。
 3. **构造 / 启动即校验。** 缺参、为空、类型不对、目录不可写、端口非法，在产生任何副作用之前失败；不先建目录、开库或绑定端口。
 4. **只写给定目录。** 工具只写调用方给的 `dataDir` 之下；不跨目录写，不回落用户目录。系统临时目录只用于短生命周期文件，退出前清理。
 5. **运行中不换基础配置。** 不提供 `setDataDir` / `setPort` 之类的接口；换目录 = 停旧实例、建新实例。可执行文件升级不属于基础配置。
@@ -67,4 +84,4 @@
 - 工具自注册开机自启、自做守护、自我重启。
 - 把关键参数设计成可选、设缺省回退，或缺失时先启动再补配置。
 - 先创建目录、打开数据库或绑定端口，再校验关键参数。
-- 模块顶层直接导出业务函数、工厂函数或单例作为库的公共 API。
+- 独立工具（`tools/`）的 `"."` 入口直接导出业务函数、工厂函数或单例作为公共 API（`packages/` 领域包的零副作用纯领域函数除外）。

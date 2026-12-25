@@ -175,35 +175,41 @@ importers:
 
   .: {}
 
-  agent-scanner:
-    devDependencies:
-      '@types/node':
-        specifier: ^22.10.2
-        version: 22.20.5
-      typescript:
-        specifier: ^5.7.2
-        version: 5.9.3
-
   app:
     dependencies:
       agent-scanner:
         specifier: workspace:*
-        version: link:../agent-scanner
+        version: link:../tools/agent-scanner
+      companion-presence:
+        specifier: workspace:*
+        version: link:../packages/companion-presence
+      data-backup:
+        specifier: workspace:*
+        version: link:../packages/data-backup
       persistent-memory:
         specifier: workspace:*
-        version: link:../persistent-memory
+        version: link:../packages/persistent-memory
       qq-channel:
         specifier: workspace:*
-        version: link:../qq-channel
+        version: link:../surfaces/qq-channel
       qrcode:
         specifier: ^1.5.4
         version: 1.5.4
+      runtime-doctor:
+        specifier: workspace:*
+        version: link:../packages/runtime-doctor
       software-scanner:
         specifier: workspace:*
-        version: link:../software-scanner
+        version: link:../tools/software-scanner
       task-analyzer:
         specifier: workspace:*
-        version: link:../task-analyzer
+        version: link:../tools/task-analyzer
+      usage-metering:
+        specifier: workspace:*
+        version: link:../packages/usage-metering
+      watch-dispatch:
+        specifier: workspace:*
+        version: link:../packages/watch-dispatch
     devDependencies:
       '@types/node':
         specifier: ^22.10.2
@@ -221,11 +227,13 @@ importers:
         specifier: ^3.0.5
         version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)
 
-  butler: {}
-
   launcher: {}
 
-  persistent-memory:
+  packages/companion-presence:
+    dependencies:
+      persistent-memory:
+        specifier: workspace:*
+        version: link:../persistent-memory
     devDependencies:
       '@types/node':
         specifier: ^22.10.2
@@ -237,7 +245,75 @@ importers:
         specifier: ^3.0.5
         version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)
 
-  qq-channel:
+  packages/data-backup:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.5
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+      vitest:
+        specifier: ^3.0.5
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)
+
+  packages/persistent-memory:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.5
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+      vitest:
+        specifier: ^3.0.5
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)
+
+  packages/runtime-doctor:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.5
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+      vitest:
+        specifier: ^3.0.5
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)
+
+  packages/usage-metering:
+    dependencies:
+      persistent-memory:
+        specifier: workspace:*
+        version: link:../persistent-memory
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.5
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+      vitest:
+        specifier: ^3.0.5
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)
+
+  packages/watch-dispatch:
+    dependencies:
+      persistent-memory:
+        specifier: workspace:*
+        version: link:../persistent-memory
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.5
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+      vitest:
+        specifier: ^3.0.5
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)
+
+  surfaces/qq-channel:
     dependencies:
       '@tencent-connect/qqbot-connector':
         specifier: ^1.2.0
@@ -246,18 +322,7 @@ importers:
         specifier: ^1.0.6
         version: 1.0.6
 
-  software-scanner:
-    devDependencies:
-      '@types/node':
-        specifier: ^22.10.2
-        version: 22.20.5
-      typescript:
-        specifier: ^5.7.2
-        version: 5.9.3
-
-  task-analyzer: {}
-
-  web-console:
+  surfaces/web-console:
     devDependencies:
       '@tailwindcss/vite':
         specifier: ^4.3.5
@@ -301,6 +366,37 @@ importers:
       vite:
         specifier: ^7.3.8
         version: 7.3.8(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)
+
+  tools/agent-scanner:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.5
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+
+  tools/butler: {}
+
+  tools/host-actions:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.5
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+
+  tools/software-scanner:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.5
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+
+  tools/task-analyzer: {}
 
 packages:
 

@@ -1,13 +1,19 @@
 packages:
-  - agent-scanner
   - app
-  - butler
   - launcher
-  - persistent-memory
-  - qq-channel
-  - software-scanner
-  - task-analyzer
-  - web-console
+  - packages/companion-presence
+  - packages/data-backup
+  - packages/persistent-memory
+  - packages/runtime-doctor
+  - packages/usage-metering
+  - packages/watch-dispatch
+  - tools/agent-scanner
+  - tools/butler
+  - tools/host-actions
+  - tools/software-scanner
+  - tools/task-analyzer
+  - surfaces/qq-channel
+  - surfaces/web-console
 
 allowBuilds:
   esbuild: false
