@@ -2,17 +2,24 @@
 // node.exe + kotana-launcher.exe + app/{dist,node_modules,package.json}
 // + pet/ + web-console/ + data/
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  createAndWritePortableManifest,
+  readAndValidatePortableManifest,
+} from "./portable-manifest.mjs";
 
 const launcherDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(launcherDir, "..");
@@ -25,6 +32,7 @@ function parseArgs(argv) {
     launcherExe: undefined,
     webConsoleExe: undefined,
     petDir: undefined,
+    agentDesktopExe: undefined,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -43,6 +51,9 @@ function parseArgs(argv) {
       case "--pet-dir":
         options.petDir = argv[++index];
         break;
+      case "--agent-desktop-exe":
+        options.agentDesktopExe = argv[++index];
+        break;
       case "--out":
         options.out = argv[++index];
         break;
@@ -54,7 +65,10 @@ function parseArgs(argv) {
   --skip-build             跳过 pnpm build
   --launcher-exe <路径>    指定启动器 exe
   --web-console-exe <路径> 指定值班台 exe
-  --pet-dir <路径>         指定桌宠目录（包含 win-unpacked 与 version.json）`);
+  --pet-dir <路径>         指定桌宠目录（包含 win-unpacked 与 version.json）
+  --agent-desktop-exe <路径>
+                           指定 agent-desktop 原生可执行文件（必须与
+                           agent-desktop.source.json 的 sha256 一致）`);
         process.exit(0);
         break;
       default:
@@ -74,11 +88,16 @@ function parseArgs(argv) {
 const options = parseArgs(process.argv.slice(2));
 const outDir = resolve(repoRoot, options.out);
 const appDir = join(repoRoot, "app");
+const productVersion = readProductVersion();
 
 /** 打印错误并退出。 */
 function fail(message) {
   console.error(`\n打包失败：${message}\n`);
   process.exit(1);
+}
+
+if (outDir === repoRoot || outDir === launcherDir || outDir === appDir) {
+  fail(`禁止把便携包输出到源码目录：${outDir}`);
 }
 
 /** 执行命令，失败时退出。 */
@@ -97,6 +116,97 @@ function run(command, args, cwd) {
 /** 返回第一个存在的文件。 */
 function firstFile(candidates) {
   return candidates.find((candidate) => candidate && existsSync(candidate));
+}
+
+/** 读取发布版本；根 package.json 是唯一权威版本来源，其它包必须一致。 */
+function readProductVersion() {
+  const rootPackagePath = join(repoRoot, "package.json");
+  let rootPackage;
+
+  try {
+    rootPackage = JSON.parse(readFileSync(rootPackagePath, "utf8"));
+  } catch (error) {
+    fail(`无法读取根 package.json：${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  const version = rootPackage?.version;
+  if (
+    typeof version !== "string" ||
+    !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u.test(version)
+  ) {
+    fail(`根 package.json 的 version 无效：${String(version)}`);
+  }
+
+  const packagePaths = [
+    join(appDir, "package.json"),
+    join(launcherDir, "package.json"),
+    join(repoRoot, "surfaces", "web-console", "package.json"),
+  ];
+  for (const packagePath of packagePaths) {
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(packagePath, "utf8"));
+    } catch (error) {
+      fail(`无法读取版本文件 ${packagePath}：${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (parsed.version !== version) {
+      fail(`版本不一致：${packagePath} 为 ${String(parsed.version)}，根版本为 ${version}`);
+    }
+  }
+
+  const cargoPaths = [
+    join(launcherDir, "Cargo.toml"),
+    join(repoRoot, "surfaces", "web-console", "src-tauri", "Cargo.toml"),
+  ];
+  for (const cargoPath of cargoPaths) {
+    const cargo = readFileSync(cargoPath, "utf8");
+    const match = cargo.match(/^version\s*=\s*"([^"]+)"/mu);
+    if (!match || match[1] !== version) {
+      fail(`版本不一致：${cargoPath} 为 ${match?.[1] ?? "缺失"}，根版本为 ${version}`);
+    }
+  }
+
+  return version;
+}
+
+/** 读取 agent-desktop 的锁定版本、平台与 sha256。 */
+function readAgentDesktopSource() {
+  const file = join(repoRoot, "agent-desktop.source.json");
+
+  if (!existsSync(file)) {
+    fail(`缺少 agent-desktop 版本锁定文件：${file}`);
+  }
+
+  let parsed;
+
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    fail(`无法解析 ${file}：${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  const required = ["repo", "tag", "asset", "platform", "binary", "sha256"];
+
+  for (const key of required) {
+    if (typeof parsed[key] !== "string" || parsed[key].trim() === "") {
+      fail(`agent-desktop.source.json 缺少字段：${key}`);
+    }
+  }
+
+  const sha256 = parsed.sha256.trim().toLowerCase();
+
+  if (!/^[a-f0-9]{64}$/u.test(sha256)) {
+    fail("agent-desktop.source.json 的 sha256 不是有效的 64 位十六进制字符串。");
+  }
+
+  return {
+    repo: parsed.repo.trim(),
+    tag: parsed.tag.trim(),
+    asset: parsed.asset.trim(),
+    platform: parsed.platform.trim(),
+    binary: parsed.binary.trim(),
+    sha256,
+  };
 }
 
 /** 递归计算目录大小。 */
@@ -148,6 +258,7 @@ const webConsoleExe = options.webConsoleExe
   : firstFile([
       join(
         repoRoot,
+        "surfaces",
         "web-console",
         "src-tauri",
         "target",
@@ -156,6 +267,7 @@ const webConsoleExe = options.webConsoleExe
       ),
       join(
         repoRoot,
+        "surfaces",
         "web-console",
         "src-tauri",
         "target",
@@ -227,6 +339,65 @@ cpSync(join(deployDir, "node_modules"), join(outDir, "app", "node_modules"), {
 copyFileSync(join(deployDir, "package.json"), join(outDir, "app", "package.json"));
 rmSync(deployDir, { recursive: true, force: true });
 
+// host-actions 是独立工具，按源码目录整体复制到 tools/；Node 直接运行 .ts。
+rmSync(join(outDir, "tools", "host-actions"), { recursive: true, force: true });
+mkdirSync(join(outDir, "tools", "host-actions"), { recursive: true });
+cpSync(
+  join(repoRoot, "tools", "host-actions", "src"),
+  join(outDir, "tools", "host-actions"),
+  { recursive: true },
+);
+
+// agent-desktop 是随包内置的私有原生工具：只使用 agent-desktop.source.json
+// 锁定的官方 win-x64 release 二进制，逐字节校验 sha256 后复制到 tools/。
+// 缺失或哈希不一致都直接失败，避免打出没有桌面能力或版本不明的包。
+const agentDesktopSource = readAgentDesktopSource();
+
+if (process.platform !== "win32" || process.arch !== "x64") {
+  fail(
+    `agent-desktop 只锁定了 win-x64 官方二进制，当前平台 ${process.platform}-${process.arch} 无法打包。`,
+  );
+}
+
+const agentDesktopExe = options.agentDesktopExe
+  ? resolve(repoRoot, options.agentDesktopExe)
+  : join(repoRoot, "tools", "agent-desktop", agentDesktopSource.binary);
+
+if (!existsSync(agentDesktopExe)) {
+  fail(
+    `缺少 agent-desktop 二进制：${agentDesktopExe}。请按 agent-desktop.source.json 放入官方 ${agentDesktopSource.tag} 的 win-x64 release 文件。`,
+  );
+}
+
+const executable = readFileSync(agentDesktopExe);
+const sha256 = createHash("sha256").update(executable).digest("hex");
+
+if (sha256 !== agentDesktopSource.sha256) {
+  fail(
+    `agent-desktop 校验失败：${agentDesktopExe} 的 sha256 为 ${sha256}，与 agent-desktop.source.json 的 ${agentDesktopSource.sha256} 不一致。`,
+  );
+}
+
+const agentDesktopToolDir = join(outDir, "tools", "agent-desktop");
+rmSync(agentDesktopToolDir, { recursive: true, force: true });
+mkdirSync(agentDesktopToolDir, { recursive: true });
+copyFileSync(agentDesktopExe, join(agentDesktopToolDir, agentDesktopSource.binary));
+writeFileSync(
+  join(agentDesktopToolDir, "version.json"),
+  `${JSON.stringify(
+    {
+      name: "agent-desktop",
+      version: agentDesktopSource.tag.replace(/^v/iu, ""),
+      platform: agentDesktopSource.platform,
+      executable: agentDesktopSource.binary,
+      sha256,
+    },
+    null,
+    2,
+  )}\n`,
+  "utf8",
+);
+
 cpSync(petDir, join(outDir, "pet"), { recursive: true });
 copyFileSync(webConsoleExe, join(outDir, "web-console", "kotana-web-console.exe"));
 copyFileSync(launcherExe, join(outDir, "kotana-launcher.exe"));
@@ -240,7 +411,25 @@ for (const name of ["LICENSE", "NOTICE.md"]) {
   }
 }
 
-// 5. 输出清单。
+// 安装入口随便携包分发；它只负责把当前包安全落到新的目标目录，
+// 不参与 Runtime 启动，也不把自动更新逻辑混入包内。
+for (const name of ["install-portable.mjs", "install-kotana.cmd", "portable-manifest.mjs"]) {
+  copyFileSync(join(launcherDir, "scripts", name), join(outDir, name));
+}
+// 5. 输出并立即回读校验清单。data/ 不纳入清单，因为它是运行时可变目录。
+try {
+  const result = createAndWritePortableManifest(outDir, {
+    version: productVersion,
+  });
+  readAndValidatePortableManifest(outDir, { version: productVersion });
+  console.log(
+    `\n完整性清单已生成并校验：${result.path}（${result.manifest.files.length} 个固定文件）`,
+  );
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error));
+}
+
+// 6. 输出清单。
 const topLevel = readdirSync(outDir, { withFileTypes: true })
   .filter((entry) => !entry.name.startsWith("."))
   .map((entry) => `${entry.isDirectory() ? "[目录]" : "[文件]"} ${entry.name}`);

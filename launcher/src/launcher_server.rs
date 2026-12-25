@@ -4,6 +4,7 @@
 //! `<dataDir>/launcher/control.json`，供值班台的 `launcher_request` 读取。
 //! 这里同时承载设置、Runtime 生命周期和 QQ 绑定的业务逻辑。
 
+use crate::autostart;
 use crate::control::{self, ControlClient, ControlFile};
 use crate::layout::Layout;
 use crate::runtime::{self, StartOptions};
@@ -54,6 +55,8 @@ pub struct RuntimeView {
     pub qq_bound: bool,
     /// QQ 连接状态。
     pub qq_state: String,
+    /// 桌宠是否运行中。
+    pub pet_running: bool,
 }
 
 /// `GET /status` 的响应。
@@ -128,6 +131,18 @@ impl Launcher {
         let settings_error = settings_result.as_ref().err().cloned();
         let provider_settings = settings_result.unwrap_or_default();
 
+        let pet_enabled_result = settings::load_pet_autostart(&self.layout.data_dir);
+        let pet_error = pet_enabled_result.as_ref().err().cloned();
+        let pet_enabled = pet_enabled_result.unwrap_or(true);
+        let autostart_supported = self.layout.environment == crate::layout::Environment::Production;
+        let (autostart_status, autostart_error) = if autostart_supported {
+            let result = autostart::status();
+            let error = result.as_ref().err().cloned();
+            (result.unwrap_or_default(), error)
+        } else {
+            (autostart::AutostartStatus::default(), None)
+        };
+
         // fake Provider 不需要 API Key；其它 Provider 只读取凭据状态，不返回值。
         let has_api_key = match provider_settings.provider.as_deref() {
             Some("fake") | None => false,
@@ -138,7 +153,15 @@ impl Launcher {
                 .unwrap_or(false),
         };
 
-        let view = settings::view(&provider_settings, has_api_key);
+        let view = settings::view(
+            &provider_settings,
+            has_api_key,
+            pet_enabled,
+            autostart_status.configured,
+            autostart_status.enabled,
+            autostart_status.conflict,
+            autostart_supported,
+        );
         let configured = match provider_settings.provider.as_deref() {
             Some("fake") => true,
             Some(_) => has_api_key,
@@ -166,12 +189,18 @@ impl Launcher {
             ),
             None => (false, false, "idle".to_string()),
         };
+        let pet_running = runtime_status
+            .as_ref()
+            .map(|status| status.pet_running())
+            .unwrap_or(false);
 
         let last_error = self
             .init_error
             .clone()
             .or_else(|| self.last_error.lock().ok().and_then(|guard| guard.clone()))
-            .or(settings_error);
+            .or(settings_error)
+            .or(pet_error)
+            .or(autostart_error);
 
         StatusResponse {
             root: self.layout.root.to_string_lossy().into_owned(),
@@ -186,13 +215,18 @@ impl Launcher {
                 web_running,
                 qq_bound,
                 qq_state,
+                pet_running,
             },
             settings: view,
             last_error,
         }
     }
 
-    /// 保存设置与 API Key；不重启 Runtime。
+    /// 保存设置与 API Key；Runtime 正在运行时立即重启使新配置生效。
+    ///
+    /// Provider 配置只在 Runtime 启动时读取，无法热加载。保存后停在
+    /// 「需要重启」的半程状态会打断首次使用引导，因此这里在保存完成后
+    /// 直接重启；值班台会由重启流程重新拉起并回到未完成的引导。
     pub fn save_settings(&self, input: &SaveSettingsInput) -> Result<StatusResponse, String> {
         self.run_op(|| {
             let saved = settings::save(&self.layout.data_dir, input)?;
@@ -210,8 +244,102 @@ impl Launcher {
                 secrets::write(&provider, key)?;
             }
 
+            // Runtime 没在运行时只落盘，等用户从设置页或下次启动时生效。
+            let _guard = self
+                .lifecycle
+                .lock()
+                .map_err(|_| "启动器生命周期锁已损坏".to_string())?;
+
+            if runtime::current_status(&self.layout).is_some() {
+                self.restart_runtime_locked()?;
+            }
+
             Ok(self.status())
         })
+    }
+
+    /// 本次进程内启停桌宠；不修改「随 Kotana 启动」偏好。
+    pub fn set_pet_enabled(&self, enabled: bool) -> Result<StatusResponse, String> {
+        self.run_op(|| {
+            if runtime::current_status(&self.layout).is_some() {
+                let client = self.require_client()?;
+                if enabled {
+                    client.pet_start()?;
+                } else {
+                    client.pet_stop()?;
+                }
+            }
+
+            Ok(self.status())
+        })
+    }
+
+    /// 保存「随 Kotana 启动」偏好；Runtime 正在运行且开启时立即拉起桌宠。
+    pub fn set_pet_autostart(&self, enabled: bool) -> Result<StatusResponse, String> {
+        self.run_op(|| {
+            if enabled && runtime::current_status(&self.layout).is_some() {
+                let client = self.require_client()?;
+                client.pet_start()?;
+            }
+
+            settings::save_pet_autostart(&self.layout.data_dir, enabled)?;
+            Ok(self.status())
+        })
+    }
+
+    /// 修改 Kotana 当前用户的开机自启。
+    pub fn set_autostart(&self, enabled: bool) -> Result<StatusResponse, String> {
+        self.run_op(|| {
+            if self.layout.environment != crate::layout::Environment::Production {
+                return Err("开发环境不修改 Windows 用户自启项；请使用便携包启动器。".to_string());
+            }
+            autostart::set_enabled(enabled)?;
+            Ok(self.status())
+        })
+    }
+    /// 读取采集器状态。
+    pub fn collector_status(&self) -> Result<Value, String> {
+        self.run_op(|| self.require_client()?.collector_status())
+    }
+
+    /// 启动采集器。
+    pub fn collector_start(&self) -> Result<Value, String> {
+        self.run_op(|| self.require_client()?.collector_start())
+    }
+
+    /// 停止采集器。
+    pub fn collector_stop(&self) -> Result<Value, String> {
+        self.run_op(|| self.require_client()?.collector_stop())
+    }
+
+    /// 暂停采集。
+    pub fn collector_pause(&self) -> Result<Value, String> {
+        self.run_op(|| self.require_client()?.collector_pause())
+    }
+
+    /// 继续采集。
+    pub fn collector_resume(&self) -> Result<Value, String> {
+        self.run_op(|| self.require_client()?.collector_resume())
+    }
+
+    /// 读取设置中心 Agents 页的卡片状态。
+    pub fn agents_status(&self) -> Result<Value, String> {
+        self.run_op(|| self.require_client()?.agents_status())
+    }
+
+    /// 真实调用一次 agent。
+    pub fn agents_test(&self, id: &str) -> Result<Value, String> {
+        self.run_op(|| self.require_client()?.agents_test(id))
+    }
+
+    /// 安装 agent。
+    pub fn agents_install(&self, id: &str, scope: &str) -> Result<Value, String> {
+        self.run_op(|| self.require_client()?.agents_install(id, scope))
+    }
+
+    /// 保存或清除用户指定的安装路径。
+    pub fn agents_set_path(&self, id: &str, path: &str) -> Result<Value, String> {
+        self.run_op(|| self.require_client()?.agents_set_path(id, path))
     }
 
     /// 启动 Runtime；没有 API Key 也允许启动。
@@ -245,23 +373,28 @@ impl Launcher {
                 .lifecycle
                 .lock()
                 .map_err(|_| "启动器生命周期锁已损坏".to_string())?;
-
-            let web_was_running = runtime::current_status(&self.layout)
-                .map(|status| status.web_running())
-                .unwrap_or(false);
-
-            runtime::stop(&self.layout)?;
-            self.start_runtime_locked()?;
-
-            if web_was_running {
-                // 值班台原本由 Runtime 拉起；重启后尽力恢复，失败不改变重启结论。
-                if let Ok(client) = self.require_client() {
-                    let _ = client.web_start();
-                }
-            }
-
+            self.restart_runtime_locked()?;
             Ok(self.status())
         })
+    }
+
+    /// 重启 Runtime 的实际逻辑，调用方需持有生命周期锁。
+    fn restart_runtime_locked(&self) -> Result<(), String> {
+        let web_was_running = runtime::current_status(&self.layout)
+            .map(|status| status.web_running())
+            .unwrap_or(false);
+
+        runtime::stop(&self.layout)?;
+        self.start_runtime_locked()?;
+
+        if web_was_running {
+            // 值班台原本由 Runtime 拉起；重启后尽力恢复，失败不改变重启结论。
+            if let Ok(client) = self.require_client() {
+                let _ = client.web_start();
+            }
+        }
+
+        Ok(())
     }
 
     /// 确保 Runtime 运行并拉起值班台；已隐藏的值班台会被重新唤起。
@@ -607,6 +740,42 @@ fn dispatch(request: &Request, launcher: &Launcher) -> Result<(Value, bool), Api
                 .map_err(|error| ApiError::internal(format!("序列化状态失败：{error}")))?;
             Ok((value, false))
         }
+        ("POST", "/pet") => {
+            let input: PetToggleInput = serde_json::from_slice(&request.body).map_err(|error| {
+                ApiError::bad_request(format!("桌宠设置不是有效 JSON：{error}"))
+            })?;
+            status_data(launcher.set_pet_enabled(input.enabled))
+        }
+        ("POST", "/autostart") => {
+            let input: PetToggleInput = serde_json::from_slice(&request.body).map_err(|error| {
+                ApiError::bad_request(format!("启动器自启设置不是有效 JSON：{error}"))
+            })?;
+            status_data(launcher.set_autostart(input.enabled))
+        }
+        ("POST", "/pet/autostart") => {
+            let input: PetToggleInput = serde_json::from_slice(&request.body).map_err(|error| {
+                ApiError::bad_request(format!("桌宠设置不是有效 JSON：{error}"))
+            })?;
+            status_data(launcher.set_pet_autostart(input.enabled))
+        }
+        ("GET", "/collector/status") => value_data(launcher.collector_status()),
+        ("POST", "/collector/start") => value_data(launcher.collector_start()),
+        ("POST", "/collector/stop") => value_data(launcher.collector_stop()),
+        ("POST", "/collector/pause") => value_data(launcher.collector_pause()),
+        ("POST", "/collector/resume") => value_data(launcher.collector_resume()),
+        ("GET", "/agents/status") => value_data(launcher.agents_status()),
+        ("POST", "/agents/test") => {
+            let input: AgentIdInput = parse_json_input(&request.body, "agent 测试请求")?;
+            value_data(launcher.agents_test(&input.id))
+        }
+        ("POST", "/agents/install") => {
+            let input: AgentInstallInput = parse_json_input(&request.body, "agent 安装请求")?;
+            value_data(launcher.agents_install(&input.id, &input.scope))
+        }
+        ("POST", "/agents/path") => {
+            let input: AgentPathInput = parse_json_input(&request.body, "agent 路径请求")?;
+            value_data(launcher.agents_set_path(&input.id, &input.path))
+        }
         ("POST", "/runtime/start") => status_data(launcher.start_runtime()),
         ("POST", "/runtime/stop") => status_data(launcher.stop_runtime()),
         ("POST", "/runtime/restart") => status_data(launcher.restart_runtime()),
@@ -633,18 +802,72 @@ fn status_data(result: Result<StatusResponse, String>) -> Result<(Value, bool), 
     Ok((value, false))
 }
 
+/// 把通用 JSON 操作结果转换为响应。
+fn value_data(result: Result<Value, String>) -> Result<(Value, bool), ApiError> {
+    result
+        .map(|value| (value, false))
+        .map_err(ApiError::internal)
+}
+
+/// 桌宠开关请求。
+#[derive(Debug, Clone, serde::Deserialize)]
+struct PetToggleInput {
+    enabled: bool,
+}
+
+/// agent 测试请求。
+#[derive(Debug, Clone, serde::Deserialize)]
+struct AgentIdInput {
+    id: String,
+}
+
+/// agent 安装请求。
+#[derive(Debug, Clone, serde::Deserialize)]
+struct AgentInstallInput {
+    id: String,
+    scope: String,
+}
+
+/// agent 路径请求。
+#[derive(Debug, Clone, serde::Deserialize)]
+struct AgentPathInput {
+    id: String,
+    path: String,
+}
+
+/// 把请求体解析成指定类型；失败时返回 400。
+fn parse_json_input<T: serde::de::DeserializeOwned>(
+    body: &[u8],
+    label: &str,
+) -> Result<T, ApiError> {
+    serde_json::from_slice(body)
+        .map_err(|error| ApiError::bad_request(format!("{label}不是有效 JSON：{error}")))
+}
+
 /// 已注册的路径，用于区分 404 与 405。
 fn is_known_path(path: &str) -> bool {
     matches!(
         path,
         "/status"
             | "/settings"
+            | "/pet"
+            | "/pet/autostart"
+            | "/autostart"
             | "/runtime/start"
             | "/runtime/stop"
             | "/runtime/restart"
             | "/web/start"
             | "/qq/bind"
             | "/qq/status"
+            | "/collector/status"
+            | "/collector/start"
+            | "/collector/stop"
+            | "/collector/pause"
+            | "/collector/resume"
+            | "/agents/status"
+            | "/agents/test"
+            | "/agents/install"
+            | "/agents/path"
             | "/quit"
     )
 }

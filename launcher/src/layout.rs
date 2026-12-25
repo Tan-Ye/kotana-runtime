@@ -166,12 +166,14 @@ fn resolve_web_console(
 
     let candidates = match environment {
         Environment::Development => vec![
-            root.join("web-console")
+            root.join("surfaces")
+                .join("web-console")
                 .join("src-tauri")
                 .join("target")
                 .join("release")
                 .join("kotana-web-console.exe"),
-            root.join("web-console")
+            root.join("surfaces")
+                .join("web-console")
                 .join("src-tauri")
                 .join("target")
                 .join("debug")
@@ -326,7 +328,7 @@ mod tests {
     #[test]
     fn development_web_console_prefers_release_then_debug() {
         let root = repo_root("web-console", true);
-        let target = root.join("web-console").join("src-tauri").join("target");
+        let target = root.join("surfaces").join("web-console").join("src-tauri").join("target");
         fs::create_dir_all(target.join("debug")).unwrap();
         let debug_exe = target.join("debug").join("kotana-web-console.exe");
         fs::write(&debug_exe, "").unwrap();

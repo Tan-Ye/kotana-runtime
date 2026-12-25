@@ -16,14 +16,15 @@
 - Runtime 调整：
   - 没有 API Key 也能正常启动；调用模型时才返回「未配置 API Key」。
   - 值班台由启动器管理时传 `--no-tray`，关闭窗口改为隐藏。
-- 便携包：`node.exe + kotana-launcher.exe + app + pet + web-console + data`。
+- 便携包：
+ode.exe + kotana-launcher.exe + app + pet + web-console + data + portable-manifest.json`。
 
 ## 2. 非目标
 
 - 不提供浏览器管理页。
 - 不做 Runtime 热重载；设置保存后由用户手动重启 Runtime 生效。
 - 值班台不新增派活、建任务、写记忆等业务写入。
-- 不做自动更新、安装器、开机自启。
+- 不做自动更新、数字签名、信任链、覆盖升级或失败回滚；提供便携包全新目录安装脚本（不含 UI），实现 Windows 当前用户级开机自启（HKCU Run），不做系统级服务。
 
 ## 3. 架构
 
@@ -209,6 +210,7 @@ React：
 - 无参数：常驻启动。
 - `--stop`：读取 `launcher/control.json` 调 `/quit`；不可达时尝试 Runtime `/shutdown`。
 - `--status`：打印启动器状态后退出（可选，便于排障）。
+- --verify：只校验布局和 production portable-manifest，不启动 Runtime；development 只校验布局。
 
 ## 9. 便携包
 
@@ -222,6 +224,7 @@ dist-portable/
   pet/{win-unpacked,version.json}
   web-console/kotana-web-console.exe
   data/
+  portable-manifest.json
   LICENSE / NOTICE.md
 ```
 
@@ -231,6 +234,57 @@ dist-portable/
 - 值班台、桌宠、`pnpm deploy` 流程不变。
 - 保留 `data/`。
 - 缺件时给出对应构建命令。
+
+## Windows 用户级开机自启
+
+- 仅 production 便携包允许通过设置中心或 `kotana-launcher --autostart` 修改自启。
+- 注册表位置为 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，值名为
+  `Kotana`，值内容为带引号的当前启动器绝对路径，不带额外参数。
+- `status` 读取值是否存在以及是否精确指向当前启动器；旧 Kotana 路径视为可迁移，
+  明显属于其它程序的同名值拒绝覆盖。设置状态同时返回 `autostartConfigured`、
+  `autostartEnabled`、`autostartConflict` 和 `autostartSupported`，前端不得把冲突项
+  误显示为可迁移的旧 Kotana 路径。
+- `disable` 只删除精确指向当前启动器的值；同名其它程序值不删除并返回可读错误。
+- 开发源码树显示功能不可用，不修改开发机注册表；不提供管理员权限提权。
+- 用户级 Run 项不能保证应用崩溃恢复、后台服务或所有企业策略下的登录启动；这些属于
+  后续安装器/服务方案，不由本模块伪装提供。
+
+命令：
+
+```powershell
+kotana-launcher.exe --autostart status
+kotana-launcher.exe --autostart enable
+kotana-launcher.exe --autostart disable
+```
+## 9.1 便携包完整性清单
+
+打包完成后生成 `portable-manifest.json`，清单本身不列入 `files`，`data/` 也不
+列入，因为它们分别是清单元数据和运行时可变数据。schema `1` 固定如下：
+
+```json
+{
+  "schemaVersion": 1,
+  "product": "kotana",
+  "version": "0.1.0",
+  "platform": "win32-x64",
+  "createdAt": "2026-12-06T00:00:00.000Z",
+  "files": [
+    { "path": "app/package.json", "size": 123, "sha256": "<64 位小写十六进制>" }
+  ]
+}
+```
+
+约束：
+
+- 根 `package.json` 的 `version` 是发布版本唯一权威来源；打包脚本会检查
+  `app`、`launcher`、`web-console` 的 package/Cargo 版本一致后再继续。
+- `path` 只能使用便携包根目录下的 POSIX 相对路径；禁止绝对路径、`..`、反斜杠、
+  重复项、清单自身和符号链接/Windows reparse point。
+- `files` 按 `path` 确定性升序排列；校验文件存在、普通文件类型、大小和 SHA-256。
+- 打包脚本写入临时文件后 rename，并立即回读校验；任何错误都以非零状态退出。
+- 启动器在 production 环境拉起 Runtime 前执行同一门禁；缺失、损坏、未知 schema、
+  版本/平台不匹配或文件篡改都会拒绝启动。development 环境不要求清单。
+- 这不是代码签名，也不提供自动更新、覆盖升级或失败回滚；这些能力仍是后续模块。
 
 根脚本：
 
@@ -242,6 +296,43 @@ launcher:test       cargo test --manifest-path launcher/Cargo.toml
 pack:portable       node launcher/scripts/pack.mjs
 ```
 
+## 9.2 便携包全新目录安装
+
+`launcher/scripts/install-portable.mjs` 和随包的 `install-kotana.cmd` 只实现一次性全新目录安装，
+不覆盖已有安装，不删除 source 或旧安装，不实现安装器 UI。调用契约如下：
+
+```text
+install-portable.mjs --source <便携包目录> --target <不存在的目标目录>
+install-portable.mjs --source <便携包目录> --target <不存在的目标目录> --data-from <旧安装目录>
+```
+
+### 安全前置条件
+
+- source 必须是普通目录，并先完整通过 9.1 的 `portable-manifest.json` 校验；
+- target 必须不存在。普通目录、文件、符号链接以及指向不存在位置的 dangling
+  junction/reparse point 都视为已存在；
+- source、target、dataFrom 不能相等或互相包含；已存在路径的父级不能经过符号链接或
+  Windows reparse point；
+- `dataFrom` 必须是普通旧安装目录，迁移内容仅为 `data/`。data 树中的符号链接、junction/
+  reparse point、路径逃逸、非普通文件和真实目录循环均拒绝；旧安装只读。
+
+### 安装事务边界
+
+1. 在 target 的同一父目录创建本次安装专属 staging；如果创建失败，不清理已有同名目录。
+2. 复制 manifest 本身和 manifest `files` 列出的固定文件；创建空的 staging/data/。
+3. 如果提供 `dataFrom`，递归复制旧安装 data/，但只写 staging。
+4. 对 staging 再次执行完整 manifest 校验，版本必须与 source 相同。
+5. 通过同一父目录的 `rename(staging, target)` 作为唯一落地点；成功后 target 必须存在
+   `portable-manifest.json`。
+
+复制、data 迁移、staging 二次校验或 rename 失败时，安装器只清理本次创建且身份未变化的
+staging，source、旧安装和已存在目标保持不变。当前模块不提供覆盖升级、失败回滚、自动更新、
+数字签名或信任链。
+
+稳定错误码包括 `SOURCE_MANIFEST_INVALID`、`TARGET_EXISTS`、`PATH_OVERLAP`、
+`REPARSE_POINT_NOT_ALLOWED`、`DATA_SOURCE_LINK_NOT_ALLOWED`、`DATA_SOURCE_PATH_ESCAPE`、
+`DATA_SOURCE_CYCLE`、`STAGING_CREATE_FAILED`、`COPY_FAILED`、`STAGING_VERIFY_FAILED` 和
+`TARGET_COMMIT_FAILED`。
 ## 10. 文档与规则
 
 `AGENTS.md`：
@@ -256,8 +347,8 @@ pack:portable       node launcher/scripts/pack.mjs
 ## 11. 验证
 
 1. `cargo test --manifest-path launcher/Cargo.toml`
-   （若本机沙箱仍导致构建脚本探针清理失败，本地验证时用 `RUSTC_STAGE=1` 绕过，
-   不写入仓库配置）。
+   若 Windows 资源编译或 Cargo build script 在受限环境失败，不能降级为通过；
+   必须在可正常运行 Windows 工具链的环境复跑。
 2. `cargo test --manifest-path web-console/src-tauri/Cargo.toml`
 3. `pnpm typecheck`
 4. `pnpm test`
@@ -357,4 +448,4 @@ pack:portable       node launcher/scripts/pack.mjs
 - Runtime `/status` 增加 `pet` 字段并在托盘展示桌宠/QQ 细分状态。
 - 无 Key 时跳过桌宠、只显示设置中心。
 - Runtime 异常退出时启动器/托盘的生命周期策略调整。
-- 自动更新、安装器、开机自启。
+- 自动更新、数字签名与信任链、覆盖升级和失败回滚；便携包全新目录安装见 9.2，用户级开机自启见前述自启小节。

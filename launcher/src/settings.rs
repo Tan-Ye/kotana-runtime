@@ -41,6 +41,16 @@ pub struct SettingsView {
     pub base_url: String,
     /// 启动器是否已为该 Provider 保存 API Key。
     pub has_api_key: bool,
+    /// 是否在 Kotana 启动时拉起桌宠。
+    pub pet_enabled: bool,
+    /// 当前用户是否已配置 Kotana 开机自启值。
+    pub autostart_configured: bool,
+    /// 当前用户自启值是否指向本启动器。
+    pub autostart_enabled: bool,
+    /// 同名自启值是否指向其它程序；为 true 时不会覆盖或删除。
+    pub autostart_conflict: bool,
+    /// 当前运行环境是否支持修改用户级自启。
+    pub autostart_supported: bool,
 }
 
 /// 从设置文件读出的 Provider 配置。
@@ -150,8 +160,79 @@ pub fn save(data_dir: &Path, input: &SaveSettingsInput) -> Result<ProviderSettin
     })
 }
 
+/// 读取「随 Kotana 启动」偏好；文件不存在或未配置时默认开启。
+///
+/// 旧的 `pet.enabled` 只做类型校验，不参与启动判断：它来自旧版
+/// 「本次运行」开关，不能阻止下一次启动。
+pub fn load_pet_autostart(data_dir: &Path) -> Result<bool, String> {
+    let path = settings_path(data_dir);
+    let root = match read_root(&path)? {
+        Some(root) => root,
+        None => return Ok(true),
+    };
+
+    validate_schema_version(&root, &path)?;
+
+    let pet = match root.get("pet") {
+        None | Some(Value::Null) => return Ok(true),
+        Some(Value::Object(object)) => object,
+        Some(_) => return Err(format!("设置文件的 pet 必须是对象：{}", path.display())),
+    };
+
+    match pet.get("enabled") {
+        None | Some(Value::Null) | Some(Value::Bool(_)) => {}
+        Some(_) => {
+            return Err(format!(
+                "设置文件的 pet.enabled 必须是布尔值：{}",
+                path.display()
+            ))
+        }
+    }
+
+    match pet.get("autostart") {
+        None | Some(Value::Null) => Ok(true),
+        Some(Value::Bool(enabled)) => Ok(*enabled),
+        Some(_) => Err(format!(
+            "设置文件的 pet.autostart 必须是布尔值：{}",
+            path.display()
+        )),
+    }
+}
+
+/// 保存「随 Kotana 启动」偏好，保留文件里的其他字段。
+pub fn save_pet_autostart(data_dir: &Path, enabled: bool) -> Result<(), String> {
+    let path = settings_path(data_dir);
+    let mut root = match read_root(&path)? {
+        Some(root) => {
+            validate_schema_version(&root, &path)?;
+            root
+        }
+        None => Map::new(),
+    };
+
+    let mut pet = match root.get("pet") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(object)) => object.clone(),
+        Some(_) => return Err(format!("设置文件的 pet 必须是对象：{}", path.display())),
+    };
+
+    pet.insert("autostart".to_string(), json!(enabled));
+    root.insert("schemaVersion".to_string(), json!(SCHEMA_VERSION));
+    root.insert("pet".to_string(), Value::Object(pet));
+
+    write_root(&path, &root)
+}
+
 /// 组装设置视图。
-pub fn view(settings: &ProviderSettings, has_api_key: bool) -> SettingsView {
+pub fn view(
+    settings: &ProviderSettings,
+    has_api_key: bool,
+    pet_enabled: bool,
+    autostart_configured: bool,
+    autostart_enabled: bool,
+    autostart_conflict: bool,
+    autostart_supported: bool,
+) -> SettingsView {
     let provider = settings
         .provider
         .clone()
@@ -170,6 +251,11 @@ pub fn view(settings: &ProviderSettings, has_api_key: bool) -> SettingsView {
         model,
         base_url,
         has_api_key,
+        pet_enabled,
+        autostart_configured,
+        autostart_enabled,
+        autostart_conflict,
+        autostart_supported,
     }
 }
 
@@ -396,11 +482,71 @@ mod tests {
 
     #[test]
     fn view_uses_fallback_defaults_without_file() {
-        let view = view(&ProviderSettings::default(), false);
+        let view = view(
+            &ProviderSettings::default(),
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+        );
 
         assert_eq!(view.provider, "deepseek");
         assert_eq!(view.model, "deepseek-chat");
         assert_eq!(view.base_url, "https://api.deepseek.com");
         assert!(!view.has_api_key);
+        assert!(view.pet_enabled);
+    }
+
+    #[test]
+    fn pet_autostart_defaults_to_enabled_and_preserves_other_fields() {
+        let dir = temp_dir("pet");
+        fs::write(
+            settings_path(&dir),
+            r#"{
+  "schemaVersion": 1,
+  "provider": { "provider": "deepseek" },
+  "custom": { "keep": true }
+}"#,
+        )
+        .unwrap();
+
+        assert!(load_pet_autostart(&dir).unwrap());
+
+        save_pet_autostart(&dir, false).unwrap();
+        assert!(!load_pet_autostart(&dir).unwrap());
+
+        let raw = fs::read_to_string(settings_path(&dir)).unwrap();
+        let root: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(root["custom"]["keep"], true);
+        assert_eq!(root["provider"]["provider"], "deepseek");
+        assert_eq!(root["pet"]["autostart"], false);
+    }
+
+    #[test]
+    fn legacy_pet_enabled_does_not_block_autostart() {
+        let dir = temp_dir("pet-legacy");
+        fs::write(
+            settings_path(&dir),
+            r#"{ "schemaVersion": 1, "pet": { "enabled": false } }"#,
+        )
+        .unwrap();
+
+        assert!(load_pet_autostart(&dir).unwrap());
+    }
+
+    #[test]
+    fn pet_rejects_non_boolean_autostart() {
+        let dir = temp_dir("pet-invalid");
+        fs::write(
+            settings_path(&dir),
+            r#"{ "schemaVersion": 1, "pet": { "autostart": "yes" } }"#,
+        )
+        .unwrap();
+
+        let error = load_pet_autostart(&dir).unwrap_err();
+
+        assert!(error.contains("pet.autostart"));
     }
 }

@@ -6,6 +6,7 @@
 
 use crate::control::{self, ControlClient, RuntimeStatus};
 use crate::layout::{Environment, Layout};
+use crate::portable_manifest;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -21,6 +22,73 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 强制结束后等待清理的上限。
 const KILL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Runtime 退出兜底。
+///
+/// Runtime 会拉起桌宠、值班台和 agent-desktop 等子进程。启动器退出时只靠
+/// 一次 HTTP 退出请求并不可靠：Runtime 可能正忙、清理可能超时，Electron
+/// 子进程还可能先换过主进程。把 Runtime 放进一个「句柄关闭即结束」的作业
+/// 对象后，无论启动器是托盘退出、崩溃还是被任务管理器结束，作业里的整棵
+/// 进程树都会随启动器进程一起消失，不会留下孤儿进程。
+#[cfg(windows)]
+mod job {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+    use std::ptr::null;
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    /// 保存作业句柄；句柄有意不关闭，进程退出时由系统关闭并结束作业。
+    static JOB: OnceLock<usize> = OnceLock::new();
+
+    /// 把 Runtime 进程加入启动器的退出作业；失败时不影响启动。
+    pub fn assign(child: &Child) {
+        let handle = *JOB.get_or_init(|| unsafe {
+            let job = CreateJobObjectW(null(), null());
+            if job.is_null() {
+                return 0;
+            }
+
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let configured = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const c_void,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if configured == 0 {
+                CloseHandle(job);
+                return 0;
+            }
+
+            job as usize
+        });
+
+        if handle == 0 {
+            return;
+        }
+
+        unsafe {
+            AssignProcessToJobObject(handle as HANDLE, child.as_raw_handle() as HANDLE);
+        }
+    }
+}
+
+/// 非 Windows 平台不需要作业对象。
+#[cfg(not(windows))]
+mod job {
+    use std::process::Child;
+
+    pub fn assign(_child: &Child) {}
+}
 
 /// 拉起 Runtime 所需的非敏感与敏感配置。
 #[derive(Debug, Clone)]
@@ -48,6 +116,10 @@ pub fn start(layout: &Layout, options: &StartOptions<'_>) -> Result<RuntimeStatu
     if let Some(status) = current_status(layout) {
         return Ok(status);
     }
+
+    // 上一次 Runtime 被强制结束后可能留下 runtime.lock；确认锁里的进程已经
+    // 退出就清掉，否则新 Runtime 会以「已有实例」为由拒绝启动。
+    clear_stale_runtime_lock(layout);
 
     preflight(layout)?;
 
@@ -122,6 +194,9 @@ pub fn start(layout: &Layout, options: &StartOptions<'_>) -> Result<RuntimeStatu
     let mut child = command
         .spawn()
         .map_err(|error| format!("启动 Runtime 失败：{error}"))?;
+    // 先绑进启动器退出作业，再等待就绪；此后 Runtime 拉起的桌宠、值班台和
+    // agent-desktop 都会继承同一作业，启动器退出时一起结束。
+    job::assign(&child);
 
     wait_until_ready(layout, &mut child, &log_path, node)
 }
@@ -137,36 +212,35 @@ pub fn stop(layout: &Layout) -> Result<bool, String> {
         Err(error) => return Err(error),
     };
 
-    let client = ControlClient::from_file(&file);
-    if client.status().is_err() {
-        let _ = fs::remove_file(control::control_path(&layout.data_dir));
+    let control_path = control::control_path(&layout.data_dir);
+    if !process_alive(file.pid) {
+        // 控制文件来自已经退出的 Runtime，清理后按「本来就没运行」处理。
+        let _ = fs::remove_file(&control_path);
         return Ok(false);
     }
 
-    // 先请求优雅退出；即使请求失败也继续等待，Runtime 可能已在退出。
+    // 状态查询可能因为 Runtime 正忙于长任务而超时；退出请求仍要发出去，
+    // 不能因为一次 status 失败就放弃，否则启动器退出后会留下整棵进程树。
+    let client = ControlClient::from_file(&file);
     let _ = client.shutdown();
 
-    let control_path = control::control_path(&layout.data_dir);
-    if wait_for_control_removal(&control_path, STOP_TIMEOUT) {
-        return Ok(true);
-    }
-
-    // 优雅退出可能已经完成，只是控制文件因权限或占用没被删除。
-    if !process_alive(file.pid) {
+    if wait_for_process_exit(file.pid, STOP_TIMEOUT) {
         let _ = fs::remove_file(&control_path);
+        remove_stale_runtime_lock(layout, file.pid);
         return Ok(true);
     }
 
+    // 优雅退出超时：只对确认仍是 Runtime 的 node 进程强杀，避免 pid 被复用后误杀。
     #[cfg(windows)]
-    kill_tree(file.pid)?;
-
-    if wait_for_control_removal(&control_path, KILL_TIMEOUT) {
-        let _ = fs::remove_file(&control_path);
-        return Ok(true);
+    {
+        if is_node_process(file.pid) {
+            kill_tree(file.pid)?;
+        }
     }
 
-    if !process_alive(file.pid) {
+    if wait_for_process_exit(file.pid, KILL_TIMEOUT) {
         let _ = fs::remove_file(&control_path);
+        remove_stale_runtime_lock(layout, file.pid);
         return Ok(true);
     }
 
@@ -201,6 +275,8 @@ fn preflight(layout: &Layout) -> Result<(), String> {
                 pet_dir.display()
             ));
         }
+
+        portable_manifest::validate(&layout.root)?;
     }
 
     Ok(())
@@ -252,12 +328,16 @@ fn wait_until_ready(
     }
 }
 
-/// 等待控制文件被 Runtime 删除。
-fn wait_for_control_removal(path: &Path, timeout: Duration) -> bool {
+/// 等待 Runtime 进程真正退出。
+///
+/// 只等 `control.json` 被删除是不够的：Runtime 会先关闭控制接口，再清理
+/// 桌宠、值班台和 agent-desktop。启动器必须等到进程本身结束，否则提前退出
+/// 会把仍在清理的子进程留在后台。
+fn wait_for_process_exit(pid: u32, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
 
     loop {
-        if !path.exists() {
+        if !process_alive(pid) {
             return true;
         }
 
@@ -269,25 +349,102 @@ fn wait_for_control_removal(path: &Path, timeout: Duration) -> bool {
     }
 }
 
-/// 判断进程是否仍然存在（Windows）。
+/// 判断给定 pid 是否仍然是 node 进程，防止控制文件过期后误杀复用 pid 的其它程序。
 #[cfg(windows)]
-fn process_alive(pid: u32) -> bool {
+fn is_node_process(pid: u32) -> bool {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
 
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle.is_null() {
         return false;
     }
 
+    // 长路径下 MAX_PATH 不够；留足缓冲区避免把 Runtime 误判成其它程序。
+    let mut buffer = vec![0u16; 32_768];
+    let mut length = buffer.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut length) };
     unsafe { CloseHandle(handle) };
-    true
+
+    if ok == 0 {
+        return false;
+    }
+
+    let path = OsString::from_wide(&buffer[..length as usize]);
+    Path::new(&path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.eq_ignore_ascii_case("node.exe"))
+        .unwrap_or(false)
+}
+
+/// 判断进程是否仍然存在（Windows）。
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+
+    let handle = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if handle.is_null() {
+        return false;
+    }
+
+    // 仅能打开进程还不够：进程已结束但仍有句柄未释放时，OpenProcess 也会成功。
+    // 用 WaitForSingleObject 看内核对象是否已置为有信号（已退出）。
+    let state = unsafe { WaitForSingleObject(handle, 0) };
+    unsafe { CloseHandle(handle) };
+    state == WAIT_TIMEOUT
 }
 
 /// 非 Windows 平台不提供进程探测；返回 true 让后续逻辑继续。
 #[cfg(not(windows))]
 fn process_alive(_pid: u32) -> bool {
     true
+}
+
+/// 启动前清理属于已退出 Runtime 的 `runtime.lock`。
+///
+/// 正常退出时 Runtime 会自己删锁；强制结束或崩溃时锁会留下。只要锁里的
+/// 进程确实已经退出，就先清掉，避免新 Runtime 被陈旧锁挡住。
+fn clear_stale_runtime_lock(layout: &Layout) {
+    let path = layout.data_dir.join("runtime.lock");
+    let Some(pid) = read_lock_pid(&path) else {
+        return;
+    };
+
+    if !process_alive(pid) {
+        let _ = fs::remove_file(&path);
+    }
+}
+
+/// 停止成功后按 pid 清理 `runtime.lock`，避免被强杀的 Runtime 留下陈旧锁。
+fn remove_stale_runtime_lock(layout: &Layout, pid: u32) {
+    let path = layout.data_dir.join("runtime.lock");
+    if read_lock_pid(&path) == Some(pid) && !process_alive(pid) {
+        let _ = fs::remove_file(&path);
+    }
+}
+
+/// 读取 `runtime.lock` 里记录的 pid。
+fn read_lock_pid(path: &Path) -> Option<u32> {
+    let text = fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value
+        .get("pid")?
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
 }
 
 /// 强制结束 Runtime 进程树（Windows）。
@@ -390,6 +547,34 @@ mod tests {
     }
 
     #[test]
+    fn read_lock_pid_parses_runtime_lock() {
+        let layout = layout_with_meta("read-lock");
+        let path = layout.data_dir.join("runtime.lock");
+        fs::write(
+            &path,
+            format!(r#"{{"schemaVersion":1,"pid":{}}}"#, std::process::id()),
+        )
+        .unwrap();
+
+        assert_eq!(read_lock_pid(&path), Some(std::process::id()));
+    }
+
+    #[test]
+    fn clear_stale_runtime_lock_keeps_live_owner() {
+        let layout = layout_with_meta("live-lock");
+        let path = layout.data_dir.join("runtime.lock");
+        fs::write(
+            &path,
+            format!(r#"{{"schemaVersion":1,"pid":{}}}"#, std::process::id()),
+        )
+        .unwrap();
+
+        clear_stale_runtime_lock(&layout);
+
+        assert!(path.exists());
+    }
+
+    #[test]
     fn start_without_api_key_is_allowed_by_preflight() {
         let layout = layout_with_meta("no-key");
         fs::create_dir_all(layout.runtime_entry.parent().unwrap()).unwrap();
@@ -398,5 +583,30 @@ mod tests {
         // 缺桌宠时仍会失败，但错误与 API Key 无关。
         let error = start(&layout, &options()).unwrap_err();
         assert!(!error.contains("API Key"));
+    }
+
+    #[test]
+    fn production_preflight_rejects_missing_portable_manifest() {
+        let mut layout = layout_with_meta("manifest-missing");
+        fs::create_dir_all(layout.runtime_entry.parent().unwrap()).unwrap();
+        fs::write(&layout.runtime_entry, "").unwrap();
+        let pet_dir = layout.root.join("pet");
+        fs::create_dir_all(pet_dir.join("win-unpacked")).unwrap();
+        fs::write(pet_dir.join("win-unpacked").join("dsh-pet.exe"), "").unwrap();
+        fs::write(pet_dir.join("version.json"), "{}").unwrap();
+        layout.pet_dir = Some(pet_dir);
+
+        let error = preflight(&layout).unwrap_err();
+        assert!(error.contains("PORTABLE_MANIFEST_MISSING"));
+    }
+
+    #[test]
+    fn development_preflight_does_not_require_portable_manifest() {
+        let mut layout = layout_with_meta("manifest-development");
+        layout.environment = Environment::Development;
+        fs::create_dir_all(layout.runtime_entry.parent().unwrap()).unwrap();
+        fs::write(&layout.runtime_entry, "").unwrap();
+
+        assert!(preflight(&layout).is_ok());
     }
 }

@@ -48,6 +48,18 @@ pub struct RuntimeStatus {
     /// 值班台状态。
     #[serde(default)]
     pub web: Option<RuntimeWeb>,
+    /// 桌宠状态。
+    #[serde(default)]
+    pub pet: Option<RuntimePet>,
+}
+
+/// 桌宠状态。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimePet {
+    /// 桌宠进程是否在运行。
+    #[serde(default)]
+    pub running: bool,
 }
 
 /// Provider 信息。
@@ -99,6 +111,11 @@ impl RuntimeStatus {
     /// 值班台是否运行中。
     pub fn web_running(&self) -> bool {
         self.web.as_ref().map(|web| web.running).unwrap_or(false)
+    }
+
+    /// 桌宠是否运行中。
+    pub fn pet_running(&self) -> bool {
+        self.pet.as_ref().map(|pet| pet.running).unwrap_or(false)
     }
 }
 
@@ -217,6 +234,68 @@ impl ControlClient {
         self.request("GET", "/qq/bind")
     }
 
+    /// 立即启动桌宠。
+    pub fn pet_start(&self) -> Result<Value, String> {
+        // 首次启动可能要解包甚至构建桌宠，给足时间；超时只影响控制请求，不影响 Runtime。
+        self.request_with_timeout("POST", "/pet/start", Duration::from_secs(180))
+    }
+
+    /// 立即停止桌宠。
+    pub fn pet_stop(&self) -> Result<Value, String> {
+        self.request_with_timeout("POST", "/pet/stop", Duration::from_secs(30))
+    }
+
+    /// 读取采集器状态。
+    pub fn collector_status(&self) -> Result<Value, String> {
+        self.request_with_timeout("GET", "/collector/status", Duration::from_secs(30))
+    }
+
+    /// 启动采集器。
+    pub fn collector_start(&self) -> Result<Value, String> {
+        self.request_with_timeout("POST", "/collector/start", Duration::from_secs(30))
+    }
+
+    /// 停止采集器。
+    pub fn collector_stop(&self) -> Result<Value, String> {
+        self.request_with_timeout("POST", "/collector/stop", Duration::from_secs(30))
+    }
+
+    /// 暂停采集。
+    pub fn collector_pause(&self) -> Result<Value, String> {
+        self.request_with_timeout("POST", "/collector/pause", Duration::from_secs(30))
+    }
+
+    /// 继续采集。
+    pub fn collector_resume(&self) -> Result<Value, String> {
+        self.request_with_timeout("POST", "/collector/resume", Duration::from_secs(30))
+    }
+
+    /// 读取 agent 卡片状态；扫描 PATH 与版本需要比普通状态查询更久。
+    pub fn agents_status(&self) -> Result<Value, String> {
+        self.request_with_timeout("GET", "/agents/status", Duration::from_secs(60))
+    }
+
+    /// 真实调用一次 agent；模型可能在登录或网络请求上停留。
+    pub fn agents_test(&self, id: &str) -> Result<Value, String> {
+        let body = serde_json::to_vec(&serde_json::json!({ "id": id }))
+            .map_err(|error| format!("序列化 agent 测试请求失败：{error}"))?;
+        self.request_json_with_timeout("POST", "/agents/test", &body, Duration::from_secs(180))
+    }
+
+    /// 安装 agent；npm 安装后还会自动测试一次。
+    pub fn agents_install(&self, id: &str, scope: &str) -> Result<Value, String> {
+        let body = serde_json::to_vec(&serde_json::json!({ "id": id, "scope": scope }))
+            .map_err(|error| format!("序列化 agent 安装请求失败：{error}"))?;
+        self.request_json_with_timeout("POST", "/agents/install", &body, Duration::from_secs(300))
+    }
+
+    /// 保存或清除用户指定的安装路径。
+    pub fn agents_set_path(&self, id: &str, path: &str) -> Result<Value, String> {
+        let body = serde_json::to_vec(&serde_json::json!({ "id": id, "path": path }))
+            .map_err(|error| format!("序列化 agent 路径请求失败：{error}"))?;
+        self.request_json_with_timeout("POST", "/agents/path", &body, Duration::from_secs(60))
+    }
+
     /// 请求 Runtime 退出。
     pub fn shutdown(&self) -> Result<(), String> {
         self.request("POST", "/shutdown").map(|_| ())
@@ -227,43 +306,47 @@ impl ControlClient {
     /// 启动器控制接口与 Runtime 使用同一信封格式，所以这个入口也公开给
     /// 启动器自己的控制 API 使用。
     pub fn request(&self, method: &str, path: &str) -> Result<Value, String> {
-        let (status, body) = self.exchange(method, path, &[])?;
-        let envelope: Value = match serde_json::from_slice(&body) {
-            Ok(envelope) => envelope,
-            Err(error) => {
-                if !(200..300).contains(&status) {
-                    let detail = String::from_utf8_lossy(&body);
-                    return Err(format!("控制接口返回 HTTP {status}：{}", detail.trim()));
-                }
-
-                return Err(format!("Runtime 控制接口返回的不是有效 JSON：{error}"));
-            }
-        };
-
-        if envelope.get("ok").and_then(Value::as_bool) == Some(true) && (200..300).contains(&status)
-        {
-            return Ok(envelope.get("data").cloned().unwrap_or(Value::Null));
-        }
-
-        let message = envelope
-            .get("error")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or("Runtime 控制接口返回未知错误");
-
-        Err(message.to_string())
+        self.request_with_timeout(method, path, self.timeout)
     }
 
-    /// 完成一次 HTTP 往返并返回状态码与响应体。
-    fn exchange(&self, method: &str, path: &str, body: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    /// 使用自定义超时发送请求；长任务（启动桌宠、采集器）使用。
+    pub fn request_with_timeout(
+        &self,
+        method: &str,
+        path: &str,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        self.request_json_with_timeout(method, path, &[], timeout)
+    }
+
+    /// 带 JSON 请求体发送请求；解包 `{ok,data|error}` 信封。
+    pub fn request_json_with_timeout(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        let (status, raw) = self.exchange_with_timeout(method, path, body, timeout)?;
+        decode_envelope(status, &raw)
+    }
+
+    /// 使用指定超时完成一次 HTTP 往返。
+    fn exchange_with_timeout(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<(u16, Vec<u8>), String> {
         let address = SocketAddr::from(([127, 0, 0, 1], self.port));
-        let mut stream = TcpStream::connect_timeout(&address, self.timeout)
+        let mut stream = TcpStream::connect_timeout(&address, timeout)
             .map_err(|error| format!("无法连接 Kotana 控制接口（端口 {}）：{error}", self.port))?;
         stream
-            .set_read_timeout(Some(self.timeout))
+            .set_read_timeout(Some(timeout))
             .map_err(|error| format!("设置控制接口读取超时失败：{error}"))?;
         stream
-            .set_write_timeout(Some(self.timeout))
+            .set_write_timeout(Some(timeout))
             .map_err(|error| format!("设置控制接口写入超时失败：{error}"))?;
 
         let request = format!(
@@ -291,6 +374,33 @@ impl ControlClient {
 
         parse_response(&raw)
     }
+}
+
+/// 解包控制接口的统一信封。
+fn decode_envelope(status: u16, raw: &[u8]) -> Result<Value, String> {
+    let envelope: Value = match serde_json::from_slice(raw) {
+        Ok(envelope) => envelope,
+        Err(error) => {
+            if !(200..300).contains(&status) {
+                let detail = String::from_utf8_lossy(raw);
+                return Err(format!("控制接口返回 HTTP {status}：{}", detail.trim()));
+            }
+
+            return Err(format!("Runtime 控制接口返回的不是有效 JSON：{error}"));
+        }
+    };
+
+    if envelope.get("ok").and_then(Value::as_bool) == Some(true) && (200..300).contains(&status) {
+        return Ok(envelope.get("data").cloned().unwrap_or(Value::Null));
+    }
+
+    let message = envelope
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("Runtime 控制接口返回未知错误");
+
+    Err(message.to_string())
 }
 
 /// 解析 HTTP 响应，返回状态码与响应体。

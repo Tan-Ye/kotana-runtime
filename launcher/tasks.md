@@ -70,10 +70,22 @@
 ## T9. 打包与脚本
 
 - [x] `pack.mjs` 适配 `launcher/target/{release,debug}`。
+- [x] 便携包生成 `portable-manifest.json`：固定 schema、版本、文件大小和 SHA-256。
+- [x] 启动器 production 启动前校验清单，拒绝缺失、篡改、路径逃逸和未知 schema。
+- [x] Node 清单边界测试：正常、缺失、篡改、JSON 损坏、未来 schema、非法路径。
+- [x] Rust 清单边界测试：正常、缺失、篡改、未来 schema、非法路径和版本来源。
 - [x] 根 `package.json` 更新 `launcher:build` / `launcher:build:debug` / `launcher:test` / `launcher:dev`。
 - [x] `.gitignore` 改为 `launcher/target/`，保留 `dist-portable/`。
 - [x] `pnpm-workspace.yaml` 保留 `launcher` 包。
 
+## T9.1 Windows 用户级开机自启
+
+- [x] 新增 `launcher/src/autostart.rs`，使用 HKCU Run，支持状态、开启、关闭。
+- [x] 旧 Kotana 启动器路径可迁移；其它程序同名值拒绝覆盖；关闭不误删。
+- [x] 启动器控制面、设置中心和 CLI `--autostart` 接线。
+- [x] 开发环境不写入用户自启项。
+- [x] 单测、Rust 编译、前端 typecheck、文档完成。
+- [ ] 自动更新、签名与信任链、覆盖升级与失败回滚另行拆模块；便携包全新目录安装见 T9.2。
 ## T10. 文档
 
 - [x] `AGENTS.md`：结构、命令、便携包、凭据位置；更新值班台只读规则。
@@ -91,8 +103,13 @@
 - [x] `pnpm web:build`
 - [x] `pnpm launcher:build:debug`
 - [x] 临时 `--out` 打包冒烟
+- [x] `node --test launcher/test/portable-manifest.test.mjs`
+- [x] `cargo test --offline --manifest-path launcher/Cargo.toml`（43 passed）。
+- [x] `cargo build --offline --release --manifest-path launcher/Cargo.toml`。
+- [x] release portable 实际组装：1334 个固定文件，manifest 回读校验通过。
+- [x] `kotana-launcher.exe --verify`：正常包通过，篡改固定文件返回非零，恢复后通过。
 - [ ] 手工冒烟：无配置、无 Key、保存后重启、QQ 扫码、托盘、单实例、`--stop`
-- [x] `git status` 检查；不提交
+- [x] `git status` 检查；按模块选择性暂存
 
 ## R1. 先做好托盘与入口功能展示
 
@@ -118,3 +135,15 @@
       `tray.log` 记录「托盘图标已添加」；值班台窗口立即显示；桌宠一级菜单注册成功，
       模拟点击可开关值班台，日志无 403。
 - [x] 明确不做（下一轮）：Runtime `pet` 状态字段、无 Key 跳过桌宠、生命周期策略调整。
+
+## T9.2 便携包安装基础能力
+
+- [x] source 必须完整通过 `portable-manifest.json` 校验；target 必须是全新目录，且普通目录、文件或 dangling reparse point 都不覆盖。
+- [x] source、target、dataFrom 的词法和真实路径均不得互相包含；target staging 与目标位于同一父目录。
+- [x] 新增 `launcher/scripts/install-portable.mjs`：staging 复制固定文件、可选迁移旧 `data/`、staging 二次校验和同父目录 `rename` 原子落地。
+- [x] 迁移拒绝符号链接、Windows junction/reparse point、路径逃逸、非普通文件和循环；source 与旧安装保持只读。
+- [x] staging 创建失败不删除已有同名目录；复制、迁移、二次校验或 rename 失败只清理本次创建且身份未变化的 staging。
+- [x] 安装成功后确认 target 存在 `portable-manifest.json`。
+- [x] 便携包随包分发 `install-portable.mjs`、`install-kotana.cmd` 与 `portable-manifest.mjs`。
+- [x] Node 单测覆盖正常安装、数据迁移、manifest、已有目标、路径重叠、失败清理、Windows junction 逃逸/循环保护。
+- [x] 自动更新、签名与信任链、覆盖升级、失败回滚和安装器 UI 另行拆模块。

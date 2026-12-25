@@ -5,10 +5,12 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod control;
 mod instance;
 mod launcher_server;
 mod layout;
+mod portable_manifest;
 mod runtime;
 mod secrets;
 mod settings;
@@ -27,6 +29,8 @@ fn main() {
         Some("--help") | Some("-h") => print_help(),
         Some("--stop") => stop_command(),
         Some("--status") => status_command(),
+        Some("--verify") => verify_command(),
+        Some("--autostart") => autostart_command(&args[1..]),
         Some(other) => {
             eprintln!("未知参数：{other}");
             print_help();
@@ -45,6 +49,13 @@ fn main() {
 /// 常驻启动流程。
 fn run() -> Result<(), String> {
     let (layout, init_error) = resolve_layout_or_fallback();
+    if let Some(error) = &init_error {
+        return Err(error.clone());
+    }
+    if layout.environment == Environment::Production {
+        portable_manifest::validate(&layout.root)
+            .map_err(|error| format!("便携包启动自检失败，已拒绝启动 Runtime：{error}"))?;
+    }
     let launcher = Arc::new(Launcher::new(layout, init_error));
 
     // 单实例：第二个启动器通知已有实例打开值班台后退出。
@@ -68,6 +79,8 @@ fn run() -> Result<(), String> {
     let server = launcher_server::start(Arc::clone(&launcher))?;
 
     // 没有 API Key 也启动 Runtime；Provider 在真正调用模型时才校验。
+    // 生产便携包完整性已在创建托盘前完成自检；其它 Runtime 错误仍通过状态页展示，
+    // 保留无 Key 时可先打开设置中心的首次引导体验。
     let _ = launcher.start_runtime();
 
     // 首次运行（未配置 Provider 或缺少 Key）直接打开设置中心。
@@ -160,6 +173,67 @@ fn status_command() {
     }
 }
 
+/// `--verify`：只执行启动器布局和 production 便携包清单校验，不拉起 Runtime。
+fn verify_command() {
+    let (layout, init_error) = resolve_layout_or_fallback();
+    if let Some(error) = init_error {
+        eprintln!("Kotana 便携包校验失败：{error}");
+        std::process::exit(1);
+    }
+
+    if layout.environment == Environment::Production {
+        if let Err(error) = portable_manifest::validate(&layout.root) {
+            eprintln!("Kotana 便携包校验失败：{error}");
+            std::process::exit(1);
+        }
+        println!("Kotana 便携包完整性校验通过：{}", layout.root.display());
+    } else {
+        println!(
+            "Kotana development 环境不要求 portable-manifest.json。布局校验通过。\n根目录：{}",
+            layout.root.display()
+        );
+    }
+}
+
+/// `--autostart`：管理当前用户的 Kotana 登录启动项。
+fn autostart_command(arguments: &[String]) {
+    let action = match arguments {
+        [] => "status",
+        [action] if matches!(action.as_str(), "enable" | "disable" | "status") => action.as_str(),
+        _ => {
+            eprintln!("用法：kotana-launcher --autostart <enable|disable|status>");
+            std::process::exit(1);
+        }
+    };
+
+    let (layout, init_error) = resolve_layout_or_fallback();
+    if let Some(error) = init_error {
+        eprintln!("Kotana 自启操作失败：{error}");
+        std::process::exit(1);
+    }
+    if layout.environment != Environment::Production {
+        println!("Kotana development 环境不修改 Windows 用户自启项。");
+        return;
+    }
+
+    let result = match action {
+        "enable" => autostart::set_enabled(true).map(|status| ("已开启", status)),
+        "disable" => autostart::set_enabled(false).map(|status| ("已关闭", status)),
+        "status" => autostart::status().map(|status| ("当前状态", status)),
+        _ => unreachable!("action 已在上面校验"),
+    };
+
+    match result {
+        Ok((label, status)) => println!(
+            "{label}：enabled={} configured={} conflict={}",
+            status.enabled, status.configured, status.conflict
+        ),
+        Err(error) => {
+            eprintln!("Kotana 自启操作失败：{error}");
+            std::process::exit(1);
+        }
+    }
+}
 fn print_help() {
     println!(
         "Kotana 启动器
@@ -168,6 +242,8 @@ fn print_help() {
   kotana-launcher           常驻启动：托盘 + Runtime
   kotana-launcher --stop    请求已有启动器退出
   kotana-launcher --status  打印启动器状态
+  kotana-launcher --verify  只校验布局和便携包完整性，不启动 Runtime
+  kotana-launcher --autostart <enable|disable|status>  管理当前用户开机自启
   kotana-launcher --help    显示帮助"
     );
 }
