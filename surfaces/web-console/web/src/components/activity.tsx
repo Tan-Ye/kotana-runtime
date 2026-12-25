@@ -31,7 +31,7 @@ export function ActivityTrack({
 
   return (
     <div className="flex-none" aria-label="今日采集时间轴">
-      <div className="flex justify-between font-mono text-[11px] text-[#6b7280]">
+      <div className="flex justify-between font-mono text-[11px] text-desk-muted">
         {ticks.map((tick, index) => (
           <span key={tick} className={index === 0 ? "text-left" : index === 4 ? "text-right" : ""}>
             {formatHour(tick)}
@@ -46,7 +46,7 @@ export function ActivityTrack({
         }
         style={{
           backgroundImage:
-            "repeating-linear-gradient(90deg, transparent 0, transparent calc(25% - 1px), #e4e9f2 calc(25% - 1px), #e4e9f2 25%)",
+            "repeating-linear-gradient(90deg, transparent 0, transparent calc(25% - 1px), var(--k-border) calc(25% - 1px), var(--k-border) 25%)",
         }}
       >
         <span
@@ -128,13 +128,13 @@ export function AppBars({
           <span className="truncate" title={app.name}>
             {app.name}
           </span>
-          <span className="h-[2px] overflow-hidden rounded-[1px] bg-[#eef1f8]">
+          <span className="h-[4px] overflow-hidden rounded-full bg-desk-surface-2">
             <i
-              className="block h-full rounded-[1px] bg-desk-teal/65"
+              className="block h-full rounded-full bg-desk-teal/70"
               style={{ width: `${max > 0 ? (app.ms / max) * 100 : 0}%` }}
             />
           </span>
-          <span className="text-right font-mono text-[11px] text-[#6b7280]">
+          <span className="text-right font-mono text-[11px] text-desk-muted">
             {formatDuration(app.ms)}
           </span>
         </div>

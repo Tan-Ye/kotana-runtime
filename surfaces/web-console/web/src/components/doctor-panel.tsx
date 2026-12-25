@@ -16,9 +16,9 @@ import type {
   SelfCheckStatus,
 } from "@/lib/types";
 import { PageHeader } from "@/components/page-header";
-import { StatusChip } from "@/components/desk-ui";
+import { NoticeBanner, StatusChip } from "@/components/desk-ui";
 
-/** 自检与诊断面板的可注入动作；按钮只通过这里访问 Runtime。 */
+/** 自检与诊断面板的可注入动作；按钮只通过这里访问主程序。 */
 export interface DoctorActions {
   readonly onRun: () => Promise<SelfCheckResultView>;
   readonly onPreview: (days: number) => Promise<DiagnosticsPreviewView>;
@@ -133,28 +133,31 @@ export function DoctorPanel({
   }
 
   return (
-    <section className="rounded-md border border-desk-line bg-white">
-      <header className="flex flex-wrap items-center gap-2 border-b border-desk-line px-4 py-2.5">
-        <h2 className="text-[12.5px] font-semibold">自检与诊断</h2>
+    <section
+      className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
+    >
+      <header className="flex flex-wrap items-center gap-2 border-b border-desk-line bg-desk-surface-2 px-4 py-3">
+        <h2 className="text-[13px] font-semibold text-desk-ink">自检与诊断</h2>
         {doctor ? (
-          <span className="flex items-center gap-1.5 text-[11px] text-desk-muted">
+          <span className="flex items-center gap-1.5 text-[11.5px] text-desk-muted">
             <StatusIcon status={doctor.overall} />
             {doctorStatusLabel(doctor.overall)}
-            <span className="font-mono text-[10.5px]">{doctor.checkedAt}</span>
+            <span className="font-mono text-[11px]">{doctor.checkedAt}</span>
           </span>
         ) : (
-          <span className="text-[11px] text-desk-muted">本次启动还没做自检</span>
+          <span className="text-[11.5px] text-desk-muted">本次启动还没做自检</span>
         )}
         <button
           type="button"
           disabled={busy}
           onClick={() => void run()}
-          className="ml-auto flex h-7 items-center gap-1.5 rounded border border-desk-line px-2.5 text-[11.5px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+          className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
         >
           {running ? (
-            <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
           ) : (
-            <RefreshCw className="size-3" aria-hidden="true" />
+            <RefreshCw className="size-3.5" aria-hidden="true" />
           )}
           重新自检
         </button>
@@ -162,7 +165,7 @@ export function DoctorPanel({
           <button
             type="button"
             onClick={onEnter}
-            className="flex h-7 items-center rounded border border-desk-line px-2.5 text-[11.5px] transition-colors hover:bg-desk-surface-2"
+            className="inline-flex h-8 items-center rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:text-desk-ink"
           >
             仍然进入
           </button>
@@ -176,13 +179,13 @@ export function DoctorPanel({
           ))}
         </ul>
       ) : (
-        <p className="px-4 py-4 text-[12px] leading-5 text-desk-muted">
+        <p className="px-4 py-4 text-[12px] leading-6 text-desk-muted">
           点「重新自检」会检查数据目录、控制面端口、版本、模型服务、执行者、模型目录与磁盘空间；
           有问题的项目会附上修复建议。
         </p>
       )}
 
-      <div className="space-y-3 border-t border-desk-line px-4 py-3">
+      <div className="space-y-3 border-t border-desk-line bg-desk-surface-2/50 px-4 py-3.5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[12px] text-desk-muted">诊断范围</span>
           <select
@@ -193,7 +196,7 @@ export function DoctorPanel({
               setPreview(null);
               setExported(null);
             }}
-            className="h-7 rounded border border-desk-line bg-white px-2 text-[11.5px] outline-none focus:border-desk-teal"
+            className="h-8 rounded-xl border border-desk-line bg-desk-surface px-2.5 text-[12px] text-desk-ink outline-none focus:border-desk-teal"
           >
             <option value={1}>最近 24 小时</option>
             <option value={3}>最近 3 天</option>
@@ -203,12 +206,12 @@ export function DoctorPanel({
             type="button"
             disabled={busy}
             onClick={() => void doPreview()}
-            className="flex h-7 items-center gap-1.5 rounded border border-desk-line px-2.5 text-[11.5px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
           >
             {previewing ? (
-              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
             ) : (
-              <FileArchive className="size-3" aria-hidden="true" />
+              <FileArchive className="size-3.5" aria-hidden="true" />
             )}
             预览内容
           </button>
@@ -216,17 +219,17 @@ export function DoctorPanel({
             type="button"
             disabled={busy}
             onClick={() => void doExport()}
-            className="flex h-7 items-center gap-1.5 rounded bg-desk-teal px-2.5 text-[11.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-desk-teal px-3.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             {exporting ? (
-              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
             ) : (
-              <Download className="size-3" aria-hidden="true" />
+              <Download className="size-3.5" aria-hidden="true" />
             )}
             导出诊断包
           </button>
           {preview ? (
-            <span className="text-[11px] text-desk-muted">
+            <span className="font-mono text-[11px] text-desk-muted">
               未压缩 {formatBytes(preview.totalBytes)} · 预计压缩{" "}
               {formatBytes(preview.estimatedZipBytes)} · 上限{" "}
               {formatBytes(preview.maxBytes)}
@@ -235,11 +238,11 @@ export function DoctorPanel({
         </div>
 
         {preview ? (
-          <div className="rounded border border-desk-line bg-desk-surface-2 px-3 py-2 text-[11px] leading-5">
+          <div className="rounded-xl border border-desk-line bg-desk-surface px-3.5 py-2.5 text-[11.5px] leading-5">
             <p className="font-semibold text-desk-ink">将包含</p>
             <ul className="mt-1 space-y-0.5 text-desk-ink-2">
               {preview.entries.map((entry) => (
-                <li key={entry.path} className="font-mono text-[10.5px]">
+                <li key={entry.path} className="font-mono text-[11px]">
                   {entry.path} · {entry.source} · {formatBytes(entry.bytes)}
                   {entry.truncated ? " · 已截断" : ""}
                   {entry.notes && entry.notes.length > 0
@@ -248,11 +251,11 @@ export function DoctorPanel({
                 </li>
               ))}
             </ul>
-            <p className="mt-2 font-semibold text-desk-ink">不会包含</p>
+            <p className="mt-2.5 font-semibold text-desk-ink">不会包含</p>
             <ul className="mt-1 space-y-0.5 text-desk-muted">
               {preview.excluded.map((item) => (
                 <li key={item.path}>
-                  <span className="font-mono text-[10.5px]">{item.path}</span>：
+                  <span className="font-mono text-[11px]">{item.path}</span>：
                   {item.reason}
                 </li>
               ))}
@@ -261,27 +264,20 @@ export function DoctorPanel({
         ) : null}
 
         {exported ? (
-          <div className="rounded border border-desk-teal/30 bg-desk-teal-soft px-3 py-2 text-[11px] leading-5 text-desk-teal">
+          <div className="rounded-xl border border-desk-teal/30 bg-desk-teal-soft px-3.5 py-2.5 text-[11.5px] leading-5 text-desk-teal">
             诊断包已写入：
-            <span className="ml-1 break-all font-mono text-[10.5px]">
+            <span className="ml-1 break-all font-mono text-[11px]">
               {exported.archivePath}
             </span>
             <span className="ml-1">（{formatBytes(exported.bytes)}）</span>
           </div>
         ) : null}
 
-        {error ? (
-          <p className="rounded border border-desk-red/30 bg-desk-red-soft px-2.5 py-1.5 text-[11.5px] leading-5 text-desk-red">
-            {error}
-          </p>
-        ) : null}
-
-        {notice ? (
-          <p className="text-[11px] leading-5 text-desk-muted">{notice}</p>
-        ) : null}
+        {error ? <NoticeBanner tone="error">{error}</NoticeBanner> : null}
+        {notice ? <NoticeBanner tone="success">{notice}</NoticeBanner> : null}
 
         {!compact ? (
-          <p className="text-[11px] leading-5 text-desk-muted">
+          <p className="text-[11.5px] leading-5 text-desk-muted">
             诊断包只包含脱敏后的日志、控制面审计、健康快照与环境版本，不含 API
             Key、消息正文全文或用户文件内容；时间范围最多 14 天，单来源与整包体积都有上限。
           </p>
@@ -351,20 +347,25 @@ export function DoctorView({
 /** 单个检查项。 */
 function CheckRow({ check }: { check: SelfCheckCheckView }) {
   return (
-    <li className="flex gap-2.5 px-4 py-2.5">
-      <StatusIcon status={check.status} className={`mt-0.5 size-3.5 shrink-0 ${statusText(check.status)}`} />
+    <li className="flex gap-3 px-4 py-3">
+      <StatusIcon
+        status={check.status}
+        className={`mt-0.5 size-4 shrink-0 ${statusText(check.status)}`}
+      />
       <div className="min-w-0">
-        <p className="text-[12px] font-semibold text-desk-ink">
+        <p className="text-[12.5px] font-semibold text-desk-ink">
           {check.title}
           {check.blocking && check.status === "fail" ? (
-            <span className="ml-1.5 rounded bg-desk-red-soft px-1.5 py-0.5 text-[10px] font-normal text-desk-red">
+            <span className="ml-2 rounded-md bg-desk-red-soft px-1.5 py-0.5 text-[10.5px] font-medium text-desk-red">
               阻塞启动
             </span>
           ) : null}
         </p>
-        <p className="text-[11.5px] leading-5 text-desk-ink-2">{check.summary}</p>
+        <p className="mt-0.5 text-[12px] leading-5 text-desk-ink-2">
+          {check.summary}
+        </p>
         {check.status !== "pass" && check.remediation ? (
-          <p className="mt-0.5 text-[11px] leading-5 text-desk-teal">
+          <p className="mt-1 text-[11.5px] leading-5 text-desk-teal">
             修复建议：{check.remediation}
           </p>
         ) : null}
@@ -392,12 +393,12 @@ export function DoctorFailureView({
 }) {
   return (
     <main className="flex min-h-full items-start justify-center overflow-auto bg-background px-6 py-10">
-      <div className="w-full max-w-3xl space-y-3">
+      <div className="w-full max-w-3xl space-y-4">
         <header className="space-y-1">
-          <h1 className="text-[18px] font-semibold tracking-[-.01em] text-desk-ink">
+          <h1 className="text-[20px] font-semibold tracking-[-.01em] text-desk-ink">
             Kotana 启动自检未通过
           </h1>
-          <p className="text-[12px] leading-6 text-desk-muted">
+          <p className="text-[12.5px] leading-6 text-desk-muted">
             {doctor.blocking
               ? "存在阻塞项失败。请按下面的建议处理后重启 Kotana；也可以先导出诊断包用于排查。"
               : "部分检查未通过，Kotana 仍可运行，但相关功能可能不可用。请按建议修复，或仍然进入值班台。"}

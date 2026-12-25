@@ -1,6 +1,20 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ArrowLeft, Download, Loader2, Play, RefreshCw, Save, X } from "lucide-react";
-import { EmptyState, NoticeBanner, Segmented, StateView, StatusChip } from "@/components/desk-ui";
+import {
+  ArrowLeft,
+  Download,
+  Loader2,
+  Play,
+  RefreshCw,
+  Save,
+  X,
+} from "lucide-react";
+import {
+  EmptyState,
+  NoticeBanner,
+  Segmented,
+  StateView,
+  StatusChip,
+} from "@/components/desk-ui";
 import { PageHeader } from "@/components/page-header";
 import {
   createLauncherTransport,
@@ -15,7 +29,7 @@ import type { CapabilitiesView } from "@/lib/types";
 /** 执行者列表的状态筛选。 */
 type AgentFilter = "all" | AgentCardStatus;
 
-const FILTERS: readonly { readonly value: AgentFilter; readonly label: string }[] = [
+const FILTER_LABELS: readonly { readonly value: AgentFilter; readonly label: string }[] = [
   { value: "all", label: "全部" },
   { value: "available", label: "可用" },
   { value: "missing", label: "未安装" },
@@ -37,10 +51,10 @@ export function AgentsView({
   onOpenSoftware,
   onOpenOnboarding,
 }: {
-  /** 能力分工与示例；由 Runtime 按能力表、agent 扫描与软件清单生成。 */
+  /** 能力分工与示例；由主程序按能力表、扫描结果与软件清单生成。 */
   capabilities?: CapabilitiesView | null;
   capabilitiesLoading?: boolean;
-  /** 从错误卡或示例修复入口跳转过来时，直接展开对应 agent。 */
+  /** 从错误卡或示例修复入口跳转过来时，直接展开对应执行者。 */
   focusAgentId?: string | null;
   onRefreshCapabilities?: () => void | Promise<void>;
   onOpenSoftware?: () => void;
@@ -77,6 +91,14 @@ export function AgentsView({
   useEffect(() => {
     if (focusAgentId) setSelectedId(focusAgentId);
   }, [focusAgentId]);
+
+  // 切换卡片或返回列表时，清理未提交的安装/路径编辑面板。
+  useEffect(() => {
+    setInstallFor(null);
+    setPathFor(null);
+    setError(null);
+    setNotice(null);
+  }, [selectedId]);
 
   useEffect(() => {
     let active = true;
@@ -136,6 +158,23 @@ export function AgentsView({
   }
 
   const counts = useMemo(() => summarize(data?.items ?? []), [data]);
+  const filterOptions = useMemo(
+    () =>
+      FILTER_LABELS.map((item) => ({
+        ...item,
+        count:
+          item.value === "all"
+            ? data?.items.length ?? 0
+            : item.value === "available"
+              ? counts.available
+              : item.value === "missing"
+                ? counts.missing
+                : item.value === "needs_login"
+                  ? counts.needsLogin
+                  : counts.issue,
+      })),
+    [data, counts],
+  );
   const selected = data?.items.find((card) => card.id === selectedId) ?? null;
   const filtered = (data?.items ?? []).filter((card) =>
     matchesFilter(card, filter),
@@ -148,15 +187,17 @@ export function AgentsView({
           <button
             type="button"
             onClick={() => setSelectedId(null)}
-            className="mb-2 flex items-center gap-1.5 text-[11px] text-desk-muted transition-colors hover:text-desk-ink"
+            className="mb-2.5 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-desk-muted transition-colors hover:bg-desk-surface-2 hover:text-desk-ink"
           >
             <ArrowLeft className="size-3.5" aria-hidden="true" />
-            返回执行者
+            返回执行者列表
           </button>
-          <h1 className="text-[22px] font-semibold tracking-[-.02em]">执行者</h1>
-          <p className="mt-1 text-[11.5px] text-desk-muted">
+          <h1 className="text-[22px] font-semibold tracking-[-.02em] text-desk-ink">
+            {selected.name}
+          </h1>
+          <p className="mt-1 text-[12px] text-desk-muted">
             状态与版本由本机扫描得出；私有安装目录为
-            <span className="ml-1 break-all font-mono">
+            <span className="ml-1 break-all font-mono text-desk-ink-2">
               {data?.privateToolsDir ?? "读取中…"}
             </span>
             。
@@ -222,7 +263,7 @@ export function AgentsView({
               <button
                 type="button"
                 onClick={onOpenOnboarding}
-                className="text-[11.5px] text-desk-teal transition-opacity hover:opacity-80"
+                className="rounded-xl px-2.5 py-1.5 text-[12px] font-medium text-desk-teal transition-colors hover:bg-desk-teal-soft"
               >
                 返回首次引导
               </button>
@@ -231,7 +272,7 @@ export function AgentsView({
               type="button"
               disabled={busy !== null}
               onClick={() => void refresh()}
-              className="flex h-8 items-center gap-1.5 rounded border border-desk-line bg-white px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
             >
               {busy === "刷新执行者状态" ? (
                 <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -259,14 +300,14 @@ export function AgentsView({
         onOpenSoftware={onOpenSoftware}
       />
 
-      <div className="mb-3 flex flex-wrap items-center gap-3">
+      <div className="mb-3.5 flex flex-wrap items-center gap-3">
         <Segmented
           label="按状态筛选执行者"
-          options={FILTERS}
+          options={filterOptions}
           value={filter}
           onChange={setFilter}
         />
-        <span className="text-[11px] text-desk-muted">
+        <span className="font-mono text-[11.5px] text-desk-muted">
           显示 {filtered.length} / {data?.items.length ?? 0} 个
           {data ? ` · 扫描于 ${formatScanTime(data.scannedAt)}` : ""}
         </span>
@@ -275,7 +316,10 @@ export function AgentsView({
       <Feedback error={error} notice={notice} />
 
       {!data ? (
-        <div className="rounded-md border border-desk-line bg-white">
+        <div
+          className="rounded-2xl border border-desk-line bg-desk-surface"
+          style={{ boxShadow: "var(--k-shadow-sm)" }}
+        >
           <StateView
             kind="loading"
             title="正在扫描本机执行者…"
@@ -283,14 +327,28 @@ export function AgentsView({
           />
         </div>
       ) : filtered.length === 0 ? (
-        <div className="rounded-md border border-desk-line bg-white">
+        <div
+          className="rounded-2xl border border-desk-line bg-desk-surface"
+          style={{ boxShadow: "var(--k-shadow-sm)" }}
+        >
           <EmptyState
             title="这个状态下没有执行者"
             hint="切回「全部」看看其它条目。"
+            action={
+              filter !== "all" ? (
+                <button
+                  type="button"
+                  onClick={() => setFilter("all")}
+                  className="rounded-xl border border-desk-line-2 bg-desk-surface px-3 py-1.5 text-[12px] font-medium text-desk-ink-2 transition hover:border-desk-teal hover:text-desk-teal"
+                >
+                  查看全部
+                </button>
+              ) : undefined
+            }
           />
         </div>
       ) : (
-        <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {filtered.map((card) => (
             <AgentSummaryCard
               key={card.id}
@@ -301,7 +359,7 @@ export function AgentsView({
         </div>
       )}
 
-      <p className="mt-3 text-[11px] leading-5 text-desk-muted">
+      <p className="mt-4 text-[11.5px] leading-5 text-desk-muted">
         登录只提供文字指引，不在值班台内做二维码轮询。装完会自动探测一次版本，
         并真实调用一次来确认可用，结果保留在卡片详情上。
       </p>
@@ -328,10 +386,13 @@ function CapabilityPanel({
 }) {
   if (capabilities === null) {
     return (
-      <div className="mb-3 rounded-lg border border-desk-line bg-white px-4 py-3 text-[11.5px] text-desk-muted">
+      <div
+        className="mb-4 rounded-2xl border border-desk-line bg-desk-surface px-4 py-3 text-[12px] text-desk-muted"
+        style={{ boxShadow: "var(--k-shadow-sm)" }}
+      >
         {loading ? (
           <span className="flex items-center gap-2">
-            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            <Loader2 className="size-3.5 animate-spin text-desk-teal" aria-hidden="true" />
             正在检测能力分工…
           </span>
         ) : (
@@ -346,7 +407,6 @@ function CapabilityPanel({
     ["app.launch", "browser.open", "code.dev", "doc.process"].includes(rule.capability),
   );
   // 会被拒绝的是「能力」而不是执行者：某项能力没有任何可用执行者时才算拒绝。
-  // 例如 Claude 未安装但 dsh 可用，代码任务不会被拒绝。
   const refused = capabilities.rules
     .filter((rule) => rule.executorKind === "agent")
     .filter(
@@ -361,22 +421,25 @@ function CapabilityPanel({
     );
 
   return (
-    <section className="mb-3 rounded-lg border border-desk-line bg-white">
-      <header className="flex flex-wrap items-baseline gap-2 border-b border-desk-line px-4 py-2.5">
-        <h2 className="text-[13px] font-semibold">能力分工</h2>
-        <span className="text-[11px] text-desk-muted">
+    <section
+      className="mb-4 overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
+    >
+      <header className="flex flex-wrap items-baseline gap-2 border-b border-desk-line px-4 py-3">
+        <h2 className="text-[13.5px] font-semibold text-desk-ink">能力分工</h2>
+        <span className="text-[11.5px] text-desk-muted">
           能力来自能力表，状态来自执行者扫描，示例只给当前可用的能力。
         </span>
       </header>
 
-      <div className="grid gap-3 px-4 py-3 sm:grid-cols-3">
+      <div className="grid gap-3 p-4 sm:grid-cols-3">
         <CapabilityColumn title="Kotana 自己做" tone="teal">
-          <p className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1.5">
             {capabilities.self.capabilities.map((item) =>
               item.available === false ? (
                 <span
                   key={item.capability}
-                  className="flex items-center gap-1 rounded-full border border-dashed border-desk-amber/40 bg-desk-amber-soft px-2 py-0.5 text-[11px] text-desk-amber"
+                  className="inline-flex items-center gap-1 rounded-full border border-dashed border-desk-amber/40 bg-desk-amber-soft px-2 py-0.5 text-[11px] text-desk-amber"
                 >
                   {item.label}
                   {item.fix ? (
@@ -391,7 +454,7 @@ function CapabilityPanel({
                         }
                         if (fix.agentId) onSelectAgent(fix.agentId);
                       }}
-                      className="border-b border-desk-amber/40 pb-px text-[10.5px] transition-colors hover:border-desk-amber"
+                      className="border-b border-desk-amber/40 pb-px text-[10.5px] font-medium transition-colors hover:border-desk-amber"
                     >
                       去处理
                     </button>
@@ -401,9 +464,9 @@ function CapabilityPanel({
                 <CapabilityTag key={item.capability}>{item.label}</CapabilityTag>
               ),
             )}
-          </p>
+          </div>
           {capabilities.self.note ? (
-            <p className="mt-1 text-[11px] leading-5 text-desk-muted">
+            <p className="mt-2 text-[11px] leading-5 text-desk-muted">
               {capabilities.self.note}
             </p>
           ) : null}
@@ -411,27 +474,31 @@ function CapabilityPanel({
 
         <CapabilityColumn title="交给执行者" tone="teal">
           {capabilities.executors.length === 0 ? (
-            <p className="text-[11px] leading-5 text-desk-muted">
+            <p className="text-[11.5px] leading-5 text-desk-muted">
               当前没有声明能力的执行者。
             </p>
           ) : (
-            <ul className="flex flex-col gap-1.5">
+            <ul className="flex flex-col gap-2">
               {capabilities.executors.map((executor) => (
-                <li key={executor.id} className="text-[11.5px] leading-5">
-                  <b className="font-semibold text-desk-ink">{executor.name}</b>
-                  <span
-                    className={
-                      executor.status === "available"
-                        ? "ml-1.5 rounded-full border border-desk-teal/30 bg-desk-teal-soft px-1.5 py-px text-[10.5px] text-desk-teal"
-                        : "ml-1.5 rounded-full border border-desk-amber/30 bg-desk-amber-soft px-1.5 py-px text-[10.5px] text-desk-amber"
-                    }
-                  >
-                    {executor.statusLabel}
-                  </span>
-                  {executor.role ? (
-                    <span className="ml-1 text-desk-muted">（{executor.role}）</span>
-                  ) : null}
-                  <span className="mt-0.5 flex flex-wrap items-center gap-1">
+                <li key={executor.id} className="text-[12px] leading-5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <b className="font-semibold text-desk-ink">{executor.name}</b>
+                    <span
+                      className={
+                        executor.status === "available"
+                          ? "rounded-full border border-desk-teal/30 bg-desk-teal-soft px-1.5 py-px text-[10.5px] font-medium text-desk-teal"
+                          : "rounded-full border border-desk-amber/30 bg-desk-amber-soft px-1.5 py-px text-[10.5px] font-medium text-desk-amber"
+                      }
+                    >
+                      {executor.statusLabel}
+                    </span>
+                    {executor.role ? (
+                      <span className="text-[11px] text-desk-muted">
+                        （{executor.role}）
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-1">
                     {executor.capabilities.map((item) => (
                       <CapabilityTag key={item.capability}>{item.label}</CapabilityTag>
                     ))}
@@ -439,12 +506,12 @@ function CapabilityPanel({
                       <button
                         type="button"
                         onClick={() => onSelectAgent(executor.id)}
-                        className="border-b border-desk-line-2 pb-px text-[10.5px] text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal"
+                        className="ml-0.5 border-b border-desk-line-2 pb-px text-[11px] text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal"
                       >
                         去处理
                       </button>
                     ) : null}
-                  </span>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -453,11 +520,11 @@ function CapabilityPanel({
 
         <CapabilityColumn title="现在会被拒绝" tone="amber">
           {refused.length === 0 ? (
-            <p className="text-[11px] leading-5 text-desk-muted">
+            <p className="text-[11.5px] leading-5 text-desk-muted">
               当前所有声明能力都有可用执行者，不会被直接拒绝。
             </p>
           ) : (
-            <ul className="flex flex-col gap-1.5">
+            <ul className="flex flex-col gap-2">
               {refused.map((rule) => {
                 const declarations = capabilities.executors.filter((executor) =>
                   executor.capabilities.some((item) => item.capability === rule.capability),
@@ -465,9 +532,9 @@ function CapabilityPanel({
                 const preferred = declarations[0];
 
                 return (
-                  <li key={rule.capability} className="text-[11.5px] leading-5">
+                  <li key={rule.capability} className="text-[12px] leading-5">
                     <b className="font-semibold text-desk-ink">{rule.label}</b>
-                    <span className="ml-1 text-[10.5px] text-desk-amber">
+                    <span className="ml-1.5 text-[11px] text-desk-amber">
                       {declarations
                         .map((executor) => `${executor.name} ${executor.statusLabel}`)
                         .join(" / ")}
@@ -476,7 +543,7 @@ function CapabilityPanel({
                       <button
                         type="button"
                         onClick={() => onSelectAgent(preferred.id)}
-                        className="ml-1.5 border-b border-desk-line-2 pb-px text-[10.5px] text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal"
+                        className="ml-1.5 border-b border-desk-line-2 pb-px text-[11px] text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal"
                       >
                         去处理
                       </button>
@@ -489,24 +556,24 @@ function CapabilityPanel({
         </CapabilityColumn>
       </div>
 
-      <div className="border-t border-desk-line px-4 py-2">
+      <div className="border-t border-desk-line px-4 py-2.5">
         <p className="text-[11px] font-medium tracking-[.04em] text-desk-muted">
           为什么这样分
         </p>
-        <ul className="mt-0.5 flex flex-col gap-0.5">
+        <ul className="mt-1 flex flex-col gap-0.5">
           {keyRules.map((rule) => (
-            <li key={rule.capability} className="text-[11px] leading-5 text-desk-ink-2">
+            <li key={rule.capability} className="text-[11.5px] leading-5 text-desk-ink-2">
               {rule.text}
             </li>
           ))}
         </ul>
       </div>
 
-      <div className="border-t border-desk-line px-4 py-2">
+      <div className="border-t border-desk-line px-4 py-2.5">
         <p className="text-[11px] font-medium tracking-[.04em] text-desk-muted">
           示例话术
         </p>
-        <div className="mt-1 flex flex-wrap gap-1.5">
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
           {capabilities.examples.map((example) => {
             const fix = example.fix;
 
@@ -568,12 +635,12 @@ function CapabilityColumn({
   children: ReactNode;
 }) {
   return (
-    <section>
+    <section className="rounded-xl border border-desk-line bg-desk-surface-2 p-3.5">
       <h3
         className={
           tone === "amber"
-            ? "mb-1 text-[11px] font-semibold tracking-[.04em] text-desk-amber"
-            : "mb-1 text-[11px] font-semibold tracking-[.04em] text-desk-teal"
+            ? "mb-2 text-[11.5px] font-semibold tracking-[.04em] text-desk-amber"
+            : "mb-2 text-[11.5px] font-semibold tracking-[.04em] text-desk-teal"
         }
       >
         {title}
@@ -586,7 +653,7 @@ function CapabilityColumn({
 /** 能力小标签。 */
 function CapabilityTag({ children }: { children: ReactNode }) {
   return (
-    <span className="rounded-full border border-desk-line bg-desk-surface-2 px-2 py-0.5 text-[11px] text-desk-ink-2">
+    <span className="rounded-full border border-desk-line bg-desk-surface px-2 py-0.5 text-[11px] text-desk-ink-2">
       {children}
     </span>
   );
@@ -626,10 +693,11 @@ function AgentSummaryCard({
     <button
       type="button"
       onClick={onOpen}
-      className="flex min-h-[132px] w-full flex-col gap-2 rounded-md border border-desk-line bg-white px-4 py-3 text-left transition-colors hover:border-desk-teal/40 hover:bg-[#f7f9fe]"
+      className="flex min-h-[144px] w-full flex-col gap-2.5 rounded-2xl border border-desk-line bg-desk-surface p-4 text-left transition-colors hover:border-desk-teal/40 hover:bg-desk-surface-2"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
     >
       <span className="flex flex-wrap items-center gap-2">
-        <b className="text-[13px] font-semibold">{card.name}</b>
+        <b className="text-[13.5px] font-semibold text-desk-ink">{card.name}</b>
         <StatusBadge status={card.status} builtin={card.builtin} />
         <span className="ml-auto font-mono text-[11px] text-desk-muted">
           {card.version ? `v${card.version.replace(/^v/iu, "")}` : "版本未知"}
@@ -653,9 +721,9 @@ function AgentSummaryCard({
         </span>
       ) : null}
 
-      <span className="mt-auto flex items-center justify-between gap-2 text-[11px] text-desk-muted">
-        <span>{summaryHealth(card)}</span>
-        <span className="text-desk-teal">查看详情 →</span>
+      <span className="mt-auto flex items-center justify-between gap-2 pt-1 text-[11px] text-desk-muted">
+        <span className="truncate">{summaryHealth(card)}</span>
+        <span className="shrink-0 font-medium text-desk-teal">查看详情 →</span>
       </span>
     </button>
   );
@@ -699,31 +767,34 @@ function AgentDetail({
   const canTest = card.invokable && card.status !== "missing";
 
   return (
-    <section className="rounded-md border border-desk-line bg-white">
-      <header className="flex flex-wrap items-center gap-2 border-b border-desk-line px-4 py-2.5">
-        <h3 className="text-[13px] font-semibold">{card.name}</h3>
+    <section
+      className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
+    >
+      <header className="flex flex-wrap items-center gap-2 border-b border-desk-line bg-desk-surface-2 px-4 py-3">
+        <h3 className="text-[14px] font-semibold text-desk-ink">{card.name}</h3>
         <StatusBadge status={card.status} builtin={card.builtin} />
-        <span className="ml-auto font-mono text-[11px] text-desk-muted">
+        <span className="ml-auto font-mono text-[11.5px] text-desk-muted">
           {card.version ? `v${card.version.replace(/^v/iu, "")}` : "版本未知"}
         </span>
       </header>
 
       {card.builtin ? (
-        <div className="px-4 py-3 text-[11px] leading-5 text-desk-muted">
+        <div className="px-4 py-4 text-[12px] leading-6 text-desk-muted">
           {card.note ?? "Kotana 内置工具，只展示状态与版本。"}
         </div>
       ) : (
-        <div className="grid gap-2 px-4 py-3 text-[12px]">
-          <div className="grid grid-cols-[64px_minmax(0,1fr)] gap-2">
+        <div className="grid gap-3 px-4 py-4 text-[12.5px]">
+          <div className="grid grid-cols-[72px_minmax(0,1fr)] gap-2">
             <span className="text-desk-muted">路径</span>
-            <span className="break-all font-mono text-[11px] text-desk-ink-2">
+            <span className="break-all font-mono text-[11.5px] text-desk-ink-2">
               {card.path ?? "未检测到"}
             </span>
           </div>
 
-          <div className="grid grid-cols-[64px_minmax(0,1fr)] gap-2">
+          <div className="grid grid-cols-[72px_minmax(0,1fr)] gap-2">
             <span className="text-desk-muted">能力</span>
-            <span className="flex flex-wrap gap-1">
+            <span className="flex flex-wrap gap-1.5">
               {card.capabilities.map((capability) => (
                 <span
                   key={capability}
@@ -735,23 +806,25 @@ function AgentDetail({
             </span>
           </div>
 
-          <div className="grid grid-cols-[64px_minmax(0,1fr)] gap-2">
+          <div className="grid grid-cols-[72px_minmax(0,1fr)] gap-2">
             <span className="text-desk-muted">健康巡检</span>
             <LastHealth health={card.health} />
           </div>
 
-          <div className="grid grid-cols-[64px_minmax(0,1fr)] gap-2">
+          <div className="grid grid-cols-[72px_minmax(0,1fr)] gap-2">
             <span className="text-desk-muted">最近测试</span>
             <LastTest result={card.lastTest} />
           </div>
 
-          <div className="grid grid-cols-[64px_minmax(0,1fr)] gap-2">
+          <div className="grid grid-cols-[72px_minmax(0,1fr)] gap-2">
             <span className="text-desk-muted">登录</span>
             <span className="leading-5 text-desk-muted">{card.loginHint}</span>
           </div>
 
           {card.note ? (
-            <p className="text-[11px] leading-5 text-desk-muted">{card.note}</p>
+            <p className="rounded-xl bg-desk-surface-2 px-3 py-2 text-[11.5px] leading-5 text-desk-muted">
+              {card.note}
+            </p>
           ) : null}
         </div>
       )}
@@ -768,23 +841,22 @@ function AgentDetail({
       ) : null}
 
       {pathOpen ? (
-        <div className="border-t border-desk-line bg-desk-surface-2/40 px-4 py-3">
-          <p className="mb-2 text-[11px] leading-5 text-desk-muted">
-            只接受能匹配执行者命令的可执行文件路径；保存后会重新检测。
-            留空保存表示清除。
+        <div className="border-t border-desk-line bg-desk-surface-2 px-4 py-3.5">
+          <p className="mb-2 text-[11.5px] leading-5 text-desk-muted">
+            只接受能匹配执行者命令的可执行文件路径；保存后会重新检测。留空保存表示清除。
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <input
               value={pathValue}
               onChange={(event) => onPathChange(event.target.value)}
-              placeholder="例如 C:\\Tools\\dsh\\dsh.exe"
-              className="h-8 min-w-0 flex-1 rounded border border-desk-line bg-white px-2 font-mono text-[11px] outline-none placeholder:text-[#6b7280] focus:border-desk-teal"
+              placeholder="例如 C:\Tools\dsh\dsh.exe"
+              className="h-8 min-w-0 flex-1 rounded-xl border border-desk-line bg-desk-surface px-3 font-mono text-[11.5px] text-desk-ink outline-none placeholder:text-desk-muted focus:border-desk-teal"
             />
             <button
               type="button"
               disabled={disabled}
               onClick={onSavePath}
-              className="flex h-8 items-center gap-1.5 rounded bg-desk-ink px-3 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-desk-teal px-3 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               <Save className="size-3.5" aria-hidden="true" />
               保存路径
@@ -793,7 +865,7 @@ function AgentDetail({
               type="button"
               disabled={disabled}
               onClick={onClosePath}
-              className="flex h-8 items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:text-desk-ink disabled:opacity-50"
             >
               <X className="size-3.5" aria-hidden="true" />
               取消
@@ -803,7 +875,7 @@ function AgentDetail({
       ) : null}
 
       {card.builtin ? null : (
-        <footer className="flex flex-wrap items-center gap-2 border-t border-desk-line px-4 py-2.5">
+        <footer className="flex flex-wrap items-center gap-2 border-t border-desk-line bg-desk-surface-2/60 px-4 py-3">
           <button
             type="button"
             disabled={
@@ -813,7 +885,7 @@ function AgentDetail({
             }
             title={card.install?.unavailableReason}
             onClick={onOpenInstall}
-            className="flex h-8 items-center gap-1.5 rounded bg-desk-teal px-3 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-desk-teal px-3.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             <Download className="size-3.5" aria-hidden="true" />
             安装
@@ -822,7 +894,7 @@ function AgentDetail({
             type="button"
             disabled={disabled || !canTest}
             onClick={onTest}
-            className="flex h-8 items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
           >
             <Play className="size-3.5" aria-hidden="true" />
             测试
@@ -831,13 +903,13 @@ function AgentDetail({
             type="button"
             disabled={disabled}
             onClick={onOpenPath}
-            className="flex h-8 items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
           >
             指定已有安装路径
           </button>
           {busy ? (
-            <span className="ml-auto flex items-center gap-1.5 text-[11px] text-desk-muted">
-              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+            <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-desk-muted">
+              <Loader2 className="size-3.5 animate-spin text-desk-teal" aria-hidden="true" />
               {busy}…
             </span>
           ) : null}
@@ -877,16 +949,16 @@ function InstallConfirm({
         : plan.globalCommand;
 
   return (
-    <div className="border-t border-desk-amber/30 bg-desk-amber-soft px-4 py-3">
-      <p className="mb-2 text-[11px] font-semibold text-desk-amber">
+    <div className="border-t border-desk-amber/30 bg-desk-amber-soft px-4 py-3.5">
+      <p className="mb-2 text-[12px] font-semibold text-desk-amber">
         安装前请确认以下内容；这一步才会真正执行命令。
       </p>
 
       {plan.kind === "npm" ? (
         <>
-          <div className="mb-2 flex flex-wrap items-center gap-3 text-[11px]">
+          <div className="mb-2.5 flex flex-wrap items-center gap-3 text-[11.5px] text-desk-ink-2">
             <span className="text-desk-muted">包名</span>
-            <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">
+            <code className="rounded-lg border border-desk-line bg-desk-surface px-2 py-0.5 font-mono text-[11px] text-desk-ink">
               {plan.packageName}
             </code>
             <label className="flex cursor-pointer items-center gap-1.5">
@@ -895,7 +967,7 @@ function InstallConfirm({
                 name={`scope-${card.id}`}
                 checked={scope === "private"}
                 onChange={() => onScopeChange("private")}
-                className="size-3 accent-desk-ink"
+                className="size-3.5 accent-desk-teal"
               />
               私有目录（推荐）
             </label>
@@ -905,23 +977,23 @@ function InstallConfirm({
                 name={`scope-${card.id}`}
                 checked={scope === "global"}
                 onChange={() => onScopeChange("global")}
-                className="size-3 accent-desk-ink"
+                className="size-3.5 accent-desk-teal"
               />
               全局安装（修改系统环境）
             </label>
           </div>
 
           <p className="mb-1 text-[11px] text-desk-muted">将执行</p>
-          <pre className="mb-3 overflow-auto rounded border border-desk-line bg-white px-2 py-1.5 font-mono text-[11px] leading-5">
+          <pre className="mb-3 overflow-auto rounded-xl border border-desk-line bg-desk-surface px-3 py-2 font-mono text-[11.5px] leading-5 text-desk-ink">
             {command ?? "包管理器不可用"}
           </pre>
         </>
       ) : (
         <>
-          <p className="mb-1 text-[11px] text-desk-muted">
+          <p className="mb-1.5 text-[11.5px] text-desk-muted">
             {plan.label ?? "官方安装器"}：这是桌面应用，无法安装到 Kotana 私有目录。
           </p>
-          <pre className="mb-3 overflow-auto rounded border border-desk-line bg-white px-2 py-1.5 font-mono text-[11px] leading-5">
+          <pre className="mb-3 overflow-auto rounded-xl border border-desk-line bg-desk-surface px-3 py-2 font-mono text-[11.5px] leading-5 text-desk-ink">
             {command}
           </pre>
         </>
@@ -932,7 +1004,7 @@ function InstallConfirm({
           type="button"
           disabled={busy || command === undefined}
           onClick={onConfirm}
-          className="flex h-8 items-center gap-1.5 rounded bg-desk-amber px-3 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+          className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-desk-amber px-3.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
         >
           {busy ? (
             <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -945,7 +1017,7 @@ function InstallConfirm({
           type="button"
           disabled={busy}
           onClick={onCancel}
-          className="flex h-8 items-center gap-1.5 rounded border border-desk-line bg-white px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+          className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:text-desk-ink disabled:opacity-50"
         >
           <X className="size-3.5" aria-hidden="true" />
           取消
@@ -976,7 +1048,7 @@ function StatusBadge({
         : "border-desk-red/30 bg-desk-red-soft text-desk-red";
 
   return (
-    <span className={`rounded-full border px-2 py-0.5 text-[11px] ${className}`}>
+    <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${className}`}>
       {text}
     </span>
   );
@@ -1016,7 +1088,11 @@ function summaryTest(result: AgentCardView["lastTest"]): string {
 /** 最近一次健康巡检结论。 */
 function LastHealth({ health }: { health: AgentCardView["health"] }) {
   if (health === undefined) {
-    return <span className="text-desk-muted">尚未巡检；点页面右上角「刷新」再检测一次。</span>;
+    return (
+      <span className="text-desk-muted">
+        尚未巡检；点页面右上角「刷新」再检测一次。
+      </span>
+    );
   }
 
   const tone =
@@ -1028,15 +1104,15 @@ function LastHealth({ health }: { health: AgentCardView["health"] }) {
 
   return (
     <span className="leading-5">
-      <span className={tone}>{health.label}</span>
+      <span className={`font-medium ${tone}`}>{health.label}</span>
       <span className="ml-2 text-desk-muted">
         {new Date(health.checkedAt).toLocaleString("zh-CN")}
       </span>
-      <span className="mt-0.5 block break-all text-[11px] text-desk-ink-2">
+      <span className="mt-0.5 block break-all text-[11.5px] text-desk-ink-2">
         {health.detail}
       </span>
       {health.hints && health.hints.length > 0 ? (
-        <span className="mt-0.5 block text-[11px] text-desk-muted">
+        <span className="mt-0.5 block text-[11.5px] text-desk-muted">
           可能原因：{health.hints.join("；")}。处理后点「刷新」再确认一次。
         </span>
       ) : null}
@@ -1047,31 +1123,35 @@ function LastHealth({ health }: { health: AgentCardView["health"] }) {
 /** 最近一次测试结果。 */
 function LastTest({ result }: { result: AgentCardView["lastTest"] }) {
   if (result === undefined) {
-    return <span className="text-desk-muted">尚未测试；装好后点「测试」真实调用一次。</span>;
+    return (
+      <span className="text-desk-muted">
+        尚未测试；装好后点「测试」真实调用一次。
+      </span>
+    );
   }
 
   const seconds = (result.durationMs / 1_000).toFixed(1);
 
   return (
     <span className="leading-5">
-      <span className={result.ok ? "text-desk-teal" : "text-desk-red"}>
+      <span className={result.ok ? "font-medium text-desk-teal" : "font-medium text-desk-red"}>
         {result.ok ? "成功" : "失败"}
       </span>
       <span className="ml-2 text-desk-muted">
         {new Date(result.at).toLocaleString("zh-CN")} · {seconds} 秒
       </span>
       {result.ok === false && result.error ? (
-        <span className="mt-0.5 block break-all text-[11px] text-desk-red">
+        <span className="mt-0.5 block break-all text-[11.5px] text-desk-red">
           {result.error}
         </span>
       ) : null}
       {result.ok && result.text ? (
-        <span className="mt-0.5 block break-all font-mono text-[11px] text-desk-ink-2">
+        <span className="mt-0.5 block break-all font-mono text-[11.5px] text-desk-ink-2">
           {result.text.slice(0, 160)}
         </span>
       ) : null}
       {result.hints && result.hints.length > 0 ? (
-        <span className="mt-0.5 block text-[11px] text-desk-muted">
+        <span className="mt-0.5 block text-[11.5px] text-desk-muted">
           可能原因：{result.hints.join("；")}。按提示处理后重新测试。
         </span>
       ) : null}
@@ -1083,13 +1163,8 @@ function LastTest({ result }: { result: AgentCardView["lastTest"] }) {
 function Feedback({ error, notice }: { error: string | null; notice: string | null }) {
   return (
     <>
-      {error ? (
-        <NoticeBanner tone="error">{error}</NoticeBanner>
-      ) : null}
-
-      {notice ? (
-        <NoticeBanner tone="success">{notice}</NoticeBanner>
-      ) : null}
+      {error ? <NoticeBanner tone="error">{error}</NoticeBanner> : null}
+      {notice ? <NoticeBanner tone="success">{notice}</NoticeBanner> : null}
     </>
   );
 }

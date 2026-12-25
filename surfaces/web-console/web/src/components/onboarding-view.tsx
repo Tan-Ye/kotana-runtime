@@ -1,11 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowRight,
-  Check,
-  Loader2,
-  QrCode,
-  RefreshCw,
-} from "lucide-react";
+import { ArrowRight, Check, Loader2, QrCode, RefreshCw } from "lucide-react";
 import {
   createLauncherTransport,
   type AgentsStatusView,
@@ -18,6 +12,7 @@ import {
   type SettingsForm,
 } from "@/components/settings-view";
 import { ActionableErrorCard } from "@/components/actionable-error-card";
+import { NoticeBanner } from "@/components/desk-ui";
 import { ExecutionProgress, OutcomeDetails } from "@/components/first-success";
 import { WhaleAvatar } from "@/components/whale-avatar";
 import {
@@ -112,6 +107,8 @@ export function OnboardingView({
   const [active, setActive] = useState<OnboardingStepKey | null>(null);
   const [status, setStatus] = useState<LauncherStatus | null>(null);
   const [form, setForm] = useState<SettingsForm>(EMPTY_FORM);
+  const [formDirty, setFormDirty] = useState(false);
+  const formDirtyRef = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -126,7 +123,7 @@ export function OnboardingView({
   const [lastResult, setLastResult] = useState<SendMessageResult | null>(null);
   const [sendError, setSendError] = useState<ActionableError | null>(null);
 
-  // 首次读取启动器状态与 QQ 绑定状态；Provider 表单跟随已保存设置。
+  // 首次读取启动器状态与 QQ 绑定状态；表单跟随已保存设置。
   useEffect(() => {
     let activeFlag = true;
 
@@ -134,7 +131,7 @@ export function OnboardingView({
       .status()
       .then((next) => {
         if (!activeFlag) return;
-        applyStatus(next);
+        applyStatus(next, { forceForm: true });
       })
       .catch((cause) => {
         if (activeFlag) setError(describeError(cause));
@@ -147,8 +144,7 @@ export function OnboardingView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 进入 agent 步骤时读取真实扫描结果，和 Agents 页使用同一份数据。
-  // 只自动请求一次；失败后由「重新检测」按钮手动重试，避免无限循环。
+  // 进入执行者步骤时读取真实扫描结果，与执行者页使用同一份数据。
   useEffect(() => {
     const current = active ?? firstPendingKey(onboarding);
     if (current !== "agent" || agentsRequested.current) return;
@@ -164,14 +160,21 @@ export function OnboardingView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, onboarding]);
 
-  // QQ 扫码轮询；只在等待二维码时进行。
+  // QQ 扫码轮询：带防重入锁与卸载守卫。
   useEffect(() => {
     if (qq.state !== "waiting" && qq.state !== "qr") return;
 
+    let activeFlag = true;
+    let inFlight = false;
+
     const timer = window.setInterval(() => {
+      if (inFlight) return;
+      inFlight = true;
+
       launcher
         .qqStatus()
         .then((next) => {
+          if (!activeFlag) return;
           setQq(next);
           if (next.state === "connected") {
             setNotice("QQ 已绑定。");
@@ -181,27 +184,48 @@ export function OnboardingView({
         })
         .catch(() => {
           // 单次轮询失败不打断，下一次继续。
+        })
+        .finally(() => {
+          inFlight = false;
         });
     }, 1_500);
 
-    return () => window.clearInterval(timer);
+    return () => {
+      activeFlag = false;
+      window.clearInterval(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qq.state]);
 
-  function applyStatus(next: LauncherStatus): void {
+  function applyStatus(
+    next: LauncherStatus,
+    options: { readonly forceForm?: boolean } = {},
+  ): void {
     setStatus(next);
-    setForm((current) => ({
-      provider: next.settings.provider,
-      model: next.settings.model,
-      baseUrl: next.settings.baseUrl,
-      apiKey: current.apiKey,
-    }));
+    if (options.forceForm || !formDirtyRef.current) {
+      setForm((current) => ({
+        provider: next.settings.provider,
+        model: next.settings.model,
+        baseUrl: next.settings.baseUrl,
+        apiKey: options.forceForm ? "" : current.apiKey,
+      }));
+      if (options.forceForm) {
+        formDirtyRef.current = false;
+        setFormDirty(false);
+      }
+    }
+  }
+
+  function updateForm(patch: Partial<SettingsForm>): void {
+    formDirtyRef.current = true;
+    setFormDirty(true);
+    setForm((current) => ({ ...current, ...patch }));
   }
 
   const effective = useMemo(
     () =>
       resolveSteps(onboarding, {
-        // Provider 只看 Runtime 实际是否拿到 Key：保存后必须重启才算真的可用。
+        // 模型服务只看主程序实际是否拿到 Key：保存后必须重启才算真的可用。
         provider: Boolean(provider?.hasApiKey),
         agent:
           agents?.items.some(
@@ -235,8 +259,7 @@ export function OnboardingView({
         baseUrl: form.baseUrl.trim(),
         apiKey: form.apiKey.trim() || undefined,
       });
-      applyStatus(next);
-      setForm((current) => ({ ...current, apiKey: "" }));
+      applyStatus(next, { forceForm: true });
       setNotice("已保存，启动器正在重启 Kotana 主程序以应用新配置。");
       void onRefreshOnboarding();
     } catch (cause) {
@@ -332,7 +355,7 @@ export function OnboardingView({
           <div className="flex items-center gap-3">
             <WhaleAvatar className="h-11 w-12" />
             <div>
-              <h1 className="text-[20px] font-semibold tracking-[-.02em]">
+              <h1 className="text-[20px] font-semibold tracking-[-.02em] text-desk-ink">
                 先走一遍，第一句就能用
               </h1>
               <p className="mt-0.5 text-[12px] leading-5 text-desk-muted">
@@ -343,7 +366,7 @@ export function OnboardingView({
           <button
             type="button"
             onClick={() => void onDismiss()}
-            className="flex h-8 items-center gap-1.5 rounded border border-desk-line bg-white px-3 text-[12px] text-desk-ink-2 transition-colors hover:bg-desk-surface-2"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal"
           >
             稍后再说
           </button>
@@ -355,42 +378,42 @@ export function OnboardingView({
           onSelect={(key) => setActive(key)}
         />
 
-        {error ? (
-          <div className="rounded-md border border-desk-red/30 bg-desk-red-soft px-3 py-2 text-[12px] leading-5 text-desk-red">
-            {error}
-          </div>
-        ) : null}
+        {error ? <NoticeBanner tone="error">{error}</NoticeBanner> : null}
+        {notice ? <NoticeBanner tone="success">{notice}</NoticeBanner> : null}
 
-        {notice ? (
-          <div className="rounded-md border border-desk-teal/30 bg-desk-teal-soft px-3 py-2 text-[12px] leading-5 text-desk-teal">
-            {notice}
-          </div>
-        ) : null}
-
-        <section className="rounded-lg border border-desk-line bg-white">
-          <header className="flex flex-wrap items-center gap-2 border-b border-desk-line px-4 py-3">
-            <h2 className="text-[14px] font-semibold">
+        <section
+          className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+          style={{ boxShadow: "var(--k-shadow-sm)" }}
+        >
+          <header className="flex flex-wrap items-center gap-2 border-b border-desk-line bg-desk-surface-2 px-4 py-3">
+            <h2 className="text-[14px] font-semibold text-desk-ink">
               {stepIndex + 1}. {meta.title}
             </h2>
             {meta.optional ? (
-              <span className="rounded-full border border-desk-line bg-desk-surface-2 px-2 py-0.5 text-[10.5px] text-desk-muted">
+              <span className="rounded-full border border-desk-line bg-desk-surface px-2 py-0.5 text-[10.5px] text-desk-muted">
                 可选
               </span>
             ) : null}
-            <StepStatusBadge status={effective[step]} saved={step === "provider" && providerSaved && !providerDone} />
-            <span className="ml-auto text-[11px] text-desk-muted">{meta.summary}</span>
+            <StepStatusBadge
+              status={effective[step]}
+              saved={step === "provider" && providerSaved && !providerDone}
+            />
+            <span className="ml-auto text-[11.5px] text-desk-muted">
+              {meta.summary}
+            </span>
           </header>
 
           <div className="px-4 py-4">
             {step === "provider" ? (
               <ProviderStep
                 form={form}
+                dirty={formDirty}
                 providerDone={providerDone}
                 providerSaved={providerSaved}
                 hasApiKey={Boolean(status?.settings.hasApiKey)}
                 provider={provider}
                 busy={busy !== null}
-                onChange={(patch) => setForm((current) => ({ ...current, ...patch }))}
+                onChange={updateForm}
                 onSave={() => void saveProvider()}
                 onRestart={() => void restartRuntime()}
                 onNext={() => setActive("agent")}
@@ -405,7 +428,12 @@ export function OnboardingView({
                 skipped={onboarding?.steps.agent === "skipped"}
                 onRefresh={() => void refreshAgents()}
                 onOpenAgents={onOpenAgents}
-                onSkip={() => void onSkipStep("agent", onboarding?.steps.agent === "skipped" ? "pending" : "skipped")}
+                onSkip={() =>
+                  void onSkipStep(
+                    "agent",
+                    onboarding?.steps.agent === "skipped" ? "pending" : "skipped",
+                  )
+                }
                 onNext={() => setActive("qq")}
               />
             ) : null}
@@ -417,7 +445,12 @@ export function OnboardingView({
                 skipped={onboarding?.steps.qq === "skipped"}
                 busy={busy !== null}
                 onBind={() => void bindQq()}
-                onSkip={() => void onSkipStep("qq", onboarding?.steps.qq === "skipped" ? "pending" : "skipped")}
+                onSkip={() =>
+                  void onSkipStep(
+                    "qq",
+                    onboarding?.steps.qq === "skipped" ? "pending" : "skipped",
+                  )
+                }
                 onNext={() => setActive("firstChat")}
               />
             ) : null}
@@ -447,15 +480,17 @@ export function OnboardingView({
         </section>
 
         <footer className="flex flex-wrap items-center gap-3 pb-2">
-          <p className="text-[11px] leading-5 text-desk-muted">
+          <p className="text-[11.5px] leading-5 text-desk-muted">
             状态来自真实检测；安装执行者会跳到执行者页，用同一套私有安装与二次确认。
           </p>
           <div className="ml-auto flex items-center gap-2">
             {stepIndex > 0 ? (
               <button
                 type="button"
-                onClick={() => setActive(STEP_META[stepIndex - 1]?.key ?? "provider")}
-                className="flex h-8 items-center gap-1.5 rounded border border-desk-line bg-white px-3 text-[12px] transition-colors hover:bg-desk-surface-2"
+                onClick={() =>
+                  setActive(STEP_META[stepIndex - 1]?.key ?? "provider")
+                }
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal"
               >
                 上一步
               </button>
@@ -463,7 +498,7 @@ export function OnboardingView({
             <button
               type="button"
               onClick={() => void onDismiss()}
-              className="text-[12px] text-desk-muted transition-colors hover:text-desk-ink"
+              className="rounded-lg px-2 py-1 text-[12px] text-desk-muted transition-colors hover:text-desk-ink"
             >
               关闭引导
             </button>
@@ -485,7 +520,7 @@ function StepRail({
   onSelect: (key: OnboardingStepKey) => void;
 }) {
   return (
-    <ol className="grid gap-2 sm:grid-cols-4">
+    <ol className="grid gap-2.5 sm:grid-cols-4">
       {STEP_META.map((item, index) => {
         const active = item.key === current;
         const status = effective[item.key];
@@ -497,9 +532,10 @@ function StepRail({
               onClick={() => onSelect(item.key)}
               className={
                 active
-                  ? "flex w-full items-start gap-2 rounded-lg border border-desk-teal/40 bg-desk-teal-soft px-3 py-2 text-left"
-                  : "flex w-full items-start gap-2 rounded-lg border border-desk-line bg-white px-3 py-2 text-left transition-colors hover:bg-desk-surface-2"
+                  ? "flex w-full items-start gap-2.5 rounded-2xl border border-desk-teal/40 bg-desk-teal-soft px-3.5 py-2.5 text-left"
+                  : "flex w-full items-start gap-2.5 rounded-2xl border border-desk-line bg-desk-surface px-3.5 py-2.5 text-left transition-colors hover:bg-desk-surface-2"
               }
+              style={{ boxShadow: "var(--k-shadow-sm)" }}
             >
               <span
                 className={
@@ -521,8 +557,10 @@ function StepRail({
                 )}
               </span>
               <span className="min-w-0">
-                <span className="block text-[12px] font-semibold">{item.title}</span>
-                <span className="mt-0.5 block text-[10.5px] leading-4 text-desk-muted">
+                <span className="block text-[12.5px] font-semibold text-desk-ink">
+                  {item.title}
+                </span>
+                <span className="mt-0.5 block text-[11px] leading-4 text-desk-muted">
                   {status === "done"
                     ? "已完成"
                     : status === "skipped"
@@ -550,7 +588,7 @@ function StepStatusBadge({
 }) {
   if (status === "done") {
     return (
-      <span className="rounded-full border border-desk-teal/30 bg-desk-teal-soft px-2 py-0.5 text-[10.5px] text-desk-teal">
+      <span className="rounded-full border border-desk-teal/30 bg-desk-teal-soft px-2 py-0.5 text-[10.5px] font-medium text-desk-teal">
         已完成
       </span>
     );
@@ -558,14 +596,14 @@ function StepStatusBadge({
 
   if (saved) {
     return (
-      <span className="rounded-full border border-desk-amber/30 bg-desk-amber-soft px-2 py-0.5 text-[10.5px] text-desk-amber">
+      <span className="rounded-full border border-desk-amber/30 bg-desk-amber-soft px-2 py-0.5 text-[10.5px] font-medium text-desk-amber">
         待重启生效
       </span>
     );
   }
 
   return status === "skipped" ? (
-    <span className="rounded-full border border-desk-line bg-desk-surface-2 px-2 py-0.5 text-[10.5px] text-desk-muted">
+    <span className="rounded-full border border-desk-line bg-desk-surface px-2 py-0.5 text-[10.5px] text-desk-muted">
       已跳过
     </span>
   ) : null;
@@ -574,6 +612,7 @@ function StepStatusBadge({
 /** 模型服务步骤：复用设置中心的表单与保存逻辑。 */
 function ProviderStep({
   form,
+  dirty,
   providerDone,
   providerSaved,
   hasApiKey,
@@ -585,6 +624,7 @@ function ProviderStep({
   onNext,
 }: {
   form: SettingsForm;
+  dirty: boolean;
   providerDone: boolean;
   providerSaved: boolean;
   hasApiKey: boolean;
@@ -598,7 +638,7 @@ function ProviderStep({
   if (providerDone) {
     return (
       <div className="flex flex-col gap-3">
-        <p className="rounded border border-desk-teal/30 bg-desk-teal-soft px-3 py-2 text-[12px] leading-5 text-desk-teal">
+        <p className="rounded-xl border border-desk-teal/30 bg-desk-teal-soft px-3.5 py-2.5 text-[12px] leading-5 text-desk-teal">
           当前 Kotana 主程序已可用：
           <b className="ml-1 font-mono">
             {provider?.provider ?? "未配置"} · {provider?.model ?? "未配置模型"}
@@ -608,7 +648,7 @@ function ProviderStep({
           <button
             type="button"
             onClick={onNext}
-            className="flex h-8 items-center gap-1.5 rounded bg-desk-teal px-3 text-[12px] font-semibold text-white transition-opacity hover:opacity-90"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-desk-teal px-3.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90"
           >
             下一步
             <ArrowRight className="size-3.5" aria-hidden="true" />
@@ -623,13 +663,14 @@ function ProviderStep({
       <SettingsFormCard
         form={form}
         hasApiKey={hasApiKey}
+        dirty={dirty}
         busy={busy}
         onChange={onChange}
         onSave={onSave}
       />
 
       {providerSaved ? (
-        <div className="flex flex-wrap items-center gap-3 rounded border border-desk-amber/30 bg-desk-amber-soft px-3 py-2 text-[11.5px] leading-5 text-desk-amber">
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-desk-amber/30 bg-desk-amber-soft px-3.5 py-2.5 text-[12px] leading-5 text-desk-amber">
           <span>
             设置已写入。Kotana 主程序运行时会自动重启并回到引导；如果没自动返回，点右边手动重启一次。
           </span>
@@ -637,9 +678,9 @@ function ProviderStep({
             type="button"
             disabled={busy}
             onClick={onRestart}
-            className="flex h-7 items-center gap-1.5 rounded border border-desk-amber/40 bg-white px-2.5 text-[11px] font-semibold text-desk-amber transition-colors hover:bg-desk-amber-soft disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-amber/40 bg-desk-surface px-3 text-[11.5px] font-semibold text-desk-amber transition-colors hover:bg-desk-amber-soft disabled:opacity-50"
           >
-            <RefreshCw className="size-3" aria-hidden="true" />
+            <RefreshCw className="size-3.5" aria-hidden="true" />
             重启 Kotana 主程序
           </button>
         </div>
@@ -648,7 +689,7 @@ function ProviderStep({
   );
 }
 
-/** Agent 步骤：只展示真实扫描结果，安装跳转 Agents 页复用既有流程。 */
+/** 执行者步骤：只展示真实扫描结果，安装跳转执行者页复用既有流程。 */
 function AgentStep({
   agents,
   loading,
@@ -678,7 +719,7 @@ function AgentStep({
       </p>
 
       {done ? (
-        <p className="rounded border border-desk-teal/30 bg-desk-teal-soft px-3 py-2 text-[12px] leading-5 text-desk-teal">
+        <p className="rounded-xl border border-desk-teal/30 bg-desk-teal-soft px-3.5 py-2.5 text-[12px] leading-5 text-desk-teal">
           已检测到可用执行者，可以继续下一步。
         </p>
       ) : null}
@@ -688,7 +729,7 @@ function AgentStep({
           type="button"
           onClick={onRefresh}
           disabled={loading}
-          className="flex h-8 items-center gap-1.5 rounded border border-desk-line bg-white px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+          className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
         >
           {loading ? (
             <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -700,7 +741,7 @@ function AgentStep({
         <button
           type="button"
           onClick={() => onOpenAgents()}
-          className="flex h-8 items-center gap-1.5 rounded bg-desk-teal px-3 text-[12px] font-semibold text-white transition-opacity hover:opacity-90"
+          className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-desk-teal px-3.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90"
         >
           打开执行者页安装
           <ArrowRight className="size-3.5" aria-hidden="true" />
@@ -708,25 +749,25 @@ function AgentStep({
         <button
           type="button"
           onClick={onSkip}
-          className="text-[12px] text-desk-muted transition-colors hover:text-desk-ink"
+          className="rounded-lg px-2 py-1 text-[12px] text-desk-muted transition-colors hover:text-desk-ink"
         >
           {skipped ? "恢复此步" : "跳过此步"}
         </button>
       </div>
 
       {cards.length > 0 ? (
-        <ul className="flex flex-col gap-1.5">
+        <ul className="flex flex-col gap-2">
           {cards.map((card) => (
             <li
               key={card.id}
-              className="flex flex-wrap items-center gap-2 rounded border border-desk-line px-3 py-2 text-[11.5px]"
+              className="flex flex-wrap items-center gap-2 rounded-xl border border-desk-line bg-desk-surface-2 px-3.5 py-2.5 text-[12px]"
             >
               <b className="font-semibold text-desk-ink">{card.name}</b>
               <span
                 className={
                   card.status === "available"
-                    ? "rounded-full border border-desk-teal/30 bg-desk-teal-soft px-1.5 py-px text-[10.5px] text-desk-teal"
-                    : "rounded-full border border-desk-amber/30 bg-desk-amber-soft px-1.5 py-px text-[10.5px] text-desk-amber"
+                    ? "rounded-full border border-desk-teal/30 bg-desk-teal-soft px-2 py-0.5 text-[10.5px] font-medium text-desk-teal"
+                    : "rounded-full border border-desk-amber/30 bg-desk-amber-soft px-2 py-0.5 text-[10.5px] font-medium text-desk-amber"
                 }
               >
                 {agentStatusLabel(card.status)}
@@ -736,7 +777,7 @@ function AgentStep({
                 <button
                   type="button"
                   onClick={() => onOpenAgents(card.id)}
-                  className="border-b border-desk-line-2 pb-px text-[10.5px] text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal"
+                  className="ml-auto border-b border-desk-line-2 pb-px text-[11px] text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal"
                 >
                   去安装 / 登录
                 </button>
@@ -750,7 +791,7 @@ function AgentStep({
         <button
           type="button"
           onClick={onNext}
-          className="flex h-8 items-center gap-1.5 rounded border border-desk-line bg-white px-3 text-[12px] transition-colors hover:bg-desk-surface-2"
+          className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal"
         >
           下一步
           <ArrowRight className="size-3.5" aria-hidden="true" />
@@ -785,7 +826,7 @@ function QqStep({
       </p>
 
       {bound ? (
-        <p className="rounded border border-desk-teal/30 bg-desk-teal-soft px-3 py-2 text-[12px] leading-5 text-desk-teal">
+        <p className="rounded-xl border border-desk-teal/30 bg-desk-teal-soft px-3.5 py-2.5 text-[12px] leading-5 text-desk-teal">
           QQ 已绑定。
         </p>
       ) : (
@@ -795,15 +836,17 @@ function QqStep({
               type="button"
               disabled={busy}
               onClick={onBind}
-              className="flex h-8 w-fit items-center gap-1.5 rounded border border-desk-line bg-white px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+              className="inline-flex h-8 w-fit items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
             >
               <QrCode className="size-3.5" aria-hidden="true" />
               开始扫码绑定
             </button>
-            <p className="text-[11px] leading-5 text-desk-muted">{qqStateText(qq)}</p>
+            <p className="text-[11.5px] leading-5 text-desk-muted">
+              {qqStateText(qq)}
+            </p>
           </div>
           {qq.state === "qr" ? (
-            <div className="size-[168px] shrink-0 rounded border border-desk-line bg-white p-2">
+            <div className="size-[168px] shrink-0 rounded-xl border border-desk-line bg-white p-2">
               <img
                 src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qq.qrSvg)}`}
                 alt="QQ 绑定二维码"
@@ -818,7 +861,7 @@ function QqStep({
         <button
           type="button"
           onClick={onNext}
-          className="flex h-8 items-center gap-1.5 rounded border border-desk-line bg-white px-3 text-[12px] transition-colors hover:bg-desk-surface-2"
+          className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal"
         >
           下一步
           <ArrowRight className="size-3.5" aria-hidden="true" />
@@ -826,7 +869,7 @@ function QqStep({
         <button
           type="button"
           onClick={onSkip}
-          className="text-[12px] text-desk-muted transition-colors hover:text-desk-ink"
+          className="rounded-lg px-2 py-1 text-[12px] text-desk-muted transition-colors hover:text-desk-ink"
         >
           {skipped ? "恢复此步" : "跳过此步"}
         </button>
@@ -879,11 +922,11 @@ function FirstChatStep({
   if (done) {
     return (
       <div className="flex flex-col gap-3">
-        <p className="rounded border border-desk-teal/30 bg-desk-teal-soft px-3 py-2 text-[12px] leading-5 text-desk-teal">
+        <p className="rounded-xl border border-desk-teal/30 bg-desk-teal-soft px-3.5 py-2.5 text-[12px] leading-5 text-desk-teal">
           已经成功聊过一句，整条链路是通的。
         </p>
         {reply ? (
-          <p className="max-h-52 overflow-y-auto whitespace-pre-wrap rounded border border-desk-line bg-desk-surface-2/50 px-3 py-2 text-[12px] leading-6 text-desk-ink">
+          <p className="max-h-52 overflow-y-auto whitespace-pre-wrap rounded-xl border border-desk-line bg-desk-surface-2 px-3.5 py-2.5 text-[12.5px] leading-6 text-desk-ink">
             {reply}
           </p>
         ) : null}
@@ -896,7 +939,7 @@ function FirstChatStep({
           <button
             type="button"
             onClick={onOpenChat}
-            className="flex h-8 items-center gap-1.5 rounded bg-desk-teal px-3 text-[12px] font-semibold text-white transition-opacity hover:opacity-90"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-desk-teal px-3.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90"
           >
             进入对话
             <ArrowRight className="size-3.5" aria-hidden="true" />
@@ -915,7 +958,7 @@ function FirstChatStep({
       </p>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="text-[10.5px] tracking-[.04em] text-desk-muted">示例</span>
+        <span className="text-[11px] tracking-[.04em] text-desk-muted">示例</span>
         {scenarios.length > 0 ? (
           scenarios.slice(0, 4).map((item) => (
             <button
@@ -923,7 +966,7 @@ function FirstChatStep({
               type="button"
               title={`${item.prompt}（${item.executorName} · ${item.etaLabel}）`}
               onClick={() => onUseExample(item.prompt)}
-              className="rounded-full border border-desk-line bg-white px-2.5 py-1 text-[11px] text-desk-ink-2 transition-colors hover:border-desk-teal/50 hover:text-desk-teal"
+              className="rounded-full border border-desk-line bg-desk-surface-2 px-3 py-1 text-[11.5px] text-desk-ink-2 transition-colors hover:border-desk-teal/50 hover:text-desk-teal"
             >
               {item.title}
             </button>
@@ -933,7 +976,7 @@ function FirstChatStep({
             type="button"
             onClick={onRefreshCapabilities}
             disabled={capabilitiesLoading}
-            className="rounded-full border border-desk-line bg-white px-2.5 py-1 text-[11px] text-desk-ink-2 transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+            className="rounded-full border border-desk-line bg-desk-surface-2 px-3 py-1 text-[11.5px] text-desk-ink-2 transition-colors hover:text-desk-ink disabled:opacity-50"
           >
             {capabilitiesLoading ? "正在检测可用场景…" : "检测当前可用场景"}
           </button>
@@ -956,13 +999,13 @@ function FirstChatStep({
           }}
           disabled={sending}
           placeholder="从上面的场景里选一个，或直接输入"
-          className="min-h-[64px] min-w-0 flex-1 resize-none rounded border border-desk-line bg-white px-3 py-2 text-[12.5px] leading-6 outline-none placeholder:text-[#6b7280] focus:border-desk-teal disabled:cursor-progress"
+          className="min-h-[68px] min-w-0 flex-1 resize-none rounded-xl border border-desk-line bg-desk-surface-2 px-3.5 py-2.5 text-[13px] leading-6 text-desk-ink outline-none placeholder:text-desk-muted focus:border-desk-teal focus:bg-desk-surface disabled:cursor-progress"
         />
         <button
           type="button"
           onClick={onSend}
           disabled={sending || draft.trim() === ""}
-          className="flex h-9 items-center gap-1.5 rounded bg-desk-teal px-3 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+          className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-desk-teal px-3.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
         >
           {sending ? (
             <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -982,7 +1025,7 @@ function FirstChatStep({
       ) : null}
 
       {reply ? (
-        <p className="max-h-52 overflow-y-auto whitespace-pre-wrap rounded border border-desk-teal/30 bg-desk-teal-soft px-3 py-2 text-[12px] leading-6 text-desk-teal">
+        <p className="max-h-52 overflow-y-auto whitespace-pre-wrap rounded-xl border border-desk-teal/30 bg-desk-teal-soft px-3.5 py-2.5 text-[12.5px] leading-6 text-desk-teal">
           {reply}
         </p>
       ) : null}
@@ -1066,7 +1109,9 @@ function firstPendingKey(
 }
 
 /** 执行者状态文案。 */
-function agentStatusLabel(status: "missing" | "needs_login" | "available" | "error"): string {
+function agentStatusLabel(
+  status: "missing" | "needs_login" | "available" | "error",
+): string {
   switch (status) {
     case "missing":
       return "未安装";

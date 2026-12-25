@@ -42,11 +42,11 @@ const STATE_META: Record<
   StateKind,
   { readonly icon: typeof Inbox; readonly spin?: boolean; readonly tone: string }
 > = {
-  empty: { icon: Inbox, tone: "text-[#6b7280]" },
+  empty: { icon: Inbox, tone: "text-desk-muted" },
   loading: { icon: Loader2, spin: true, tone: "text-desk-teal" },
   running: { icon: Activity, tone: "text-desk-teal" },
-  error: { icon: AlertTriangle, tone: "text-[#a52a2a]" },
-  permission: { icon: Lock, tone: "text-[#7a4a0c]" },
+  error: { icon: AlertTriangle, tone: "text-desk-red" },
+  permission: { icon: Lock, tone: "text-desk-amber" },
 };
 
 /**
@@ -124,7 +124,7 @@ export function StatusChip({
 
   return (
     <span
-      className={`inline-flex flex-none items-center gap-1.5 rounded border px-1.5 py-px text-[11px] leading-5 ${styles[tone]}`}
+      className={`inline-flex flex-none items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[11.5px] leading-5 ${styles[tone]}`}
     >
       {dot ? (
         <i aria-hidden="true" className={`size-1.5 rounded-full ${dots[tone]}`} />
@@ -146,15 +146,15 @@ export function NoticeBanner({
 }) {
   const styles: Record<string, string> = {
     info: "border-desk-line bg-desk-surface-2 text-desk-ink-2",
-    success: "border-desk-teal/30 bg-desk-teal-soft text-[#2f4dc4]",
-    warn: "border-desk-amber/30 bg-desk-amber-soft text-[#7a4a0c]",
-    error: "border-desk-red/30 bg-desk-red-soft text-[#a52a2a]",
+    success: "border-desk-teal/30 bg-desk-teal-soft text-desk-teal",
+    warn: "border-desk-amber/30 bg-desk-amber-soft text-desk-amber",
+    error: "border-desk-red/30 bg-desk-red-soft text-desk-red",
   };
 
   return (
     <div
       role={tone === "error" ? "alert" : "status"}
-      className={`mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border px-3 py-2 text-[11.5px] leading-5 ${styles[tone]}`}
+      className={`mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border px-3.5 py-2 text-[12px] leading-5 ${styles[tone]}`}
     >
       <span className="min-w-0 flex-1">{children}</span>
       {action ? <span className="flex-none">{action}</span> : null}
@@ -192,7 +192,7 @@ export function SectionTabs<T extends string>({
             onClick={() => onChange(item.value)}
             className={
               active
-                ? "relative -mb-px flex h-8 flex-none items-center gap-1.5 border-b-2 border-desk-teal px-3 text-[12px] font-semibold text-[#2f4dc4]"
+                ? "relative -mb-px flex h-8 flex-none items-center gap-1.5 border-b-2 border-desk-teal px-3 text-[12px] font-semibold text-desk-teal"
                 : "relative -mb-px flex h-8 flex-none items-center gap-1.5 border-b-2 border-transparent px-3 text-[12px] text-desk-muted transition-colors hover:text-desk-ink"
             }
           >
@@ -243,7 +243,7 @@ export function StatusMark({ tone }: { tone: OrderTone }) {
   if (tone === "approval") {
     return (
       <span
-        className={`${base} border-desk-amber bg-desk-amber-soft text-[#7a4a0c]`}
+        className={`${base} border-desk-amber bg-desk-amber-soft text-desk-amber`}
         aria-label="等待审批"
       >
         !
@@ -254,7 +254,7 @@ export function StatusMark({ tone }: { tone: OrderTone }) {
   if (tone === "failed") {
     return (
       <span
-        className={`${base} border-desk-red bg-desk-red-soft text-[#a52a2a]`}
+        className={`${base} border-desk-red bg-desk-red-soft text-desk-red`}
         aria-label="失败"
       >
         ×
@@ -262,7 +262,7 @@ export function StatusMark({ tone }: { tone: OrderTone }) {
     );
   }
 
-  return <span className={`${base} border-desk-line-2 bg-white`} aria-label="待办" />;
+  return <span className={`${base} border-desk-line-2 bg-desk-surface`} aria-label="待办" />;
 }
 
 /** 语义按钮：轻量文字链接。 */
@@ -287,14 +287,18 @@ export function LinkButton({
   );
 }
 
-/** 分段筛选器。 */
+/** 分段筛选器（适配三档主题的胶囊样式，可选带计数）。 */
 export function Segmented<T extends string>({
   options,
   value,
   onChange,
   label,
 }: {
-  options: readonly { readonly value: T; readonly label: string }[];
+  options: readonly {
+    readonly value: T;
+    readonly label: string;
+    readonly count?: number;
+  }[];
   value: T;
   onChange: (value: T) => void;
   label: string;
@@ -303,23 +307,38 @@ export function Segmented<T extends string>({
     <div
       role="group"
       aria-label={label}
-      className="flex overflow-hidden rounded border border-desk-line bg-desk-surface-2"
+      className="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-desk-line bg-desk-surface-2 p-1"
     >
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          aria-pressed={option.value === value}
-          onClick={() => onChange(option.value)}
-          className={
-            option.value === value
-              ? "border-r border-desk-line bg-desk-ink px-2.5 py-1 text-[11px] text-white last:border-r-0"
-              : "border-r border-desk-line px-2.5 py-1 text-[11px] text-desk-ink-2 last:border-r-0 hover:bg-white"
-          }
-        >
-          {option.label}
-        </button>
-      ))}
+      {options.map((option) => {
+        const active = option.value === value;
+
+        return (
+          <button
+            key={option.value}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onChange(option.value)}
+            className={
+              active
+                ? "inline-flex items-center gap-1.5 rounded-lg bg-desk-surface px-2.5 py-1 text-[12px] font-semibold text-desk-teal shadow-[var(--k-shadow-sm)]"
+                : "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium text-desk-muted transition-colors hover:text-desk-ink"
+            }
+          >
+            <span>{option.label}</span>
+            {option.count !== undefined ? (
+              <span
+                className={
+                  active
+                    ? "font-mono text-[10.5px] text-desk-teal/80"
+                    : "font-mono text-[10.5px] text-desk-muted/80"
+                }
+              >
+                {option.count}
+              </span>
+            ) : null}
+          </button>
+        );
+      })}
     </div>
   );
 }

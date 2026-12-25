@@ -16,3 +16,25 @@ export function callableItems(
 export function softwareMethod(item: SoftwareScanItem): string {
   return item.methods[0] ?? item.callableVia ?? item.command ?? "未收录";
 }
+
+/** 按关键词过滤软件列表（匹配名称、发布者、能力、调用方式与替代方案）。 */
+export function filterSoftwareItems(
+  items: readonly SoftwareScanItem[],
+  query: string,
+): readonly SoftwareScanItem[] {
+  const keyword = query.trim().toLowerCase();
+  if (!keyword) return items;
+
+  return items.filter((item) => {
+    const haystack = [
+      item.name,
+      item.publisher ?? "",
+      item.capabilities.join(" "),
+      softwareMethod(item),
+      item.alternatives.join(" "),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(keyword);
+  });
+}

@@ -1,5 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
-import { Loader2, Play, Power, QrCode, RefreshCw, Save, Square } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Loader2,
+  Play,
+  Power,
+  QrCode,
+  RefreshCw,
+  Save,
+  Square,
+} from "lucide-react";
 import {
   createLauncherTransport,
   type LauncherStatus,
@@ -7,6 +16,7 @@ import {
 } from "@/lib/launcher-transport";
 import { PageHeader } from "@/components/page-header";
 import { NoticeBanner, StateView, StatusChip } from "@/components/desk-ui";
+import { mergeSettingsFormOnRefresh } from "@/lib/view-helpers";
 
 /** 模型服务下拉选项。 */
 const PROVIDERS: readonly { readonly value: string; readonly label: string }[] = [
@@ -32,9 +42,8 @@ export const EMPTY_FORM: SettingsForm = {
 /**
  * 设置中心。
  *
- * 这是值班台唯一的可写页面：通过启动器控制面保存模型服务与 API Key，
- * 启停 Kotana 主程序和绑定 QQ；业务数据页面仍然只读。执行者管理已提升为一级页面，
- * 这里只保留指向它的入口。
+ * 通过启动器控制面保存模型服务与 API Key、启停 Kotana 主程序和绑定 QQ；
+ * 执行者管理已提升为一级页面，这里只保留指向它的入口。
  */
 export function SettingsView({
   onOpenAgents,
@@ -48,21 +57,37 @@ export function SettingsView({
   const launcher = useMemo(() => createLauncherTransport(), []);
   const [status, setStatus] = useState<LauncherStatus | null>(null);
   const [form, setForm] = useState<SettingsForm>(EMPTY_FORM);
+  const [formDirty, setFormDirty] = useState(false);
+  const formDirtyRef = useRef(false);
+  const [confirmQuitOpen, setConfirmQuitOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [qq, setQq] = useState<QqBindStatus>({ state: "idle" });
   const runtimeRunning = status?.runtime.running ?? false;
 
-  /** 读取状态并同步表单；已输入的 API Key 不覆盖。 */
-  function applyStatus(next: LauncherStatus): void {
+  /** 读取状态并按需同步表单；用户有未保存编辑时不覆盖表单输入。 */
+  function applyStatus(
+    next: LauncherStatus,
+    options: { readonly forceForm?: boolean } = {},
+  ): void {
     setStatus(next);
-    setForm((current) => ({
-      provider: next.settings.provider,
-      model: next.settings.model,
-      baseUrl: next.settings.baseUrl,
-      apiKey: current.apiKey,
-    }));
+    setForm((current) =>
+      mergeSettingsFormOnRefresh(current, next.settings, {
+        dirty: formDirtyRef.current,
+        forceForm: options.forceForm,
+      }),
+    );
+    if (options.forceForm) {
+      formDirtyRef.current = false;
+      setFormDirty(false);
+    }
+  }
+
+  function updateForm(patch: Partial<SettingsForm>): void {
+    formDirtyRef.current = true;
+    setFormDirty(true);
+    setForm((current) => ({ ...current, ...patch }));
   }
 
   async function refresh(): Promise<void> {
@@ -80,7 +105,7 @@ export function SettingsView({
       .status()
       .then((next) => {
         if (!active) return;
-        applyStatus(next);
+        applyStatus(next, { forceForm: true });
       })
       .catch((cause) => {
         if (active) setError(describeError(cause));
@@ -93,13 +118,21 @@ export function SettingsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // QQ 扫码轮询：带防重入锁与卸载守卫，避免慢请求并发叠加。
   useEffect(() => {
     if (qq.state !== "waiting" && qq.state !== "qr") return;
 
+    let active = true;
+    let inFlight = false;
+
     const timer = window.setInterval(() => {
+      if (inFlight) return;
+      inFlight = true;
+
       launcher
         .qqStatus()
         .then((next) => {
+          if (!active) return;
           setQq(next);
           if (next.state === "connected") {
             setNotice("QQ 已绑定。");
@@ -111,10 +144,16 @@ export function SettingsView({
         })
         .catch(() => {
           // 单次轮询失败不打断，下一次继续。
+        })
+        .finally(() => {
+          inFlight = false;
         });
     }, 1_500);
 
-    return () => window.clearInterval(timer);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qq.state]);
 
@@ -150,13 +189,7 @@ export function SettingsView({
         baseUrl: form.baseUrl.trim(),
         apiKey: form.apiKey.trim() || undefined,
       });
-      setStatus(next);
-      setForm((current) => ({
-        provider: next.settings.provider,
-        model: next.settings.model,
-        baseUrl: next.settings.baseUrl,
-        apiKey: "",
-      }));
+      applyStatus(next, { forceForm: true });
       setNotice("已保存，启动器正在重启 Kotana 主程序以应用新配置。");
     } catch (cause) {
       setError(describeError(cause));
@@ -187,7 +220,6 @@ export function SettingsView({
 
     try {
       const next = await launcher.setPetEnabled(enabled);
-      // 只更新状态，不覆盖用户正在编辑的模型服务表单。
       setStatus(next);
       setNotice(
         enabled
@@ -231,23 +263,25 @@ export function SettingsView({
     try {
       const next = await launcher.setAutostart(enabled);
       setStatus(next);
-      setNotice(enabled ? "已开启：Windows 登录后会自动启动 Kotana。" : "已关闭：Kotana 不会再随 Windows 登录启动。");
+      setNotice(
+        enabled
+          ? "已开启：Windows 登录后会自动启动 Kotana。"
+          : "已关闭：Kotana 不会再随 Windows 登录启动。",
+      );
     } catch (cause) {
       setError(describeError(cause));
     } finally {
       setBusy(null);
     }
   }
-  async function quit(): Promise<void> {
-    if (!window.confirm("退出 Kotana 会停止主程序与值班台，确定继续？")) {
-      return;
-    }
 
+  async function confirmQuit(): Promise<void> {
     setBusy("退出 Kotana");
     setError(null);
 
     try {
       await launcher.quit();
+      setConfirmQuitOpen(false);
       setNotice("已请求退出 Kotana。");
     } catch (cause) {
       setError(describeError(cause));
@@ -260,7 +294,7 @@ export function SettingsView({
   const hasApiKey = status?.settings.hasApiKey ?? false;
 
   return (
-    <section className="mx-auto flex w-full max-w-3xl flex-col gap-3.5">
+    <section className="mx-auto flex w-full max-w-3xl flex-col gap-4">
       <PageHeader
         group="系统"
         title="设置中心"
@@ -302,17 +336,24 @@ export function SettingsView({
       {notice ? <NoticeBanner tone="success">{notice}</NoticeBanner> : null}
 
       {!status ? (
-        <div className="flex flex-1 items-center justify-center rounded-[10px] border border-desk-line bg-desk-surface">
+        <div
+          className="flex flex-1 items-center justify-center rounded-2xl border border-desk-line bg-desk-surface"
+          style={{ boxShadow: "var(--k-shadow-sm)" }}
+        >
           {error ? (
             <StateView
               kind={/权限|forbidden|denied/i.test(error) ? "permission" : "error"}
-              title={/权限|forbidden|denied/i.test(error) ? "没有访问启动器的权限" : "读取启动器状态失败"}
+              title={
+                /权限|forbidden|denied/i.test(error)
+                  ? "没有访问启动器的权限"
+                  : "读取启动器状态失败"
+              }
               hint={error}
               action={
                 <button
                   type="button"
                   onClick={() => void refresh()}
-                  className="rounded border border-desk-line bg-white px-3 py-1 text-[11px] text-desk-ink-2 hover:border-desk-teal hover:text-desk-teal"
+                  className="rounded-xl border border-desk-line-2 bg-desk-surface px-3 py-1.5 text-[12px] font-medium text-desk-ink-2 transition hover:border-desk-teal hover:text-desk-teal"
                 >
                   重试
                 </button>
@@ -328,22 +369,48 @@ export function SettingsView({
         </div>
       ) : (
         <>
-          <StatusCard status={status} onRefresh={() => void refresh()} busy={busy !== null} />
+          <StatusCard
+            status={status}
+            onRefresh={() => void refresh()}
+            busy={busy !== null}
+          />
           <SettingsFormCard
             form={form}
             hasApiKey={hasApiKey}
+            dirty={formDirty}
             busy={busy !== null}
-            onChange={(patch) => setForm((current) => ({ ...current, ...patch }))}
+            onChange={updateForm}
             onSave={() => void save()}
           />
           <RuntimeActionsCard
             running={running}
             busy={busy}
-            onStart={() => void run("启动主程序", () => launcher.startRuntime(), "Kotana 主程序已启动。")}
-            onStop={() => void run("停止主程序", () => launcher.stopRuntime(), "Kotana 主程序已停止。")}
-            onRestart={() => void run("重启主程序", () => launcher.restartRuntime(), "Kotana 主程序已重启。")}
+            confirmQuitOpen={confirmQuitOpen}
+            onStart={() =>
+              void run(
+                "启动主程序",
+                () => launcher.startRuntime(),
+                "Kotana 主程序已启动。",
+              )
+            }
+            onStop={() =>
+              void run(
+                "停止主程序",
+                () => launcher.stopRuntime(),
+                "Kotana 主程序已停止。",
+              )
+            }
+            onRestart={() =>
+              void run(
+                "重启主程序",
+                () => launcher.restartRuntime(),
+                "Kotana 主程序已重启。",
+              )
+            }
             onOpenConsole={() => void run("打开值班台", () => launcher.openConsole())}
-            onQuit={() => void quit()}
+            onRequestQuit={() => setConfirmQuitOpen(true)}
+            onCancelQuit={() => setConfirmQuitOpen(false)}
+            onConfirmQuit={() => void confirmQuit()}
           />
           <QqCard
             qq={qq}
@@ -368,7 +435,7 @@ export function SettingsView({
             onToggle={(enabled) => void toggleAutostart(enabled)}
           />
 
-          <div className="grid gap-2 sm:grid-cols-3">
+          <div className="grid gap-2.5 sm:grid-cols-3">
             <ShortcutCard
               title="首次使用引导"
               hint="连接模型服务 → 安装执行者 → 试第一句。"
@@ -410,13 +477,16 @@ function ShortcutCard({
     <button
       type="button"
       onClick={onClick}
-      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-desk-line bg-white px-3.5 py-2.5 text-left transition-colors hover:border-desk-teal/40 hover:bg-[#f7f9fe]"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-desk-line bg-desk-surface px-4 py-3 text-left transition-colors hover:border-desk-teal/40 hover:bg-desk-surface-2"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
     >
       <span className="min-w-0">
-        <span className="block text-[12.5px] font-semibold">{title}</span>
-        <span className="mt-0.5 block text-[11px] leading-5 text-desk-muted">{hint}</span>
+        <span className="block text-[13px] font-semibold text-desk-ink">{title}</span>
+        <span className="mt-0.5 block text-[11.5px] leading-5 text-desk-muted">
+          {hint}
+        </span>
       </span>
-      <span className="text-[11px] font-semibold text-desk-teal">{action}</span>
+      <span className="text-[11.5px] font-semibold text-desk-teal">{action}</span>
     </button>
   );
 }
@@ -431,7 +501,11 @@ function StatusCard({
   onRefresh: () => void;
   busy: boolean;
 }) {
-  const rows: readonly { readonly label: string; readonly value: string; readonly mono?: boolean }[] = [
+  const rows: readonly {
+    readonly label: string;
+    readonly value: string;
+    readonly mono?: boolean;
+  }[] = [
     {
       label: "Kotana 主程序",
       value: status.runtime.running
@@ -480,9 +554,12 @@ function StatusCard({
   ];
 
   return (
-    <section className="rounded-md border border-desk-line bg-white">
-      <header className="flex items-center gap-2 border-b border-desk-line px-4 py-2.5">
-        <h2 className="text-[12.5px] font-semibold">运行状态</h2>
+    <section
+      className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
+    >
+      <header className="flex items-center gap-2 border-b border-desk-line bg-desk-surface-2 px-4 py-3">
+        <h2 className="text-[13px] font-semibold text-desk-ink">运行状态</h2>
         <span
           className={
             status.runtime.running
@@ -506,17 +583,23 @@ function StatusCard({
           disabled={busy}
           aria-label="刷新状态"
           title="刷新状态"
-          className="grid size-6 place-items-center rounded border border-desk-line text-desk-muted transition-colors hover:bg-desk-surface-2 hover:text-desk-ink disabled:opacity-50"
+          className="grid size-7 place-items-center rounded-lg border border-desk-line bg-desk-surface text-desk-muted transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
         >
-          <RefreshCw className="size-3" />
+          <RefreshCw className="size-3.5" />
         </button>
       </header>
 
-      <dl className="grid grid-cols-[112px_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-4 py-3 text-[12px]">
+      <dl className="grid grid-cols-[112px_minmax(0,1fr)] gap-x-3 gap-y-2 px-4 py-3.5 text-[12px]">
         {rows.map((row) => (
           <div key={row.label} className="contents">
             <dt className="text-desk-muted">{row.label}</dt>
-            <dd className={row.mono ? "break-all font-mono text-[11px] text-desk-ink-2" : "text-desk-ink"}>
+            <dd
+              className={
+                row.mono
+                  ? "break-all font-mono text-[11.5px] text-desk-ink-2"
+                  : "text-desk-ink"
+              }
+            >
               {row.value}
             </dd>
           </div>
@@ -524,7 +607,7 @@ function StatusCard({
       </dl>
 
       {status.lastError ? (
-        <p className="border-t border-desk-line px-4 py-2 text-[11px] leading-5 text-desk-red">
+        <p className="border-t border-desk-line bg-desk-red-soft/60 px-4 py-2.5 text-[11.5px] leading-5 text-desk-red">
           {status.lastError}
         </p>
       ) : null}
@@ -536,29 +619,39 @@ function StatusCard({
 export function SettingsFormCard({
   form,
   hasApiKey,
+  dirty = false,
   busy,
   onChange,
   onSave,
 }: {
   form: SettingsForm;
   hasApiKey: boolean;
+  dirty?: boolean;
   busy: boolean;
   onChange: (patch: Partial<SettingsForm>) => void;
   onSave: () => void;
 }) {
   return (
-    <section className="rounded-md border border-desk-line bg-white">
-      <header className="border-b border-desk-line px-4 py-2.5">
-        <h2 className="text-[12.5px] font-semibold">模型服务与密钥</h2>
+    <section
+      className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
+    >
+      <header className="flex items-center justify-between gap-2 border-b border-desk-line bg-desk-surface-2 px-4 py-3">
+        <h2 className="text-[13px] font-semibold text-desk-ink">模型服务与密钥</h2>
+        {dirty ? (
+          <span className="rounded-md bg-desk-amber-soft px-2 py-0.5 text-[11px] font-medium text-desk-amber">
+            有未保存修改
+          </span>
+        ) : null}
       </header>
 
-      <div className="grid gap-3 px-4 py-3">
-        <label className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-[12px]">
+      <div className="grid gap-3 px-4 py-4">
+        <label className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-[12px] max-[640px]:grid-cols-1 max-[640px]:gap-1">
           <span className="text-desk-muted">模型服务</span>
           <select
             value={form.provider}
             onChange={(event) => onChange({ provider: event.target.value })}
-            className="h-8 rounded border border-desk-line bg-white px-2 text-[12px] outline-none focus:border-desk-teal"
+            className="h-8 rounded-xl border border-desk-line bg-desk-surface-2 px-2.5 text-[12px] text-desk-ink outline-none focus:border-desk-teal focus:bg-desk-surface"
           >
             {PROVIDERS.map((item) => (
               <option key={item.value} value={item.value}>
@@ -568,17 +661,19 @@ export function SettingsFormCard({
           </select>
         </label>
 
-        <label className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-[12px]">
+        <label className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-[12px] max-[640px]:grid-cols-1 max-[640px]:gap-1">
           <span className="text-desk-muted">模型</span>
           <input
             value={form.model}
             onChange={(event) => onChange({ model: event.target.value })}
-            placeholder={form.provider === "openai" ? "默认 gpt-4o-mini" : "默认 deepseek-chat"}
-            className="h-8 rounded border border-desk-line bg-white px-2 font-mono text-[11px] outline-none placeholder:text-[#6b7280] focus:border-desk-teal"
+            placeholder={
+              form.provider === "openai" ? "默认 gpt-4o-mini" : "默认 deepseek-chat"
+            }
+            className="h-8 rounded-xl border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[11.5px] text-desk-ink outline-none placeholder:text-desk-muted focus:border-desk-teal focus:bg-desk-surface"
           />
         </label>
 
-        <label className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-[12px]">
+        <label className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-[12px] max-[640px]:grid-cols-1 max-[640px]:gap-1">
           <span className="text-desk-muted">Base URL</span>
           <input
             value={form.baseUrl}
@@ -588,11 +683,11 @@ export function SettingsFormCard({
                 ? "默认 https://api.openai.com/v1"
                 : "默认 https://api.deepseek.com"
             }
-            className="h-8 rounded border border-desk-line bg-white px-2 font-mono text-[11px] outline-none placeholder:text-[#6b7280] focus:border-desk-teal"
+            className="h-8 rounded-xl border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[11.5px] text-desk-ink outline-none placeholder:text-desk-muted focus:border-desk-teal focus:bg-desk-surface"
           />
         </label>
 
-        <label className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-[12px]">
+        <label className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-[12px] max-[640px]:grid-cols-1 max-[640px]:gap-1">
           <span className="text-desk-muted">API Key</span>
           <input
             type="password"
@@ -600,33 +695,35 @@ export function SettingsFormCard({
             onChange={(event) => onChange({ apiKey: event.target.value })}
             placeholder={hasApiKey ? "已保存，留空表示不修改" : "尚未保存"}
             autoComplete="off"
-            className="h-8 rounded border border-desk-line bg-white px-2 font-mono text-[11px] outline-none placeholder:text-[#6b7280] focus:border-desk-teal"
+            className="h-8 rounded-xl border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[11.5px] text-desk-ink outline-none placeholder:text-desk-muted focus:border-desk-teal focus:bg-desk-surface"
           />
         </label>
 
         {!hasApiKey ? (
-          <p className="rounded border border-desk-amber/30 bg-desk-amber-soft px-2.5 py-1.5 text-[11px] leading-5 text-desk-amber">
+          <p className="rounded-xl border border-desk-amber/30 bg-desk-amber-soft px-3 py-2 text-[11.5px] leading-5 text-desk-amber">
             Kotana 仍会运行；没配置 API Key 前，派活与记忆不可用，填好后保存即可。
           </p>
         ) : null}
 
-        <p className="text-[11px] leading-5 text-desk-muted">
+        <p className="text-[11.5px] leading-5 text-desk-muted">
           留空模型与 Base URL 时使用模型服务的默认值。保存后启动器会自动重启 Kotana 主程序，
           新配置无需手动重启即可生效。
         </p>
       </div>
 
-      <footer className="flex items-center gap-2 border-t border-desk-line px-4 py-2.5">
+      <footer className="flex flex-wrap items-center gap-2.5 border-t border-desk-line bg-desk-surface-2/60 px-4 py-3">
         <button
           type="button"
           disabled={busy}
           onClick={onSave}
-          className="flex h-8 items-center gap-1.5 rounded bg-desk-teal px-3 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+          className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-desk-teal px-3.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
         >
           <Save className="size-3.5" aria-hidden="true" />
           保存设置
         </button>
-        <span className="text-[11px] text-desk-muted">API Key 保存在 Windows 凭据管理器。</span>
+        <span className="text-[11.5px] text-desk-muted">
+          API Key 保存在 Windows 凭据管理器。
+        </span>
       </footer>
     </section>
   );
@@ -636,32 +733,41 @@ export function SettingsFormCard({
 function RuntimeActionsCard({
   running,
   busy,
+  confirmQuitOpen,
   onStart,
   onStop,
   onRestart,
   onOpenConsole,
-  onQuit,
+  onRequestQuit,
+  onCancelQuit,
+  onConfirmQuit,
 }: {
   running: boolean;
   busy: string | null;
+  confirmQuitOpen: boolean;
   onStart: () => void;
   onStop: () => void;
   onRestart: () => void;
   onOpenConsole: () => void;
-  onQuit: () => void;
+  onRequestQuit: () => void;
+  onCancelQuit: () => void;
+  onConfirmQuit: () => void;
 }) {
   return (
-    <section className="rounded-md border border-desk-line bg-white">
-      <header className="border-b border-desk-line px-4 py-2.5">
-        <h2 className="text-[12.5px] font-semibold">Kotana 主程序</h2>
+    <section
+      className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
+    >
+      <header className="border-b border-desk-line bg-desk-surface-2 px-4 py-3">
+        <h2 className="text-[13px] font-semibold text-desk-ink">Kotana 主程序</h2>
       </header>
 
-      <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2 px-4 py-3.5">
         <button
           type="button"
           disabled={busy !== null || running}
           onClick={onStart}
-          className="flex h-8 items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+          className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
         >
           <Play className="size-3.5" aria-hidden="true" />
           启动
@@ -670,7 +776,7 @@ function RuntimeActionsCard({
           type="button"
           disabled={busy !== null || !running}
           onClick={onStop}
-          className="flex h-8 items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+          className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
         >
           <Square className="size-3.5" aria-hidden="true" />
           停止
@@ -679,7 +785,7 @@ function RuntimeActionsCard({
           type="button"
           disabled={busy !== null}
           onClick={onRestart}
-          className="flex h-8 items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+          className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
         >
           <RefreshCw className="size-3.5" aria-hidden="true" />
           重启
@@ -688,24 +794,63 @@ function RuntimeActionsCard({
           type="button"
           disabled={busy !== null}
           onClick={onOpenConsole}
-          className="flex h-8 items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+          className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
         >
           打开值班台
         </button>
         <button
           type="button"
           disabled={busy !== null}
-          onClick={onQuit}
-          className="ml-auto flex h-8 items-center gap-1.5 rounded border border-desk-red/30 px-3 text-[12px] text-desk-red transition-colors hover:bg-desk-red-soft disabled:opacity-50"
+          onClick={onRequestQuit}
+          className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-red/40 bg-desk-surface px-3 text-[12px] font-medium text-desk-red transition-colors hover:bg-desk-red-soft disabled:opacity-50"
         >
           <Power className="size-3.5" aria-hidden="true" />
           退出 Kotana
         </button>
       </div>
 
+      {confirmQuitOpen ? (
+        <div
+          role="alertdialog"
+          aria-label="确认退出 Kotana"
+          className="border-t border-desk-red/30 bg-desk-red-soft px-4 py-3 text-[12px]"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle
+              className="mt-0.5 size-4 shrink-0 text-desk-red"
+              aria-hidden="true"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="font-semibold text-desk-red">确认退出 Kotana？</p>
+              <p className="mt-1 text-[11.5px] leading-5 text-desk-ink-2">
+                退出会停止 Kotana 主程序、QQ 通道、桌宠与当前值班台。
+              </p>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={onConfirmQuit}
+                  className="rounded-lg bg-desk-red px-3 py-1 text-[11.5px] font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                >
+                  确认退出
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={onCancelQuit}
+                  className="rounded-lg border border-desk-line-2 bg-desk-surface px-3 py-1 text-[11.5px] font-medium text-desk-ink-2 transition hover:text-desk-ink disabled:opacity-50"
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {busy ? (
-        <p className="flex items-center gap-2 border-t border-desk-line px-4 py-2 text-[11px] text-desk-muted">
-          <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+        <p className="flex items-center gap-2 border-t border-desk-line px-4 py-2.5 text-[11.5px] text-desk-muted">
+          <Loader2 className="size-3.5 animate-spin text-desk-teal" aria-hidden="true" />
           {busy}…
         </p>
       ) : null}
@@ -730,36 +875,39 @@ function AutostartCard({
   onToggle: (enabled: boolean) => void;
 }) {
   return (
-    <section className="rounded-md border border-desk-line bg-white">
-      <header className="border-b border-desk-line px-4 py-2.5">
-        <h2 className="text-[12.5px] font-semibold">Kotana 开机自启</h2>
+    <section
+      className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
+    >
+      <header className="border-b border-desk-line bg-desk-surface-2 px-4 py-3">
+        <h2 className="text-[13px] font-semibold text-desk-ink">Kotana 开机自启</h2>
       </header>
-      <div className="space-y-3 px-4 py-3">
+      <div className="space-y-3 px-4 py-3.5">
         <p className="text-[12px] leading-5 text-desk-ink-2">
           使用当前 Windows 用户的启动项，不需要管理员权限。启动器会在用户登录时启动，主程序和桌宠仍按各自设置运行。
         </p>
         {!supported ? (
-          <p className="text-[11px] leading-5 text-desk-muted">
+          <p className="text-[11.5px] leading-5 text-desk-muted">
             当前是仓库开发环境，为避免污染开发机，不提供开机自启写入；便携包启动器可开启此功能。
           </p>
         ) : null}
         {supported && conflict ? (
-          <p className="text-[11px] leading-5 text-desk-red">
+          <p className="rounded-xl border border-desk-red/30 bg-desk-red-soft px-3 py-2 text-[11.5px] leading-5 text-desk-red">
             检测到同名启动项指向其它程序。为避免覆盖或误删，Kotana 不会修改它；请先在 Windows 启动应用设置中处理冲突。
           </p>
         ) : null}
         {supported && configured && !enabled && !conflict ? (
-          <p className="text-[11px] leading-5 text-desk-muted">
+          <p className="text-[11.5px] leading-5 text-desk-muted">
             检测到旧的 Kotana 启动器路径。开启后会迁移到当前启动器路径。
           </p>
         ) : null}
-        <label className="flex h-8 w-fit cursor-pointer items-center gap-2 rounded border border-desk-line px-3 text-[12px]">
+        <label className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-xl border border-desk-line-2 bg-desk-surface-2 px-3 text-[12px] text-desk-ink">
           <input
             type="checkbox"
             checked={enabled}
             disabled={busy || !supported || conflict}
             onChange={(event) => onToggle(event.target.checked)}
-            className="size-3.5 accent-desk-ink"
+            className="size-3.5 accent-desk-teal"
           />
           随 Windows 登录启动 Kotana
         </label>
@@ -767,6 +915,7 @@ function AutostartCard({
     </section>
   );
 }
+
 /** 桌宠开关。 */
 function PetCard({
   autostart,
@@ -784,21 +933,24 @@ function PetCard({
   onToggleAutostart: (enabled: boolean) => void;
 }) {
   return (
-    <section className="rounded-md border border-desk-line bg-white">
-      <header className="flex items-center gap-2 border-b border-desk-line px-4 py-2.5">
-        <h2 className="text-[12.5px] font-semibold">桌宠</h2>
-        <span className="ml-auto text-[11px] text-desk-muted">
+    <section
+      className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
+    >
+      <header className="flex items-center gap-2 border-b border-desk-line bg-desk-surface-2 px-4 py-3">
+        <h2 className="text-[13px] font-semibold text-desk-ink">桌宠</h2>
+        <span className="ml-auto text-[11.5px] text-desk-muted">
           {running ? "运行中" : "已停止"}
         </span>
       </header>
 
-      <div className="space-y-3 px-4 py-3">
+      <div className="space-y-3 px-4 py-3.5">
         <p className="text-[12px] leading-5 text-desk-ink-2">
-          <b className="font-semibold">定位：</b>
+          <b className="font-semibold text-desk-ink">定位：</b>
           桌宠是 Kotana 的桌面入口和状态指示，不是另一个助手，也不持有会话。
           对话与任务始终在 Kotana 主程序里，值班台只是查看窗口；关闭桌宠不会中断任务、QQ 或主程序。
         </p>
-        <p className="text-[12px] leading-5 text-desk-muted">
+        <p className="text-[11.5px] leading-5 text-desk-muted">
           「本次运行」只影响当前 Kotana 进程里的这个入口；「随 Kotana 启动」决定下次启动是否自动拉起。
           桌宠不再显示自己的系统托盘图标，统一由 Kotana 托盘管理。
         </p>
@@ -807,9 +959,13 @@ function PetCard({
           <button
             type="button"
             disabled={busy || !runtimeRunning}
-            title={runtimeRunning ? undefined : "Kotana 主程序未运行，无法操作本次运行的桌宠"}
+            title={
+              runtimeRunning
+                ? undefined
+                : "Kotana 主程序未运行，无法操作本次运行的桌宠"
+            }
             onClick={() => onToggleSession(!running)}
-            className="flex h-8 items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
           >
             {running ? (
               <Square className="size-3.5" aria-hidden="true" />
@@ -819,13 +975,13 @@ function PetCard({
             {running ? "关闭桌宠（本次运行）" : "启动桌宠（本次运行）"}
           </button>
 
-          <label className="flex h-8 cursor-pointer items-center gap-2 rounded border border-desk-line px-3 text-[12px]">
+          <label className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-xl border border-desk-line-2 bg-desk-surface-2 px-3 text-[12px] text-desk-ink">
             <input
               type="checkbox"
               checked={autostart}
               disabled={busy}
               onChange={(event) => onToggleAutostart(event.target.checked)}
-              className="size-3.5 accent-desk-ink"
+              className="size-3.5 accent-desk-teal"
             />
             随 Kotana 启动
           </label>
@@ -848,15 +1004,18 @@ function QqCard({
   onBind: () => void;
 }) {
   return (
-    <section className="rounded-md border border-desk-line bg-white">
-      <header className="flex items-center gap-2 border-b border-desk-line px-4 py-2.5">
-        <h2 className="text-[12.5px] font-semibold">QQ 通道</h2>
-        <span className="ml-auto text-[11px] text-desk-muted">
+    <section
+      className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
+    >
+      <header className="flex items-center gap-2 border-b border-desk-line bg-desk-surface-2 px-4 py-3">
+        <h2 className="text-[13px] font-semibold text-desk-ink">QQ 通道</h2>
+        <span className="ml-auto text-[11.5px] text-desk-muted">
           {bound ? "已绑定" : "未绑定"}
         </span>
       </header>
 
-      <div className="flex flex-wrap items-start gap-4 px-4 py-3">
+      <div className="flex flex-wrap items-start gap-4 px-4 py-3.5">
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <p className="text-[12px] leading-5 text-desk-muted">
             扫码绑定后，QQ 私聊由 Kotana 接管。二维码只在本机值班台显示。
@@ -865,17 +1024,17 @@ function QqCard({
             type="button"
             disabled={busy}
             onClick={onBind}
-            className="flex h-8 w-fit items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+            className="inline-flex h-8 w-fit items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
           >
             <QrCode className="size-3.5" aria-hidden="true" />
             开始扫码绑定
           </button>
-          <p className="text-[11px] leading-5 text-desk-muted">{qqStateText(qq)}</p>
+          <p className="text-[11.5px] leading-5 text-desk-muted">{qqStateText(qq)}</p>
         </div>
 
         {qq.state === "qr" ? (
-          <div className="size-[168px] shrink-0 rounded border border-desk-line bg-white p-2">
-            {/* 通过 <img> data URL 隔离渲染 SVG，杜绝高权限 WebView 内执行任意脚本。 */}
+          <div className="size-[168px] shrink-0 rounded-xl border border-desk-line bg-white p-2">
+            {/* 通过 <img> data URL 隔离渲染 SVG，杜绝高权限 WebView 内执行任意脚本；白底保证深色主题下可扫码。 */}
             <img
               src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qq.qrSvg)}`}
               alt="QQ 绑定二维码"

@@ -204,6 +204,70 @@ export function describeOrderProgress(order: DeskOrder): string {
   return "还没有进度说明。";
 }
 
+/** 工单列表的状态筛选。 */
+export type OrderFilter = "all" | "active" | "approval" | "done" | "failed";
+
+/** 按状态和关键词筛选工单。 */
+export function filterOrders(
+  orders: readonly DeskOrder[],
+  filter: OrderFilter,
+  query = "",
+): readonly DeskOrder[] {
+  const byStatus =
+    filter === "all"
+      ? orders
+      : orders.filter(
+          (order) => order.tone === (filter === "active" ? "running" : filter),
+        );
+
+  const keyword = query.trim().toLowerCase();
+  if (!keyword) return byStatus;
+
+  return byStatus.filter((order) => {
+    const haystack = [
+      order.title,
+      order.agent ?? "",
+      order.role ?? "",
+      order.capabilityLabel ?? "",
+      order.dispatchId ?? "",
+      order.id,
+      order.detail ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(keyword);
+  });
+}
+
+/** 从筛选结果中解析当前应展示的工单；不在筛选结果内时回退到第一条或 null。 */
+export function resolveSelectedOrder(
+  filtered: readonly DeskOrder[],
+  selectedId: string | null,
+): DeskOrder | null {
+  return filtered.find((order) => order.id === selectedId) ?? filtered[0] ?? null;
+}
+
+/** 只有非终态且未处于取消中的派活可以取消。 */
+export function canCancelOrder(order: DeskOrder): boolean {
+  return (
+    order.status !== null &&
+    order.status !== "completed" &&
+    order.status !== "failed" &&
+    order.status !== "timed-out" &&
+    order.status !== "cancelled" &&
+    order.status !== "cancellation-requested"
+  );
+}
+
+/** 只有失败、超时或已取消的派活可以重试。 */
+export function canRetryOrder(order: DeskOrder): boolean {
+  return (
+    order.status === "failed" ||
+    order.status === "timed-out" ||
+    order.status === "cancelled"
+  );
+}
+
 /** 工单耗时的展示文本。 */
 export function orderDuration(order: DeskOrder): string {
   if (order.durationMs !== null) return formatDuration(order.durationMs);

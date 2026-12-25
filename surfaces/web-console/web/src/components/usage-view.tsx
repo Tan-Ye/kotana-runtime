@@ -1,6 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Download, Loader2, RefreshCw, Trash2 } from "lucide-react";
-import { EmptyState, NoticeBanner, PanelHead, StatusChip } from "@/components/desk-ui";
+import {
+  EmptyState,
+  NoticeBanner,
+  PanelHead,
+  StatusChip,
+} from "@/components/desk-ui";
 import { PageHeader } from "@/components/page-header";
 import { formatDuration } from "@/lib/format";
 import type {
@@ -99,7 +104,8 @@ export function UsageView({
       link.href = url;
       link.download = result.fileName;
       link.click();
-      URL.revokeObjectURL(url);
+      // 延迟释放对象 URL，避免下载流尚未读取就被回收。
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
       setNotice(`已导出 ${result.recordCount} 条记录：${result.fileName}`);
     } catch (error) {
       setActionError(describe(error));
@@ -210,7 +216,7 @@ export function UsageView({
               aria-label="导出天数"
               value={exportDays}
               onChange={(event) => setExportDays(Number(event.target.value))}
-              className="h-7 rounded border border-desk-line bg-white px-1.5 text-[11px] text-desk-ink-2"
+              className="h-8 rounded-xl border border-desk-line bg-desk-surface px-2.5 text-[12px] text-desk-ink outline-none focus:border-desk-teal"
             >
               <option value={7}>近 7 天</option>
               <option value={30}>近 30 天</option>
@@ -219,12 +225,12 @@ export function UsageView({
               type="button"
               onClick={() => void exportUsage()}
               disabled={exporting}
-              className="flex items-center gap-1 rounded border border-desk-line bg-white px-2.5 py-1 text-[11px] text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
             >
               {exporting ? (
-                <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <Download className="size-3" aria-hidden="true" />
+                <Download className="size-3.5" aria-hidden="true" />
               )}
               导出
             </button>
@@ -232,12 +238,12 @@ export function UsageView({
               type="button"
               onClick={() => void refresh()}
               disabled={refreshing}
-              className="flex items-center gap-1 rounded border border-desk-teal px-2.5 py-1 text-[11px] font-semibold text-desk-teal transition-colors hover:bg-desk-teal hover:text-white disabled:opacity-50"
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-teal bg-desk-teal-soft px-3 text-[12px] font-semibold text-desk-teal transition-colors hover:bg-desk-teal hover:text-white disabled:opacity-50"
             >
               {refreshing ? (
-                <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <RefreshCw className="size-3" aria-hidden="true" />
+                <RefreshCw className="size-3.5" aria-hidden="true" />
               )}
               刷新
             </button>
@@ -246,9 +252,16 @@ export function UsageView({
         meta={
           usage ? (
             <>
-              <span>近 7 天调用 {usage.last7Days.totals.modelCalls.toLocaleString("zh-CN")} 次</span>
-              <span>近 7 天 token {formatTokens(usage.last7Days.totals.totalTokens)}</span>
-              {usage.pricing.currency ? <span>币种 {usage.pricing.currency}</span> : null}
+              <span>
+                近 7 天调用{" "}
+                {usage.last7Days.totals.modelCalls.toLocaleString("zh-CN")} 次
+              </span>
+              <span>
+                近 7 天 token {formatTokens(usage.last7Days.totals.totalTokens)}
+              </span>
+              {usage.pricing.currency ? (
+                <span>币种 {usage.pricing.currency}</span>
+              ) : null}
             </>
           ) : undefined
         }
@@ -258,20 +271,26 @@ export function UsageView({
       {notice ? <NoticeBanner tone="success">{notice}</NoticeBanner> : null}
 
       {usage === null ? (
-        <div className="flex flex-1 items-center justify-center rounded-[10px] border border-desk-line bg-desk-surface">
+        <div
+          className="flex flex-1 items-center justify-center rounded-2xl border border-desk-line bg-desk-surface"
+          style={{ boxShadow: "var(--k-shadow-sm)" }}
+        >
           <EmptyState
             title="还没有用量记录"
             hint="发起一次对话或派一次活，这里就会显示真实的调用次数、token 与执行者分布。"
           />
         </div>
       ) : (
-        <div className="flex flex-col gap-3.5">
-          <div className="grid gap-3.5 lg:grid-cols-2">
+        <div className="flex flex-col gap-4">
+          <div className="grid gap-4 lg:grid-cols-2">
             <WindowCard title="今日" window={usage.today} />
             <WindowCard title="近 7 天" window={usage.last7Days} />
           </div>
 
-          <section className="rounded-[10px] border border-desk-line bg-desk-surface shadow-[0_1px_2px_rgba(21,26,24,.04),0_14px_34px_rgba(21,26,24,.06)]">
+          <section
+            className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+            style={{ boxShadow: "var(--k-shadow-sm)" }}
+          >
             <PanelHead
               title="按渠道"
               hint="模型调用次数与 token；「缺少用量」表示模型服务没有返回 token"
@@ -286,7 +305,10 @@ export function UsageView({
             )}
           </section>
 
-          <section className="rounded-[10px] border border-desk-line bg-desk-surface shadow-[0_1px_2px_rgba(21,26,24,.04),0_14px_34px_rgba(21,26,24,.06)]">
+          <section
+            className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+            style={{ boxShadow: "var(--k-shadow-sm)" }}
+          >
             <PanelHead title="按模型" hint="模型单价来自下方配置；没有单价时费用留空" />
             {usage.last7Days.byModel.length === 0 ? (
               <EmptyState
@@ -301,7 +323,10 @@ export function UsageView({
             )}
           </section>
 
-          <section className="rounded-[10px] border border-desk-line bg-desk-surface shadow-[0_1px_2px_rgba(21,26,24,.04),0_14px_34px_rgba(21,26,24,.06)]">
+          <section
+            className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+            style={{ boxShadow: "var(--k-shadow-sm)" }}
+          >
             <PanelHead title="按执行者" hint="派活次数、耗时与改用备用执行者的次数" />
             {usage.last7Days.byAgent.length === 0 ? (
               <EmptyState
@@ -354,7 +379,10 @@ function WindowCard({
   const { totals, cost } = window;
 
   return (
-    <section className="rounded-[10px] border border-desk-line bg-desk-surface shadow-[0_1px_2px_rgba(21,26,24,.04),0_14px_34px_rgba(21,26,24,.06)]">
+    <section
+      className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
+    >
       <PanelHead title={title} hint={windowLabel(window)} />
       <div className="grid grid-cols-2 gap-px bg-desk-line sm:grid-cols-4">
         <Metric label="模型调用" value={`${totals.modelCalls} 次`} />
@@ -366,12 +394,12 @@ function WindowCard({
           tone={totals.degradedDispatches > 0 ? "warn" : undefined}
         />
       </div>
-      <div className="border-t border-desk-line px-3.5 py-2.5">
+      <div className="border-t border-desk-line px-4 py-3">
         <CostLine cost={cost} />
         {totals.unknownUsageCalls > 0 || totals.partialUsageCalls > 0 ? (
-          <p className="mt-1 text-[11px] text-desk-amber">
-            {totals.unknownUsageCalls} 次没有用量记录，{totals.partialUsageCalls} 次用量不完整；
-            这些调用不计入 token 总量。
+          <p className="mt-1 text-[11.5px] text-desk-amber">
+            {totals.unknownUsageCalls} 次没有用量记录，{totals.partialUsageCalls}{" "}
+            次用量不完整；这些调用不计入 token 总量。
           </p>
         ) : null}
       </div>
@@ -383,8 +411,11 @@ function WindowCard({
 function CostLine({ cost }: { cost: UsageCostView }) {
   if (cost.available && cost.amount !== null) {
     return (
-      <p className="text-[12px] text-desk-ink">
-        费用 <b className="font-mono text-[13px]">{formatAmount(cost.amount, cost.currency)}</b>
+      <p className="text-[12.5px] text-desk-ink">
+        费用{" "}
+        <b className="font-mono text-[14px]">
+          {formatAmount(cost.amount, cost.currency)}
+        </b>
       </p>
     );
   }
@@ -395,8 +426,8 @@ function CostLine({ cost }: { cost: UsageCostView }) {
     <p
       className={
         empty
-          ? "text-[11.5px] leading-5 text-desk-muted"
-          : "text-[11.5px] leading-5 text-[#7a4a0c]"
+          ? "text-[12px] leading-5 text-desk-muted"
+          : "text-[12px] leading-5 text-desk-amber"
       }
     >
       {empty
@@ -409,9 +440,9 @@ function CostLine({ cost }: { cost: UsageCostView }) {
 function ChannelTable({ rows }: { rows: readonly UsageChannelRow[] }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[520px] border-collapse text-[11.5px]">
+      <table className="w-full min-w-[520px] border-collapse text-[12px]">
         <thead>
-          <tr className="border-b border-desk-line text-left text-[10.5px] text-desk-muted">
+          <tr className="border-b border-desk-line bg-desk-surface-3 text-left text-[11px] text-desk-muted">
             <Th>渠道</Th>
             <Th right>调用</Th>
             <Th right>输入 token</Th>
@@ -422,7 +453,10 @@ function ChannelTable({ rows }: { rows: readonly UsageChannelRow[] }) {
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.channel} className="border-b border-desk-line/70 last:border-b-0">
+            <tr
+              key={row.channel}
+              className="border-b border-desk-line/70 transition-colors last:border-b-0 hover:bg-desk-surface-2"
+            >
               <Td>{CHANNEL_LABELS[row.channel] ?? row.channel}</Td>
               <Td right>{row.calls}</Td>
               <Td right>{formatTokens(row.promptTokens)}</Td>
@@ -448,9 +482,9 @@ function ModelTable({
 }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[560px] border-collapse text-[11.5px]">
+      <table className="w-full min-w-[560px] border-collapse text-[12px]">
         <thead>
-          <tr className="border-b border-desk-line text-left text-[10.5px] text-desk-muted">
+          <tr className="border-b border-desk-line bg-desk-surface-3 text-left text-[11px] text-desk-muted">
             <Th>模型</Th>
             <Th right>调用</Th>
             <Th right>输入 token</Th>
@@ -462,7 +496,10 @@ function ModelTable({
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.model} className="border-b border-desk-line/70 last:border-b-0">
+            <tr
+              key={row.model}
+              className="border-b border-desk-line/70 transition-colors last:border-b-0 hover:bg-desk-surface-2"
+            >
               <Td>{row.model}</Td>
               <Td right>{row.calls}</Td>
               <Td right>{formatTokens(row.promptTokens)}</Td>
@@ -471,7 +508,9 @@ function ModelTable({
               <Td right tone={row.unknownUsageCalls > 0 ? "warn" : undefined}>
                 {row.unknownUsageCalls}
               </Td>
-              <Td right>{row.cost === null ? "—" : formatAmount(row.cost, currency)}</Td>
+              <Td right>
+                {row.cost === null ? "—" : formatAmount(row.cost, currency)}
+              </Td>
             </tr>
           ))}
         </tbody>
@@ -483,9 +522,9 @@ function ModelTable({
 function AgentTable({ rows }: { rows: readonly UsageAgentRow[] }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[560px] border-collapse text-[11.5px]">
+      <table className="w-full min-w-[560px] border-collapse text-[12px]">
         <thead>
-          <tr className="border-b border-desk-line text-left text-[10.5px] text-desk-muted">
+          <tr className="border-b border-desk-line bg-desk-surface-3 text-left text-[11px] text-desk-muted">
             <Th>执行者</Th>
             <Th right>派活</Th>
             <Th right>总耗时</Th>
@@ -496,17 +535,24 @@ function AgentTable({ rows }: { rows: readonly UsageAgentRow[] }) {
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.agentId} className="border-b border-desk-line/70 last:border-b-0">
+            <tr
+              key={row.agentId}
+              className="border-b border-desk-line/70 transition-colors last:border-b-0 hover:bg-desk-surface-2"
+            >
               <Td>
                 {row.agentName ?? row.agentId}
                 {row.agentName ? (
-                  <span className="ml-1 text-[10px] text-desk-muted">{row.agentId}</span>
+                  <span className="ml-1.5 font-mono text-[10.5px] text-desk-muted">
+                    {row.agentId}
+                  </span>
                 ) : null}
               </Td>
               <Td right>{row.dispatches}</Td>
               <Td right>{formatDuration(row.durationMs)}</Td>
               <Td right>{row.completed}</Td>
-              <Td right tone={row.failed > 0 ? "warn" : undefined}>{row.failed}</Td>
+              <Td right tone={row.failed > 0 ? "warn" : undefined}>
+                {row.failed}
+              </Td>
               <Td right tone={row.degradedDispatches > 0 ? "warn" : undefined}>
                 {row.degradedDispatches}
               </Td>
@@ -547,7 +593,10 @@ function PricingPanel({
   const entries = Object.entries(drafts);
 
   return (
-    <section className="rounded-[10px] border border-desk-line bg-desk-surface shadow-[0_1px_2px_rgba(21,26,24,.04),0_14px_34px_rgba(21,26,24,.06)]">
+    <section
+      className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
+    >
       <PanelHead
         title="模型单价"
         hint="按每百万 token 计价；未配置单价的模型不会给金额"
@@ -556,98 +605,115 @@ function PricingPanel({
             type="button"
             onClick={onSave}
             disabled={saving}
-            className="rounded border border-desk-teal px-2 py-0.5 text-[10.5px] font-semibold text-desk-teal transition-colors hover:bg-desk-teal hover:text-white disabled:opacity-50"
+            className="rounded-lg border border-desk-teal bg-desk-teal-soft px-2.5 py-1 text-[11px] font-semibold text-desk-teal transition-colors hover:bg-desk-teal hover:text-white disabled:opacity-50"
           >
             {saving ? "保存中…" : "保存单价"}
           </button>
         }
       />
-      <div className="flex flex-wrap items-end gap-2 border-b border-desk-line px-3.5 py-2.5 text-[11px]">
+      <div className="flex flex-wrap items-end gap-3 border-b border-desk-line px-4 py-3 text-[11.5px]">
         <label className="flex flex-col gap-1 text-desk-muted">
           币种
           <input
             value={currency}
             onChange={(event) => onChangeCurrency(event.target.value)}
-            className="h-7 w-20 rounded border border-desk-line bg-white px-2 font-mono text-[11px] text-desk-ink"
+            className="h-8 w-24 rounded-xl border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[11.5px] text-desk-ink outline-none focus:border-desk-teal focus:bg-desk-surface"
           />
         </label>
-        <span className="pb-1.5 text-[10.5px] text-desk-muted">
-          {pricing === null ? "单价读取中…" : `当前已配置 ${Object.keys(pricing.models).length} 个模型`}
+        <span className="pb-1.5 text-[11.5px] text-desk-muted">
+          {pricing === null
+            ? "单价读取中…"
+            : `当前已配置 ${Object.keys(pricing.models).length} 个模型`}
         </span>
       </div>
 
       <div className="divide-y divide-desk-line/70">
         {entries.length === 0 ? (
-          <p className="px-3.5 py-3 text-[11.5px] text-desk-muted">
+          <p className="px-4 py-3.5 text-[12px] text-desk-muted">
             还没有配置模型单价；只展示 token 与次数，不展示金额。在下方填好单价并保存即可。
           </p>
         ) : (
           entries.map(([name, draft]) => (
-            <div key={name} className="flex flex-wrap items-end gap-2 px-3.5 py-2">
-              <span className="min-w-[160px] flex-1 text-[11.5px] font-medium">{name}</span>
-              <label className="flex flex-col gap-0.5 text-[10px] text-desk-muted">
+            <div
+              key={name}
+              className="flex flex-wrap items-end gap-2.5 px-4 py-2.5"
+            >
+              <span className="min-w-[160px] flex-1 font-mono text-[12px] font-medium text-desk-ink">
+                {name}
+              </span>
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-desk-muted">
                 输入 / 百万
                 <input
                   inputMode="decimal"
                   value={draft.input}
-                  onChange={(event) => onChangeDraft(name, "input", event.target.value)}
-                  className="h-7 w-24 rounded border border-desk-line bg-white px-2 font-mono text-[11px]"
+                  onChange={(event) =>
+                    onChangeDraft(name, "input", event.target.value)
+                  }
+                  className="h-8 w-24 rounded-xl border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[11.5px] text-desk-ink outline-none focus:border-desk-teal focus:bg-desk-surface"
                 />
               </label>
-              <label className="flex flex-col gap-0.5 text-[10px] text-desk-muted">
+              <label className="flex flex-col gap-0.5 text-[10.5px] text-desk-muted">
                 输出 / 百万
                 <input
                   inputMode="decimal"
                   value={draft.output}
-                  onChange={(event) => onChangeDraft(name, "output", event.target.value)}
-                  className="h-7 w-24 rounded border border-desk-line bg-white px-2 font-mono text-[11px]"
+                  onChange={(event) =>
+                    onChangeDraft(name, "output", event.target.value)
+                  }
+                  className="h-8 w-24 rounded-xl border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[11.5px] text-desk-ink outline-none focus:border-desk-teal focus:bg-desk-surface"
                 />
               </label>
               <button
                 type="button"
                 aria-label={`删除 ${name} 的单价`}
                 onClick={() => onRemove(name)}
-                className="mb-0.5 rounded border border-desk-line p-1 text-desk-muted transition-colors hover:border-desk-red hover:text-desk-red"
+                className="mb-0.5 grid size-8 place-items-center rounded-xl border border-desk-line bg-desk-surface text-desk-muted transition-colors hover:border-desk-red hover:text-desk-red"
               >
-                <Trash2 className="size-3" aria-hidden="true" />
+                <Trash2 className="size-3.5" aria-hidden="true" />
               </button>
             </div>
           ))
         )}
       </div>
 
-      <div className="flex flex-wrap items-end gap-2 border-t border-desk-line px-3.5 py-2.5">
-        <label className="flex flex-col gap-0.5 text-[10px] text-desk-muted">
+      <div className="flex flex-wrap items-end gap-2.5 border-t border-desk-line bg-desk-surface-2/50 px-4 py-3">
+        <label className="flex flex-col gap-0.5 text-[10.5px] text-desk-muted">
           模型名
           <input
             value={newModel.name}
-            onChange={(event) => onChangeNewModel({ ...newModel, name: event.target.value })}
+            onChange={(event) =>
+              onChangeNewModel({ ...newModel, name: event.target.value })
+            }
             placeholder="deepseek-chat"
-            className="h-7 w-44 rounded border border-desk-line bg-white px-2 font-mono text-[11px]"
+            className="h-8 w-44 rounded-xl border border-desk-line bg-desk-surface px-2.5 font-mono text-[11.5px] text-desk-ink outline-none placeholder:text-desk-muted focus:border-desk-teal"
           />
         </label>
-        <label className="flex flex-col gap-0.5 text-[10px] text-desk-muted">
+        <label className="flex flex-col gap-0.5 text-[10.5px] text-desk-muted">
           输入 / 百万
           <input
             inputMode="decimal"
             value={newModel.input}
-            onChange={(event) => onChangeNewModel({ ...newModel, input: event.target.value })}
-            className="h-7 w-24 rounded border border-desk-line bg-white px-2 font-mono text-[11px]"
+            onChange={(event) =>
+              onChangeNewModel({ ...newModel, input: event.target.value })
+            }
+            className="h-8 w-24 rounded-xl border border-desk-line bg-desk-surface px-2.5 font-mono text-[11.5px] text-desk-ink outline-none focus:border-desk-teal"
           />
         </label>
-        <label className="flex flex-col gap-0.5 text-[10px] text-desk-muted">
+        <label className="flex flex-col gap-0.5 text-[10.5px] text-desk-muted">
           输出 / 百万
           <input
             inputMode="decimal"
             value={newModel.output}
-            onChange={(event) => onChangeNewModel({ ...newModel, output: event.target.value })}
-            className="h-7 w-24 rounded border border-desk-line bg-white px-2 font-mono text-[11px]"
+            onChange={(event) =>
+              onChangeNewModel({ ...newModel, output: event.target.value })
+            }
+            className="h-8 w-24 rounded-xl border border-desk-line bg-desk-surface px-2.5 font-mono text-[11.5px] text-desk-ink outline-none focus:border-desk-teal"
           />
         </label>
         <button
           type="button"
           onClick={onAdd}
-          className="h-7 rounded border border-desk-line px-2.5 text-[11px] text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal"
+          className="h-8 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal"
         >
           添加模型
         </button>
@@ -666,13 +732,13 @@ function Metric({
   tone?: "warn";
 }) {
   return (
-    <div className="bg-desk-surface px-3.5 py-2.5">
-      <p className="text-[10.5px] text-desk-muted">{label}</p>
+    <div className="bg-desk-surface px-4 py-3">
+      <p className="text-[11px] text-desk-muted">{label}</p>
       <p
         className={
           tone === "warn"
-            ? "mt-0.5 font-mono text-[13px] text-desk-amber"
-            : "mt-0.5 font-mono text-[13px] text-desk-ink"
+            ? "mt-0.5 font-mono text-[14px] font-semibold text-desk-amber"
+            : "mt-0.5 font-mono text-[14px] font-semibold text-desk-ink"
         }
       >
         {value}
@@ -689,7 +755,13 @@ function Th({
   right?: boolean;
 }) {
   return (
-    <th className={right ? "px-3.5 py-1.5 text-right font-normal" : "px-3.5 py-1.5 font-normal"}>
+    <th
+      className={
+        right
+          ? "px-4 py-2 text-right font-medium"
+          : "px-4 py-2 font-medium"
+      }
+    >
       {children}
     </th>
   );
@@ -707,7 +779,7 @@ function Td({
   return (
     <td
       className={[
-        "px-3.5 py-1.5",
+        "px-4 py-2 text-desk-ink-2",
         right ? "text-right font-mono" : "",
         tone === "warn" ? "text-desk-amber" : "",
       ].join(" ")}

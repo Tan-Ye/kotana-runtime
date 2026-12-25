@@ -31,13 +31,13 @@ export function PageHeader({
     <header className="mb-4 flex flex-col gap-2">
       <div className="min-w-0">
         {group ? (
-          <p className="text-[10.5px] tracking-[.18em] text-[#6b7280]">{group}</p>
+          <p className="text-[11px] font-medium tracking-[.16em] text-desk-muted">{group}</p>
         ) : null}
-        <h1 className="mt-0.5 text-[22px] font-semibold leading-[1.25] tracking-[-.02em] max-[760px]:text-[19px]">
+        <h1 className="mt-0.5 text-[22px] font-semibold leading-[1.25] tracking-[-.02em] text-desk-ink max-[760px]:text-[19px]">
           {title}
         </h1>
         {summary ? (
-          <p className="mt-1 max-w-[72ch] text-[11.5px] leading-5 text-desk-muted">
+          <p className="mt-1 max-w-[72ch] text-[12px] leading-5 text-desk-muted">
             {summary}
           </p>
         ) : null}
@@ -60,5 +60,5 @@ export function PageHeader({
 
 /** 页头里的次要信息分隔符。 */
 export function MetaDot() {
-  return <span aria-hidden="true" className="text-[#c2c9d6]">·</span>;
+  return <span aria-hidden="true" className="text-desk-line-2">·</span>;
 }

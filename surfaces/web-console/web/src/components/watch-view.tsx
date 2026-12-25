@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Loader2, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
+import {
+  AlertTriangle,
+  Loader2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Trash2,
+} from "lucide-react";
 import type {
   WatchRuleInput,
   WatchStatus,
@@ -8,10 +16,15 @@ import type {
 } from "@/lib/types";
 import type { KotanaStore } from "@/lib/store";
 import { formatShortDateTime } from "@/lib/format";
-import { EmptyState, NoticeBanner, StateView, StatusChip } from "@/components/desk-ui";
+import {
+  EmptyState,
+  NoticeBanner,
+  StateView,
+  StatusChip,
+} from "@/components/desk-ui";
 import { PageHeader } from "@/components/page-header";
 
-/** 编辑中的规则；key 只用于 React 列表，不发送给 Runtime。 */
+/** 编辑中的规则；key 只用于 React 列表，不发送给主程序。 */
 type DraftRule = WatchRuleInput & { readonly key: string };
 
 /** 状态徽章的配色。 */
@@ -38,6 +51,14 @@ const STATUS_LABEL: Record<WatchTriggerStatus, string> = {
   "needs-approval": "等待审批",
 };
 
+/** 模板可用占位符。 */
+const TEMPLATE_TOKENS = [
+  "{{fileName}}",
+  "{{filePath}}",
+  "{{fileDir}}",
+  "{{modifiedAt}}",
+] as const;
+
 /** 新建一条空白规则；ID 在浏览器侧生成，避免与服务端已有规则冲突。 */
 function createDraftRule(index: number): DraftRule {
   const id = `rule-${Date.now().toString(36)}-${index}`;
@@ -60,6 +81,7 @@ export function WatchView({ store }: { store: KotanaStore }) {
   const [enabled, setEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [confirmEnableOpen, setConfirmEnableOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -80,32 +102,36 @@ export function WatchView({ store }: { store: KotanaStore }) {
     );
   }
 
-  async function loadAll(): Promise<void> {
-    try {
-      const [next, nextRecords] = await Promise.all([
-        store.getWatch(),
-        store.listWatchRecords(80),
-      ]);
-      applyStatus(next);
-      setRecords(nextRecords);
-      setError(null);
-    } catch (loadError) {
-      setError(describeError(loadError));
-    } finally {
-      setLoading(false);
-    }
-  }
-
   useEffect(() => {
-    void loadAll();
+    let active = true;
+
+    Promise.all([store.getWatch(), store.listWatchRecords(80)])
+      .then(([next, nextRecords]) => {
+        if (!active) return;
+        applyStatus(next);
+        setRecords(nextRecords);
+        setError(null);
+      })
+      .catch((loadError) => {
+        if (active) setError(describeError(loadError));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
     const timer = window.setInterval(() => {
       void store
         .listWatchRecords(80)
-        .then(setRecords)
+        .then((nextRecords) => {
+          if (active) setRecords(nextRecords);
+        })
         .catch(() => undefined);
     }, 2_500);
 
-    return () => window.clearInterval(timer);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [store]);
 
   /** 修改草稿里的某条规则。 */
@@ -115,19 +141,49 @@ export function WatchView({ store }: { store: KotanaStore }) {
     );
   }
 
-  /** 保存设置；从关闭切到开启必须经过一次明确确认。 */
-  async function save(): Promise<void> {
-    const enabling = enabled && status?.settings.enabled !== true;
+  /** 判断编辑区相对已保存配置是否有改动。 */
+  const isDirty = useMemo(() => {
+    if (status === null) return false;
+    if (enabled !== status.settings.enabled) return true;
+    const saved = status.settings.rules;
+    if (draft.length !== saved.length) return true;
+    return draft.some((rule, index) => {
+      const origin = saved[index];
+      if (origin === undefined) return true;
+      return (
+        rule.id !== origin.id ||
+        rule.name !== origin.name ||
+        rule.directory !== origin.directory ||
+        (rule.pattern ?? "*") !== origin.pattern ||
+        rule.promptTemplate !== origin.promptTemplate ||
+        (rule.enabled !== false) !== origin.enabled
+      );
+    });
+  }, [status, enabled, draft]);
 
-    if (
-      enabling &&
-      !window.confirm(
-        "开启后，命中规则的新文件会直接进入风险判定与派活流程。确认开启自动派活？",
-      )
-    ) {
+  /** 还原未保存的修改。 */
+  function resetDraft(): void {
+    if (status === null) return;
+    applyStatus(status);
+    setConfirmEnableOpen(false);
+    setError(null);
+    setNotice(null);
+  }
+
+  /** 点击保存：若是从关闭切到开启，先弹出内联二次确认。 */
+  function handleSaveClick(): void {
+    const enabling = enabled && status?.settings.enabled !== true;
+    if (enabling && !confirmEnableOpen) {
+      setConfirmEnableOpen(true);
+      setError(null);
+      setNotice(null);
       return;
     }
+    void executeSave(enabling);
+  }
 
+  /** 真正提交保存请求。 */
+  async function executeSave(confirmEnable: boolean): Promise<void> {
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -135,10 +191,11 @@ export function WatchView({ store }: { store: KotanaStore }) {
     try {
       const next = await store.updateWatch({
         enabled,
-        confirmEnable: enabling,
+        confirmEnable,
         rules: draft.map(({ key: _key, ...rule }) => rule),
       });
       applyStatus(next);
+      setConfirmEnableOpen(false);
       setNotice(enabled ? "自动派活已保存并生效。" : "自动派活已关闭。");
     } catch (saveError) {
       setError(describeError(saveError));
@@ -189,6 +246,7 @@ export function WatchView({ store }: { store: KotanaStore }) {
             <StatusChip tone={status?.settings.enabled ? "ok" : "neutral"}>
               {status?.settings.enabled ? "已开启" : "默认关闭"}
             </StatusChip>
+            {isDirty ? <StatusChip tone="warn">有未保存修改</StatusChip> : null}
           </>
         }
         meta={
@@ -202,31 +260,44 @@ export function WatchView({ store }: { store: KotanaStore }) {
       {error ? <NoticeBanner tone="error">{error}</NoticeBanner> : null}
       {notice ? <NoticeBanner tone="success">{notice}</NoticeBanner> : null}
 
-      <div className="grid grid-cols-1 items-start gap-6 min-[1180px]:grid-cols-[minmax(0,1.25fr)_minmax(320px,.75fr)]">
-        <div className="rounded-[10px] border border-desk-line bg-desk-surface p-4 shadow-[0_1px_2px_rgba(21,26,24,.04),0_14px_34px_rgba(21,26,24,.06)]">
+      <div className="grid grid-cols-1 items-start gap-5 min-[1180px]:grid-cols-[minmax(0,1.25fr)_minmax(340px,0.75fr)]">
+        {/* 左侧：总开关与规则编辑 */}
+        <div
+          className="rounded-2xl border border-desk-line bg-desk-surface p-5"
+          style={{ boxShadow: "var(--k-shadow-sm)" }}
+        >
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <label className="flex cursor-pointer items-center gap-2 text-[12px] font-semibold">
+            <label className="flex cursor-pointer items-center gap-2.5 text-[13px] font-semibold text-desk-ink">
               <input
                 type="checkbox"
                 checked={enabled}
                 onChange={(event) => {
                   const next = event.target.checked;
-                  if (next && status?.settings.enabled !== true) {
-                    setEnabled(true);
-                    return;
-                  }
                   setEnabled(next);
+                  if (!next) setConfirmEnableOpen(false);
                 }}
-                className="size-3.5 accent-[var(--desk-teal,#0f766e)]"
+                className="size-4 accent-desk-teal"
               />
               开启自动派活
             </label>
-            <div className="flex items-center gap-2">
+
+            <div className="flex flex-wrap items-center gap-2">
+              {isDirty ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={resetDraft}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:text-desk-ink disabled:opacity-50"
+                >
+                  <RotateCcw className="size-3.5" aria-hidden="true" />
+                  还原
+                </button>
+              ) : null}
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void save()}
-                className="inline-flex h-7 items-center gap-1.5 rounded-[5px] bg-desk-teal px-2.5 text-[11.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                onClick={handleSaveClick}
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-desk-teal px-3.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
               >
                 {busy ? (
                   <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
@@ -238,22 +309,64 @@ export function WatchView({ store }: { store: KotanaStore }) {
             </div>
           </div>
 
-          <p className="mt-2 text-[11px] leading-[1.7] text-desk-muted">
+          {/* 首次开启内联二次确认条 */}
+          {confirmEnableOpen ? (
+            <div
+              role="alertdialog"
+              aria-label="确认开启自动派活"
+              className="mt-3.5 rounded-xl border border-desk-amber/40 bg-desk-amber-soft p-3.5 text-[12px]"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle
+                  className="mt-0.5 size-4 shrink-0 text-desk-amber"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold text-desk-amber">
+                    确认开启自动派活？
+                  </p>
+                  <p className="mt-1 text-[11.5px] leading-5 text-desk-ink-2">
+                    开启后，命中规则的新文件会直接进入风险判定与派活流程；阻断、无可用执行者或失败结果都会通知你。
+                  </p>
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void executeSave(true)}
+                      className="rounded-lg bg-desk-teal px-3 py-1 text-[11.5px] font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                    >
+                      {busy ? "保存中…" : "确认开启并保存"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirmEnableOpen(false)}
+                      className="rounded-lg border border-desk-line-2 bg-desk-surface px-3 py-1 text-[11.5px] font-medium text-desk-ink-2 transition hover:text-desk-ink disabled:opacity-50"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          <p className="mt-3 text-[11.5px] leading-[1.7] text-desk-muted">
             目录可写绝对路径，或相对 Kotana 数据目录。模板支持
-            {" "}
-            <code className="rounded bg-desk-surface-2 px-1">{"{{fileName}}"}</code>
-            {" "}
-            <code className="rounded bg-desk-surface-2 px-1">{"{{filePath}}"}</code>
-            {" "}
-            <code className="rounded bg-desk-surface-2 px-1">{"{{fileDir}}"}</code>
-            {" "}
-            <code className="rounded bg-desk-surface-2 px-1">{"{{modifiedAt}}"}</code>
-            。文件写完且指纹未处理过才会触发。
+            {TEMPLATE_TOKENS.map((token) => (
+              <code
+                key={token}
+                className="mx-1 rounded-md border border-desk-line bg-desk-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-desk-ink-2"
+              >
+                {token}
+              </code>
+            ))}
+            。文件写完且内容指纹未处理过才会触发。
           </p>
 
           <div className="mt-4 flex flex-col gap-3">
             {draft.length === 0 ? (
-              <div className="rounded-[6px] border border-dashed border-desk-line px-3 py-6 text-center text-[11.5px] text-desk-muted">
+              <div className="rounded-xl border border-dashed border-desk-line-2 bg-desk-surface-2/60 px-4 py-7 text-center text-[12px] text-desk-muted">
                 还没有规则；点下方「新增规则」加一条目录规则，再保存。
               </div>
             ) : null}
@@ -261,11 +374,22 @@ export function WatchView({ store }: { store: KotanaStore }) {
             {draft.map((rule, index) => (
               <div
                 key={rule.key}
-                className="rounded-[8px] border border-desk-line bg-white p-3"
+                className="rounded-xl border border-desk-line bg-desk-surface-2 p-3.5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="text-[11px] font-semibold text-desk-muted">
-                    规则 {index + 1}
+                  <div className="flex items-center gap-2">
+                    <span className="text-[12px] font-semibold text-desk-ink">
+                      规则 {index + 1}
+                    </span>
+                    <span
+                      className={
+                        rule.enabled !== false
+                          ? "rounded-md bg-desk-teal-soft px-1.5 py-px text-[10.5px] font-medium text-desk-teal"
+                          : "rounded-md bg-desk-surface px-1.5 py-px text-[10.5px] text-desk-muted"
+                      }
+                    >
+                      {rule.enabled !== false ? "已启用" : "已停用"}
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -274,14 +398,14 @@ export function WatchView({ store }: { store: KotanaStore }) {
                         current.filter((item) => item.key !== rule.key),
                       )
                     }
-                    className="inline-flex items-center gap-1 text-[11px] text-desk-red transition-opacity hover:opacity-80"
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] text-desk-red transition-colors hover:bg-desk-red-soft"
                   >
                     <Trash2 className="size-3.5" aria-hidden="true" />
                     删除
                   </button>
                 </div>
 
-                <div className="mt-2 grid grid-cols-2 gap-2 max-[760px]:grid-cols-1">
+                <div className="mt-3 grid grid-cols-2 gap-2.5 max-[760px]:grid-cols-1">
                   <Field label="规则名称">
                     <input
                       value={rule.name}
@@ -289,7 +413,7 @@ export function WatchView({ store }: { store: KotanaStore }) {
                         patchRule(rule.key, { name: event.target.value })
                       }
                       placeholder="例如：会议记录整理"
-                      className="h-7 w-full rounded-[5px] border border-desk-line bg-white px-2 text-[11.5px] outline-none focus:border-desk-teal"
+                      className="h-8 w-full rounded-lg border border-desk-line bg-desk-surface px-2.5 text-[12px] text-desk-ink outline-none placeholder:text-desk-muted focus:border-desk-teal"
                     />
                   </Field>
                   <Field label="监听目录">
@@ -298,8 +422,8 @@ export function WatchView({ store }: { store: KotanaStore }) {
                       onChange={(event) =>
                         patchRule(rule.key, { directory: event.target.value })
                       }
-                      placeholder="D:\\meetings"
-                      className="h-7 w-full rounded-[5px] border border-desk-line bg-white px-2 font-mono text-[11px] outline-none focus:border-desk-teal"
+                      placeholder="D:\meetings"
+                      className="h-8 w-full rounded-lg border border-desk-line bg-desk-surface px-2.5 font-mono text-[11.5px] text-desk-ink outline-none placeholder:text-desk-muted focus:border-desk-teal"
                     />
                   </Field>
                   <Field label="文件名模式">
@@ -309,25 +433,25 @@ export function WatchView({ store }: { store: KotanaStore }) {
                         patchRule(rule.key, { pattern: event.target.value })
                       }
                       placeholder="*.md 或 *"
-                      className="h-7 w-full rounded-[5px] border border-desk-line bg-white px-2 font-mono text-[11px] outline-none focus:border-desk-teal"
+                      className="h-8 w-full rounded-lg border border-desk-line bg-desk-surface px-2.5 font-mono text-[11.5px] text-desk-ink outline-none placeholder:text-desk-muted focus:border-desk-teal"
                     />
                   </Field>
-                  <Field label="状态">
-                    <label className="flex h-7 items-center gap-2 text-[11.5px]">
+                  <Field label="规则开关">
+                    <label className="flex h-8 cursor-pointer items-center gap-2 text-[12px] text-desk-ink-2">
                       <input
                         type="checkbox"
                         checked={rule.enabled !== false}
                         onChange={(event) =>
                           patchRule(rule.key, { enabled: event.target.checked })
                         }
-                        className="size-3.5 accent-[var(--desk-teal,#0f766e)]"
+                        className="size-3.5 accent-desk-teal"
                       />
                       启用这条规则
                     </label>
                   </Field>
                 </div>
 
-                <Field label="任务模板" className="mt-2">
+                <Field label="任务模板" className="mt-2.5">
                   <textarea
                     value={rule.promptTemplate}
                     onChange={(event) =>
@@ -335,7 +459,7 @@ export function WatchView({ store }: { store: KotanaStore }) {
                     }
                     rows={2}
                     placeholder="把 {{filePath}} 整理成摘要"
-                    className="w-full resize-y rounded-[5px] border border-desk-line bg-white px-2 py-1.5 text-[11.5px] leading-[1.6] outline-none focus:border-desk-teal"
+                    className="w-full resize-y rounded-lg border border-desk-line bg-desk-surface px-2.5 py-1.5 text-[12px] leading-[1.6] text-desk-ink outline-none placeholder:text-desk-muted focus:border-desk-teal"
                   />
                 </Field>
               </div>
@@ -347,27 +471,36 @@ export function WatchView({ store }: { store: KotanaStore }) {
             onClick={() =>
               setDraft((current) => [...current, createDraftRule(current.length)])
             }
-            className="mt-3 inline-flex h-7 items-center gap-1.5 rounded-[5px] border border-desk-line px-2.5 text-[11.5px] text-desk-ink-2 transition-colors hover:bg-desk-surface-2"
+            className="mt-3.5 inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal"
           >
             <Plus className="size-3.5" aria-hidden="true" />
             新增规则
           </button>
         </div>
 
-        <div className="min-w-0 rounded-[10px] border border-desk-line bg-desk-surface p-4 shadow-[0_1px_2px_rgba(21,26,24,.04),0_14px_34px_rgba(21,26,24,.06)]">
+        {/* 右侧：触发记录时间线 */}
+        <div
+          className="min-w-0 rounded-2xl border border-desk-line bg-desk-surface p-5"
+          style={{ boxShadow: "var(--k-shadow-sm)" }}
+        >
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[13px] font-semibold">触发记录</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-[14px] font-semibold text-desk-ink">触发记录</h2>
+              <span className="font-mono text-[11px] text-desk-muted">
+                {records.length}
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => void refreshRecords()}
-              className="inline-flex items-center gap-1 text-[11px] text-desk-muted transition-colors hover:text-desk-ink"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] text-desk-muted transition-colors hover:bg-desk-surface-2 hover:text-desk-ink"
             >
               <RefreshCw className="size-3.5" aria-hidden="true" />
               刷新
             </button>
           </div>
 
-          <div className="mt-3 flex max-h-[70vh] flex-col gap-2 overflow-auto">
+          <div className="mt-3 flex max-h-[70vh] flex-col gap-2.5 overflow-auto pr-0.5">
             {loading ? (
               <StateView kind="loading" title="正在读取自动派活设置…" />
             ) : records.length === 0 ? (
@@ -380,19 +513,19 @@ export function WatchView({ store }: { store: KotanaStore }) {
             {records.map((record) => (
               <article
                 key={record.id}
-                className="rounded-[7px] border border-desk-line bg-white px-3 py-2.5"
+                className="rounded-xl border border-desk-line bg-desk-surface-2 px-3.5 py-2.5"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="truncate text-[11.5px] font-semibold">
+                    <div className="truncate text-[12.5px] font-semibold text-desk-ink">
                       {record.fileName}
                     </div>
-                    <div className="mt-0.5 truncate text-[10.5px] text-desk-muted">
+                    <div className="mt-0.5 truncate text-[11px] text-desk-muted">
                       {record.ruleName} · {formatShortDateTime(record.updatedAt)}
                     </div>
                   </div>
                   <span
-                    className={`shrink-0 rounded-[3px] border px-1.5 py-px text-[10.5px] ${
+                    className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium ${
                       STATUS_STYLE[record.status]
                     }`}
                   >
@@ -400,27 +533,29 @@ export function WatchView({ store }: { store: KotanaStore }) {
                   </span>
                 </div>
 
-                <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10.5px] text-desk-muted">
-                  {record.dispatchId ? <span>工单 {record.dispatchId}</span> : null}
-                  {record.agentName ? (
-                    <span>
-                      执行者 {record.agentName}
-                      {record.capabilityLabel ? ` · ${record.capabilityLabel}` : ""}
-                    </span>
-                  ) : null}
-                </div>
+                {record.dispatchId || record.agentName ? (
+                  <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-desk-muted">
+                    {record.dispatchId ? <span>工单 {record.dispatchId}</span> : null}
+                    {record.agentName ? (
+                      <span>
+                        执行者 {record.agentName}
+                        {record.capabilityLabel ? ` · ${record.capabilityLabel}` : ""}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
 
                 {record.error || record.message ? (
-                  <p className="mt-1.5 whitespace-pre-wrap break-words text-[11px] leading-[1.6] text-desk-ink-2">
+                  <p className="mt-1.5 whitespace-pre-wrap break-words text-[11.5px] leading-[1.6] text-desk-ink-2">
                     {record.error ?? record.message}
                   </p>
                 ) : null}
 
                 <details className="mt-1.5">
-                  <summary className="cursor-pointer text-[10.5px] text-desk-muted">
+                  <summary className="cursor-pointer text-[11px] text-desk-muted transition-colors hover:text-desk-ink">
                     任务原文与路径
                   </summary>
-                  <p className="mt-1 whitespace-pre-wrap break-all rounded-[4px] bg-desk-surface-2 px-2 py-1 text-[10.5px] leading-[1.6] text-desk-ink-2">
+                  <p className="mt-1.5 whitespace-pre-wrap break-all rounded-lg border border-desk-line bg-desk-surface px-2.5 py-1.5 font-mono text-[11px] leading-[1.6] text-desk-ink-2">
                     {record.taskText}
                     {"\n"}
                     {record.filePath}
@@ -447,7 +582,7 @@ function Field({
 }) {
   return (
     <label className={`flex flex-col gap-1 ${className ?? ""}`}>
-      <span className="text-[10.5px] text-desk-muted">{label}</span>
+      <span className="text-[11px] font-medium text-desk-muted">{label}</span>
       {children}
     </label>
   );
