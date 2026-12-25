@@ -1,0 +1,548 @@
+import type {
+  ApprovalRequest,
+  ApprovalRespondResult,
+  BackupInspectionView,
+  BackupResultView,
+  CapabilitiesView,
+  ChatSendResult,
+  ClearPreviewView,
+  ClearResultView,
+  CollectorStatus,
+  DiagnosticsExportView,
+  DiagnosticsPreviewView,
+  DispatchRecord,
+  ExecutionControlView,
+  InsightReport,
+  Memory,
+  MemoryType,
+  OnboardingStepKey,
+  OnboardingStepStatus,
+  OnboardingStatusView,
+  Persona,
+  PersonaUpdateInput,
+  ProactiveStatus,
+  ProviderConfigView,
+  RestoreResultView,
+  RestoreStrategyView,
+  RunLogEvent,
+  RunLogFilter,
+  RuntimeState,
+  SelfCheckResultView,
+  Session,
+  SoftwareScanOptions,
+  SoftwareScanResult,
+  StewardRecord,
+  Task,
+  UsageExportResult,
+  UsagePricingUpdateInput,
+  UsagePricingView,
+  UsageSummaryView,
+  WatchStatus,
+  WatchTriggerRecord,
+  WatchUpdateInput,
+} from "./types";
+
+/**
+ * 值班台的查询与对话发送面。
+ *
+ * 值班台主要展示数据：这里声明读取任务记录、采集状态、分析结果、运行日志、
+ * 记忆和会话的方法；对话发送 `chat.send` 复用 CLI / QQ 的消息处理链路，
+ * 会话切换 `session.activate` 写入所有入口共享的活动会话。
+ * 其它写入方法不进入 WebView——Tauri 壳与 Kotana 接口层两侧都有同一份
+ * 白名单，未列出的请求会直接被拒绝。
+ */
+
+/** Tauri invoke 的最小类型，避免 UI 直接依赖 Tauri 包。 */
+export type TauriInvoke = <T>(
+  command: string,
+  args?: Readonly<Record<string, unknown>>,
+) => Promise<T>;
+
+/** Kotana 侧返回的 UI 元数据。 */
+export interface TauriRuntimeMetadata {
+  readonly provider: ProviderConfigView;
+  /** 所有入口共享的活动会话 ID；未选择时为 null。 */
+  readonly activeSessionId: string | null;
+  /** 语义记忆检索的启用状态与配置错误。 */
+  readonly embedding?: {
+    readonly enabled: boolean;
+    readonly model: string | null;
+    readonly error: string | null;
+  };
+}
+
+/** 查询与对话发送 Transport 的完整方法面。 */
+export interface ReadOnlyRuntimeTransport {
+  hydrate(): Promise<TauriRuntimeMetadata>;
+  getProviderConfig(): ProviderConfigView;
+  getState(): Promise<RuntimeState>;
+  listSessions(): Promise<readonly Session[]>;
+  getSession(sessionId: string): Promise<Session | null>;
+  /** 切换所有入口共享的活动会话；只接受存在且 active 的会话。 */
+  activateSession(sessionId: string): Promise<Session>;
+  listTasks(): Promise<readonly Task[]>;
+  getTask(taskId: string): Promise<Task>;
+  listMemories(): Promise<readonly Memory[]>;
+  searchMemories(query: string): Promise<readonly Memory[]>;
+  /** 修改记忆内容、分类或标签。 */
+  updateMemory(
+    id: string,
+    input: { readonly content?: string; readonly type?: MemoryType; readonly tags?: readonly string[] },
+  ): Promise<Memory>;
+  /** 归档一条记忆。 */
+  archiveMemory(id: string): Promise<Memory>;
+  /** 永久删除一条记忆。 */
+  deleteMemory(id: string): Promise<boolean>;
+  /** 导出全部记忆为 JSON 文本。 */
+  exportMemories(): Promise<string>;
+  /** 读取人格。 */
+  getPersona(): Promise<Persona>;
+  /** 修改人格并立即持久化。 */
+  updatePersona(input: PersonaUpdateInput): Promise<Persona>;
+  /** 恢复默认人格。 */
+  resetPersona(): Promise<Persona>;
+  /** 读取主动关心设置与运行状态。 */
+  getProactive(): Promise<ProactiveStatus>;
+  /** 开启/关闭主动关心或修改间隔。 */
+  updateProactive(input: {
+    readonly enabled?: boolean;
+    readonly intervalMinutes?: number;
+  }): Promise<ProactiveStatus>;
+  /** 立即主动发起一次关心。 */
+  triggerProactive(): Promise<{ readonly text: string }>;
+  queryLogs(filter?: RunLogFilter): Promise<readonly RunLogEvent[]>;
+  getStewardHistory(limit?: number): Promise<readonly StewardRecord[]>;
+  /** 读取派活记录（直接动作、拒绝、桌面任务、agent 工单都会出现）。 */
+  listDispatches(limit?: number): Promise<readonly DispatchRecord[]>;
+  /** 读取单条派活（含步骤、产物与可操作错误）。 */
+  getDispatch(id: string): Promise<DispatchRecord | null>;
+  /** 取消一条非终态派活。 */
+  cancelDispatch(id: string): Promise<{ readonly canceled: boolean; readonly reason?: string }>;
+  /** 重试一条失败/超时/已取消的派活，返回新记录。 */
+  retryDispatch(id: string): Promise<DispatchRecord | null>;
+  /** 读取全局急停状态；与 CLI / QQ 共享同一份事实。 */
+  getExecutionControl(): Promise<ExecutionControlView>;
+  /** 一键急停：停止所有运行/排队任务并暂停接受新任务。 */
+  pauseExecution(reason?: string): Promise<ExecutionControlView>;
+  /** 显式恢复：重新接受新任务。 */
+  resumeExecution(): Promise<ExecutionControlView>;
+  getInsightDaily(dateMs?: number): Promise<InsightReport>;
+  getInsightRange(from: number, to: number): Promise<InsightReport>;
+  getCollectorStatus(): Promise<CollectorStatus>;
+  /** 读取 Kotana 缓存的上一次软件扫描结果；从未扫描时为 null。 */
+  listSoftware(): Promise<SoftwareScanResult | null>;
+  /** 触发一次软件扫描，并缓存结果。 */
+  scanSoftware(options?: SoftwareScanOptions): Promise<SoftwareScanResult>;
+  /** 读取能力分工、示例话术与可启动软件摘要。 */
+  getCapabilities(): Promise<CapabilitiesView>;
+  /** 读取所有渠道等待中的审批请求。 */
+  listApprovals(): Promise<readonly ApprovalRequest[]>;
+  /** 批准或拒绝一条待审批请求；后到者返回 already-handled。 */
+  respondApproval(
+    id: string,
+    approved: boolean,
+  ): Promise<ApprovalRespondResult>;
+  /** 读取首次使用引导状态；步骤由真实检测校正。 */
+  getOnboarding(): Promise<OnboardingStatusView>;
+  /** 明确开始引导；重启后仍能继续走完剩余步骤。 */
+  startOnboarding(): Promise<OnboardingStatusView>;
+  /** 跳过或恢复一个可选步骤。 */
+  markOnboardingStep(
+    step: OnboardingStepKey,
+    status: OnboardingStepStatus,
+  ): Promise<OnboardingStatusView>;
+  /** 稍后再说：关闭引导，重启后不再自动弹出。 */
+  dismissOnboarding(): Promise<OnboardingStatusView>;
+  /** 重新打开引导：清除关闭与跳过状态。 */
+  resetOnboarding(): Promise<OnboardingStatusView>;
+  /** 读取今天与近 7 天的模型调用、token 与派活分布。 */
+  getUsageSummary(): Promise<UsageSummaryView>;
+  /** 导出指定天数的原始用量 JSONL。 */
+  exportUsage(days?: number): Promise<UsageExportResult>;
+  /** 读取模型单价配置。 */
+  getUsagePricing(): Promise<UsagePricingView>;
+  /** 整体替换模型单价配置。 */
+  updateUsagePricing(input: UsagePricingUpdateInput): Promise<UsagePricingView>;
+  /** 导出本地数据归档；不传路径时写到数据目录的 backups/。 */
+  createBackup(outputPath?: string): Promise<BackupResultView>;
+  /** 检查归档完整性与版本兼容性，并列出冲突。 */
+  inspectBackup(archivePath: string): Promise<BackupInspectionView>;
+  /** 校验后恢复；冲突时需由用户选择 merge 或 overwrite。 */
+  restoreBackup(
+    archivePath: string,
+    strategy?: RestoreStrategyView,
+  ): Promise<RestoreResultView>;
+  /** 预览清除范围；只统计，不删除。 */
+  previewClear(): Promise<ClearPreviewView>;
+  /** 二次确认后清除本地数据。 */
+  clearLocalData(confirmation: string): Promise<ClearResultView>;
+  /** 读取最近一次启动自检结果；从未运行时为 null。 */
+  getDoctorSelfCheck(): Promise<SelfCheckResultView | null>;
+  /** 重新执行一次启动自检并保存结果。 */
+  runDoctorSelfCheck(): Promise<SelfCheckResultView>;
+  /** 预览诊断包内容；不写文件。 */
+  previewDiagnostics(days?: number): Promise<DiagnosticsPreviewView>;
+  /** 生成诊断包并返回实际路径。 */
+  exportDiagnostics(days?: number): Promise<DiagnosticsExportView>;
+  /** 发送一条对话消息，返回本轮处理输出与产生的派活记录。 */
+  sendMessage(text: string): Promise<ChatSendResult>;
+}
+
+/** Tauri Transport 配置。 */
+export interface TauriTransportOptions {
+  /** Tauri 的 invoke 实现。 */
+  readonly invoke: TauriInvoke;
+  /** 首屏元数据；通常由 hydrate() 读取。 */
+  readonly metadata?: Partial<TauriRuntimeMetadata>;
+}
+
+/**
+ * 通过 Tauri IPC 读取 Kotana 数据的 Transport。
+ *
+ * WebView 不直接读文件，也不直接调工具：每个请求都是 `{method, payload}`
+ * 交给 Tauri 壳，壳校验白名单后通过 stdin/stdout 转给启动它的 Kotana 进程。
+ */
+export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
+  /** Tauri invoke 实现。 */
+  private readonly invoke: TauriInvoke;
+  /** 当前首屏元数据缓存。 */
+  private metadata: TauriRuntimeMetadata;
+
+  /** 创建 Transport。 */
+  constructor(options: TauriTransportOptions) {
+    this.invoke = options.invoke;
+    this.metadata = {
+      provider: options.metadata?.provider ?? emptyProviderConfig(),
+      activeSessionId: options.metadata?.activeSessionId ?? null,
+    };
+  }
+
+  /** 从 Kotana 读取 Provider 的脱敏视图。 */
+  async hydrate(): Promise<TauriRuntimeMetadata> {
+    const metadata = await this.invoke<TauriRuntimeMetadata>("kotana_request", {
+      method: "metadata.get",
+      payload: null,
+    });
+    this.metadata = metadata;
+    return metadata;
+  }
+
+  getProviderConfig(): ProviderConfigView {
+    return this.metadata.provider;
+  }
+
+  getState(): Promise<RuntimeState> {
+    return this.request("state.get", null);
+  }
+
+  listSessions(): Promise<readonly Session[]> {
+    return this.request("session.list", null);
+  }
+
+  getSession(sessionId: string): Promise<Session | null> {
+    return this.request("session.get", { sessionId });
+  }
+
+  activateSession(sessionId: string): Promise<Session> {
+    return this.request("session.activate", { sessionId });
+  }
+
+  listTasks(): Promise<readonly Task[]> {
+    return this.request("task.list", null);
+  }
+
+  getTask(taskId: string): Promise<Task> {
+    return this.request("task.get", { taskId });
+  }
+
+  listMemories(): Promise<readonly Memory[]> {
+    return this.request("memory.list", null);
+  }
+
+  searchMemories(query: string): Promise<readonly Memory[]> {
+    return this.request("memory.search", { query, options: null });
+  }
+
+  updateMemory(
+    id: string,
+    input: { readonly content?: string; readonly type?: MemoryType; readonly tags?: readonly string[] },
+  ): Promise<Memory> {
+    return this.request("memory.update", { id, ...input });
+  }
+
+  archiveMemory(id: string): Promise<Memory> {
+    return this.request("memory.archive", { id });
+  }
+
+  deleteMemory(id: string): Promise<boolean> {
+    return this.request("memory.delete", { id });
+  }
+
+  exportMemories(): Promise<string> {
+    return this.request("memory.export", null);
+  }
+
+  getPersona(): Promise<Persona> {
+    return this.request("persona.get", null);
+  }
+
+  updatePersona(input: PersonaUpdateInput): Promise<Persona> {
+    return this.request("persona.update", input);
+  }
+
+  resetPersona(): Promise<Persona> {
+    return this.request("persona.reset", null);
+  }
+
+  getProactive(): Promise<ProactiveStatus> {
+    return this.request("proactive.get", null);
+  }
+
+  updateProactive(input: {
+    readonly enabled?: boolean;
+    readonly intervalMinutes?: number;
+  }): Promise<ProactiveStatus> {
+    return this.request("proactive.update", input);
+  }
+
+  triggerProactive(): Promise<{ readonly text: string }> {
+    return this.request("proactive.trigger", null);
+  }
+
+  queryLogs(filter?: RunLogFilter): Promise<readonly RunLogEvent[]> {
+    return this.request("logs.query", filter ?? null);
+  }
+
+  getStewardHistory(limit?: number): Promise<readonly StewardRecord[]> {
+    return this.request("steward.history", limit === undefined ? null : { limit });
+  }
+
+  listDispatches(limit?: number): Promise<readonly DispatchRecord[]> {
+    return this.request("dispatch.list", limit === undefined ? null : { limit });
+  }
+
+  getDispatch(id: string): Promise<DispatchRecord | null> {
+    return this.request("dispatch.get", { id });
+  }
+
+  cancelDispatch(
+    id: string,
+  ): Promise<{ readonly canceled: boolean; readonly reason?: string }> {
+    // 控制面把取消视为危险写操作，必须携带显式确认参数。
+    return this.request("dispatch.cancel", { id, confirm: true });
+  }
+
+  retryDispatch(id: string): Promise<DispatchRecord | null> {
+    // 重试可能重复产生外部副作用，同样需要显式确认。
+    return this.request("dispatch.retry", { id, confirm: true });
+  }
+
+  getWatch(): Promise<WatchStatus> {
+    return this.request("watch.get", null);
+  }
+
+  updateWatch(input: WatchUpdateInput): Promise<WatchStatus> {
+    return this.request("watch.update", input);
+  }
+
+  listWatchRecords(limit?: number): Promise<readonly WatchTriggerRecord[]> {
+    return this.request("watch.records", limit === undefined ? null : { limit });
+  }
+
+  getExecutionControl(): Promise<ExecutionControlView> {
+    return this.request("control.get", null);
+  }
+
+  pauseExecution(reason?: string): Promise<ExecutionControlView> {
+    return this.request("control.pause", reason === undefined ? null : { reason });
+  }
+
+  resumeExecution(): Promise<ExecutionControlView> {
+    return this.request("control.resume", null);
+  }
+
+  /** 读取某一天的分析报告；不传日期时读今天。 */
+  getInsightDaily(dateMs?: number): Promise<InsightReport> {
+    if (dateMs === undefined) {
+      return this.request("insight.daily", null);
+    }
+    return this.request("insight.daily", { date: formatLocalDate(dateMs) });
+  }
+
+  /** 读取任意区间的分析报告。 */
+  getInsightRange(from: number, to: number): Promise<InsightReport> {
+    return this.request("insight.range", {
+      from: new Date(from).toISOString(),
+      to: new Date(to).toISOString(),
+    });
+  }
+
+  getCollectorStatus(): Promise<CollectorStatus> {
+    return this.request("collector.status", null);
+  }
+
+  listSoftware(): Promise<SoftwareScanResult | null> {
+    return this.request("software.list", null);
+  }
+
+  scanSoftware(options?: SoftwareScanOptions): Promise<SoftwareScanResult> {
+    return this.request("software.scan", options ?? {});
+  }
+
+  getCapabilities(): Promise<CapabilitiesView> {
+    return this.request("capabilities.get", null);
+  }
+
+  listApprovals(): Promise<readonly ApprovalRequest[]> {
+    return this.request("approval.list", null);
+  }
+
+  respondApproval(
+    id: string,
+    approved: boolean,
+  ): Promise<ApprovalRespondResult> {
+    return this.request("approval.respond", { id, approved });
+  }
+
+  getOnboarding(): Promise<OnboardingStatusView> {
+    return this.request("onboarding.get", null);
+  }
+
+  startOnboarding(): Promise<OnboardingStatusView> {
+    return this.request("onboarding.start", null);
+  }
+
+  markOnboardingStep(
+    step: OnboardingStepKey,
+    status: OnboardingStepStatus,
+  ): Promise<OnboardingStatusView> {
+    return this.request("onboarding.mark", { step, status });
+  }
+
+  dismissOnboarding(): Promise<OnboardingStatusView> {
+    return this.request("onboarding.dismiss", null);
+  }
+
+  resetOnboarding(): Promise<OnboardingStatusView> {
+    return this.request("onboarding.reset", null);
+  }
+
+  getUsageSummary(): Promise<UsageSummaryView> {
+    return this.request("usage.summary", null);
+  }
+
+  exportUsage(days = 7): Promise<UsageExportResult> {
+    return this.request("usage.export", { days });
+  }
+
+  getUsagePricing(): Promise<UsagePricingView> {
+    return this.request("usage.pricing.get", null);
+  }
+
+  updateUsagePricing(
+    input: UsagePricingUpdateInput,
+  ): Promise<UsagePricingView> {
+    return this.request("usage.pricing.update", input);
+  }
+
+  createBackup(
+    outputPath?: string,
+    passphrase?: string,
+  ): Promise<BackupResultView> {
+    return this.request("backup.create", {
+      ...(outputPath === undefined ? {} : { outputPath }),
+      ...(passphrase === undefined ? {} : { passphrase }),
+    });
+  }
+
+  inspectBackup(
+    archivePath: string,
+    passphrase?: string,
+  ): Promise<BackupInspectionView> {
+    return this.request("backup.inspect", {
+      archivePath,
+      ...(passphrase === undefined ? {} : { passphrase }),
+    });
+  }
+
+  restoreBackup(
+    archivePath: string,
+    strategy?: RestoreStrategyView,
+    passphrase?: string,
+  ): Promise<RestoreResultView> {
+    return this.request("backup.restore", {
+      archivePath,
+      confirm: true,
+      ...(strategy === undefined ? {} : { strategy }),
+      ...(passphrase === undefined ? {} : { passphrase }),
+    });
+  }
+
+  previewClear(): Promise<ClearPreviewView> {
+    return this.request("data.clear.preview", null);
+  }
+
+  clearLocalData(confirmation: string): Promise<ClearResultView> {
+    return this.request("data.clear", { confirmation });
+  }
+
+  getDoctorSelfCheck(): Promise<SelfCheckResultView | null> {
+    return this.request("doctor.selfcheck.get", null);
+  }
+
+  runDoctorSelfCheck(): Promise<SelfCheckResultView> {
+    return this.request("doctor.selfcheck.run", null);
+  }
+
+  previewDiagnostics(days?: number): Promise<DiagnosticsPreviewView> {
+    return this.request(
+      "doctor.diagnostics.preview",
+      days === undefined ? null : { days },
+    );
+  }
+
+  exportDiagnostics(days?: number): Promise<DiagnosticsExportView> {
+    return this.request(
+      "doctor.diagnostics.export",
+      days === undefined ? null : { days },
+    );
+  }
+
+  /** 发送一条对话消息；由 Kotana 复用 CLI / QQ 的消息处理链路。 */
+  async sendMessage(text: string): Promise<ChatSendResult> {
+    const result = await this.request<ChatSendResult>("chat.send", { text });
+    return {
+      text: result.text,
+      dispatch: result.dispatch ?? null,
+      error: result.error ?? null,
+      memoryWritten: result.memoryWritten ?? [],
+    };
+  }
+
+  /** 发送普通请求并统一解包 Tauri 侧错误。 */
+  private request<T>(method: string, payload: unknown = {}): Promise<T> {
+    return this.invoke<T>("kotana_request", { method, payload });
+  }
+}
+
+/** 把本地时间戳格式化成 `YYYY-MM-DD`。 */
+function formatLocalDate(ms: number): string {
+  const date = new Date(ms);
+  const month = `${date.getMonth() + 1}`.padStart(2, "0");
+  const day = `${date.getDate()}`.padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/** 创建尚未 hydrate 前使用的脱敏 Provider 视图。 */
+function emptyProviderConfig(): ProviderConfigView {
+  return {
+    provider: "unknown",
+    model: null,
+    baseUrl: null,
+    timeoutMs: 0,
+    hasApiKey: false,
+    maxRetries: 0,
+    rateLimitMaxRequests: 0,
+    rateLimitWindowMs: 0,
+  };
+}

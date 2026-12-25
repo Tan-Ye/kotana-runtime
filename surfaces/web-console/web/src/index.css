@@ -1,0 +1,384 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/*
+ * 值班台多主题视觉系统：
+ * - porcelain（宣纸浅色，默认）
+ * - abyss（深海夜班，暗色常驻）
+ * - sage（云母墨青，温润护眼）
+ *
+ * 同时映射新版 --k-* 画布变量与既有 --desk-* 语义变量，确保 chat 与其余视图在三套主题下对比度一致。
+ */
+:root,
+[data-theme="porcelain"] {
+  --radius: 0.625rem;
+
+  --k-frame-bg: #edf0f7;
+  --k-rail-bg: #edf0f7;
+  --k-canvas-bg: #f9fafd;
+  --k-card: #ffffff;
+  --k-card-subtle: #f2f5fb;
+  --k-card-hover: #eaefff;
+  --k-border: #e2e7f1;
+  --k-border-strong: #cdd5e5;
+  --k-ink: #151926;
+  --k-ink-2: #3d4558;
+  --k-muted: #6e778d;
+  --k-brand: #4361ee;
+  --k-brand-strong: #324cd4;
+  --k-brand-soft: #eaefff;
+  --k-brand-ring: rgba(67, 97, 238, 0.16);
+  --k-user-bubble: #4361ee;
+  --k-user-ink: #ffffff;
+  --k-bot-bubble: #ffffff;
+  --k-ok: #129666;
+  --k-ok-soft: #e5f7f0;
+  --k-warn: #c7770e;
+  --k-warn-soft: #fef5e7;
+  --k-warn-border: rgba(199, 119, 14, 0.28);
+  --k-bad: #d93f3f;
+  --k-bad-soft: #fdecec;
+  --k-code-bg: #161a26;
+  --k-code-ink: #dce3f5;
+  --k-dock-fade: linear-gradient(to top, #f9fafd 64%, rgba(249, 250, 253, 0));
+  --k-shadow-sm: 0 1px 2px rgba(20, 25, 38, 0.04), 0 6px 18px rgba(20, 25, 38, 0.035);
+  --k-shadow-dock: 0 10px 32px rgba(20, 25, 38, 0.08), 0 2px 6px rgba(20, 25, 38, 0.04);
+
+  --background: var(--k-canvas-bg);
+  --foreground: var(--k-ink);
+  --card: var(--k-card);
+  --card-foreground: var(--k-ink);
+  --popover: var(--k-card);
+  --popover-foreground: var(--k-ink);
+  --primary: var(--k-brand);
+  --primary-foreground: #ffffff;
+  --secondary: var(--k-card-subtle);
+  --secondary-foreground: var(--k-ink);
+  --muted: var(--k-card-subtle);
+  --muted-foreground: var(--k-muted);
+  --accent: var(--k-brand-soft);
+  --accent-foreground: var(--k-brand-strong);
+  --destructive: var(--k-bad);
+  --destructive-foreground: #ffffff;
+  --border: var(--k-border);
+  --input: var(--k-border-strong);
+  --ring: var(--k-brand);
+
+  --desk-surface-2: var(--k-card-subtle);
+  --desk-surface-3: #f5f7fc;
+  --desk-ink-2: var(--k-ink-2);
+  --desk-line-2: var(--k-border-strong);
+  --desk-teal-soft: var(--k-brand-soft);
+  --desk-amber: var(--k-warn);
+  --desk-amber-soft: var(--k-warn-soft);
+  --desk-red: var(--k-bad);
+  --desk-red-soft: var(--k-bad-soft);
+
+  --whale-body: #4d6bfe;
+  --whale-tail: #3b55d9;
+  --whale-fin: #3b55d9;
+  --whale-belly: #dce4ff;
+  --whale-blush: #8fa3ff;
+  --whale-smile: #eef2ff;
+}
+
+[data-theme="abyss"] {
+  --k-frame-bg: #0b0e16;
+  --k-rail-bg: #0b0e16;
+  --k-canvas-bg: #111623;
+  --k-card: #181e2f;
+  --k-card-subtle: #141928;
+  --k-card-hover: #202840;
+  --k-border: #242c42;
+  --k-border-strong: #323d5b;
+  --k-ink: #eef2ff;
+  --k-ink-2: #bcc5de;
+  --k-muted: #7b86a3;
+  --k-brand: #6380ff;
+  --k-brand-strong: #829aff;
+  --k-brand-soft: rgba(99, 128, 255, 0.16);
+  --k-brand-ring: rgba(99, 128, 255, 0.26);
+  --k-user-bubble: #4865e8;
+  --k-user-ink: #ffffff;
+  --k-bot-bubble: #181e2f;
+  --k-ok: #2dd498;
+  --k-ok-soft: rgba(45, 212, 152, 0.14);
+  --k-warn: #f5a623;
+  --k-warn-soft: rgba(245, 166, 35, 0.14);
+  --k-warn-border: rgba(245, 166, 35, 0.34);
+  --k-bad: #f26464;
+  --k-bad-soft: rgba(242, 100, 100, 0.15);
+  --k-code-bg: #0b0e16;
+  --k-code-ink: #cdd7f2;
+  --k-dock-fade: linear-gradient(to top, #111623 64%, rgba(17, 22, 35, 0));
+  --k-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.32);
+  --k-shadow-dock: 0 14px 36px rgba(0, 0, 0, 0.5);
+
+  --background: var(--k-canvas-bg);
+  --foreground: var(--k-ink);
+  --card: var(--k-card);
+  --card-foreground: var(--k-ink);
+  --popover: var(--k-card);
+  --popover-foreground: var(--k-ink);
+  --primary: var(--k-brand);
+  --primary-foreground: #ffffff;
+  --secondary: var(--k-card-subtle);
+  --secondary-foreground: var(--k-ink);
+  --muted: var(--k-card-subtle);
+  --muted-foreground: var(--k-muted);
+  --accent: var(--k-brand-soft);
+  --accent-foreground: var(--k-brand-strong);
+  --destructive: var(--k-bad);
+  --destructive-foreground: #ffffff;
+  --border: var(--k-border);
+  --input: var(--k-border-strong);
+  --ring: var(--k-brand);
+
+  --desk-surface-2: var(--k-card-subtle);
+  --desk-surface-3: #151b2b;
+  --desk-ink-2: var(--k-ink-2);
+  --desk-line-2: var(--k-border-strong);
+  --desk-teal-soft: var(--k-brand-soft);
+  --desk-amber: var(--k-warn);
+  --desk-amber-soft: var(--k-warn-soft);
+  --desk-red: var(--k-bad);
+  --desk-red-soft: var(--k-bad-soft);
+
+  --whale-body: #6380ff;
+  --whale-tail: #4865e8;
+  --whale-fin: #4865e8;
+  --whale-belly: #c8d4ff;
+  --whale-blush: #9ab0ff;
+  --whale-smile: #eef2ff;
+}
+
+[data-theme="sage"] {
+  --k-frame-bg: #e9eee8;
+  --k-rail-bg: #e9eee8;
+  --k-canvas-bg: #f6f9f5;
+  --k-card: #ffffff;
+  --k-card-subtle: #eef3ed;
+  --k-card-hover: #e3efe9;
+  --k-border: #dbe3d9;
+  --k-border-strong: #c4d0c2;
+  --k-ink: #16211c;
+  --k-ink-2: #3b4b43;
+  --k-muted: #687970;
+  --k-brand: #1d7d65;
+  --k-brand-strong: #15634f;
+  --k-brand-soft: #e1f3ed;
+  --k-brand-ring: rgba(29, 125, 101, 0.18);
+  --k-user-bubble: #1d7d65;
+  --k-user-ink: #ffffff;
+  --k-bot-bubble: #ffffff;
+  --k-ok: #1d7d65;
+  --k-ok-soft: #e1f3ed;
+  --k-warn: #be7412;
+  --k-warn-soft: #fdf4e4;
+  --k-warn-border: rgba(190, 116, 18, 0.28);
+  --k-bad: #cc4141;
+  --k-bad-soft: #fbeaea;
+  --k-code-bg: #141e1b;
+  --k-code-ink: #d1e3dd;
+  --k-dock-fade: linear-gradient(to top, #f6f9f5 64%, rgba(246, 249, 245, 0));
+  --k-shadow-sm: 0 1px 2px rgba(22, 33, 28, 0.04), 0 6px 18px rgba(22, 33, 28, 0.035);
+  --k-shadow-dock: 0 10px 30px rgba(22, 33, 28, 0.08);
+
+  --background: var(--k-canvas-bg);
+  --foreground: var(--k-ink);
+  --card: var(--k-card);
+  --card-foreground: var(--k-ink);
+  --popover: var(--k-card);
+  --popover-foreground: var(--k-ink);
+  --primary: var(--k-brand);
+  --primary-foreground: #ffffff;
+  --secondary: var(--k-card-subtle);
+  --secondary-foreground: var(--k-ink);
+  --muted: var(--k-card-subtle);
+  --muted-foreground: var(--k-muted);
+  --accent: var(--k-brand-soft);
+  --accent-foreground: var(--k-brand-strong);
+  --destructive: var(--k-bad);
+  --destructive-foreground: #ffffff;
+  --border: var(--k-border);
+  --input: var(--k-border-strong);
+  --ring: var(--k-brand);
+
+  --desk-surface-2: var(--k-card-subtle);
+  --desk-surface-3: #f2f6f1;
+  --desk-ink-2: var(--k-ink-2);
+  --desk-line-2: var(--k-border-strong);
+  --desk-teal-soft: var(--k-brand-soft);
+  --desk-amber: var(--k-warn);
+  --desk-amber-soft: var(--k-warn-soft);
+  --desk-red: var(--k-bad);
+  --desk-red-soft: var(--k-bad-soft);
+
+  --whale-body: #248f74;
+  --whale-tail: #186e58;
+  --whale-fin: #186e58;
+  --whale-belly: #cdebe2;
+  --whale-blush: #7fd1bc;
+  --whale-smile: #eef7f4;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-desk-surface: var(--card);
+  --color-desk-surface-2: var(--desk-surface-2);
+  --color-desk-surface-3: var(--desk-surface-3);
+  --color-desk-ink: var(--foreground);
+  --color-desk-ink-2: var(--desk-ink-2);
+  --color-desk-muted: var(--muted-foreground);
+  --color-desk-line: var(--border);
+  --color-desk-line-2: var(--desk-line-2);
+  --color-desk-teal: var(--primary);
+  --color-desk-teal-soft: var(--desk-teal-soft);
+  --color-desk-amber: var(--desk-amber);
+  --color-desk-amber-soft: var(--desk-amber-soft);
+  --color-desk-red: var(--destructive);
+  --color-desk-red-soft: var(--desk-red-soft);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --font-sans:
+    "Inter", system-ui, -apple-system, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+  --font-mono:
+    "Cascadia Code", ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--k-frame-bg);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--primary) 22%, transparent);
+  }
+
+  :focus-visible {
+    outline: 2px solid color-mix(in oklab, var(--ring) 55%, transparent);
+    outline-offset: 2px;
+  }
+
+  [hidden] {
+    display: none !important;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--desk-line-2) transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---------- 状态与管家微动画 ---------- */
+.kn-pulse {
+  animation: kn-pulse 2.2s ease-in-out infinite;
+}
+
+.kn-bob {
+  animation: kn-bob 3.6s ease-in-out infinite;
+}
+
+@keyframes kn-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 var(--k-brand-ring);
+  }
+  50% {
+    box-shadow: 0 0 0 5px var(--k-brand-ring);
+  }
+}
+
+@keyframes kn-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+/* ---------- 矢量鲸鱼回退图形 ---------- */
+.kn-whale-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: kn-whale-blink 5.6s ease-in-out infinite;
+}
+
+.kn-whale-tail {
+  transform-box: fill-box;
+  transform-origin: 0% 50%;
+  animation: kn-whale-tail 3.4s ease-in-out infinite;
+}
+
+@keyframes kn-whale-blink {
+  0%,
+  92%,
+  100% {
+    transform: scaleY(1);
+  }
+  95% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes kn-whale-tail {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(-9deg);
+  }
+}

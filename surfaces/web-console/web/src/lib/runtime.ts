@@ -1,0 +1,246 @@
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import type {
+  ApprovalRequest,
+  ApprovalRespondResult,
+  BackupInspectionView,
+  BackupResultView,
+  CapabilitiesView,
+  ChatSendResult,
+  ClearPreviewView,
+  ClearResultView,
+  CollectorStatus,
+  DiagnosticsExportView,
+  DiagnosticsPreviewView,
+  DispatchRecord,
+  ExecutionControlView,
+  InsightReport,
+  Memory,
+  MemoryType,
+  OnboardingStepKey,
+  OnboardingStepStatus,
+  OnboardingStatusView,
+  Persona,
+  PersonaUpdateInput,
+  ProactiveStatus,
+  RestoreResultView,
+  RestoreStrategyView,
+  RunLogEvent,
+  SelfCheckResultView,
+  Session,
+  SoftwareScanOptions,
+  SoftwareScanResult,
+  StewardRecord,
+  Task,
+  UsageExportResult,
+  UsagePricingUpdateInput,
+  UsagePricingView,
+  UsageSummaryView,
+  WatchStatus,
+  WatchTriggerRecord,
+  WatchUpdateInput,
+} from "./types";
+import {
+  TauriReadOnlyTransport,
+  type TauriInvoke,
+  type TauriRuntimeMetadata,
+} from "./tauri-transport";
+
+/**
+ * 值班台与 Tauri 转发壳之间的最小连接面。
+ *
+ * 查询都通过 Transport；web 不直接读文件。对话发送复用 CLI / QQ 的消息处理，
+ * 用量单价由 Runtime 校验后写入；其余写入仍不经过 WebView。
+ */
+export interface RuntimeBridge {
+  /** 读取 Provider 的脱敏视图。 */
+  hydrate(): Promise<TauriRuntimeMetadata>;
+  /** 读取任务列表。 */
+  listTasks(): Promise<readonly Task[]>;
+  /** 读取运行日志。 */
+  queryLogs(): Promise<readonly RunLogEvent[]>;
+  /** 读取最近的派发记录。 */
+  getStewardHistory(limit?: number): Promise<readonly StewardRecord[]>;
+  /** 读取派活记录（直接动作、拒绝、桌面任务、agent 工单都会出现）。 */
+  listDispatches(limit?: number): Promise<readonly DispatchRecord[]>;
+  /** 读取单条派活（含步骤、产物与可操作错误）。 */
+  getDispatch(id: string): Promise<DispatchRecord | null>;
+  /** 取消一条非终态派活。 */
+  cancelDispatch(id: string): Promise<{ readonly canceled: boolean; readonly reason?: string }>;
+  /** 重试一条失败/超时/已取消的派活。 */
+  retryDispatch(id: string): Promise<DispatchRecord | null>;
+  /** 读取自动派单设置与运行状态。 */
+  getWatch(): Promise<WatchStatus>;
+  /** 修改自动派单设置；开启需要 confirmEnable。 */
+  updateWatch(input: WatchUpdateInput): Promise<WatchStatus>;
+  /** 读取自动派单触发记录（最新在前）。 */
+  listWatchRecords(limit?: number): Promise<readonly WatchTriggerRecord[]>;
+  /** 读取全局急停状态。 */
+  getExecutionControl(): Promise<ExecutionControlView>;
+  /** 一键急停。 */
+  pauseExecution(reason?: string): Promise<ExecutionControlView>;
+  /** 显式恢复。 */
+  resumeExecution(): Promise<ExecutionControlView>;
+  /** 读取今天的采集分析。 */
+  getInsightDaily(): Promise<InsightReport>;
+  /** 读取采集器状态。 */
+  getCollectorStatus(): Promise<CollectorStatus>;
+  /** 读取会话列表（含消息）。 */
+  listSessions(): Promise<readonly Session[]>;
+  /** 切换所有入口共享的活动会话。 */
+  activateSession(sessionId: string): Promise<Session>;
+  /** 读取长期记忆。 */
+  listMemories(): Promise<readonly Memory[]>;
+  /** 按本地确定性规则搜索记忆。 */
+  searchMemories(query: string): Promise<readonly Memory[]>;
+  /** 修改记忆内容、分类或标签。 */
+  updateMemory(
+    id: string,
+    input: { readonly content?: string; readonly type?: MemoryType; readonly tags?: readonly string[] },
+  ): Promise<Memory>;
+  /** 归档一条记忆。 */
+  archiveMemory(id: string): Promise<Memory>;
+  /** 永久删除一条记忆。 */
+  deleteMemory(id: string): Promise<boolean>;
+  /** 导出全部记忆为 JSON 文本。 */
+  exportMemories(): Promise<string>;
+  /** 读取人格。 */
+  getPersona(): Promise<Persona>;
+  /** 修改人格并立即持久化。 */
+  updatePersona(input: PersonaUpdateInput): Promise<Persona>;
+  /** 恢复默认人格。 */
+  resetPersona(): Promise<Persona>;
+  /** 读取主动关心设置与运行状态。 */
+  getProactive(): Promise<ProactiveStatus>;
+  /** 开启/关闭主动关心或修改间隔。 */
+  updateProactive(input: {
+    readonly enabled?: boolean;
+    readonly intervalMinutes?: number;
+  }): Promise<ProactiveStatus>;
+  /** 立即主动发起一次关心。 */
+  triggerProactive(): Promise<{ readonly text: string }>;
+  /** 读取 Kotana 缓存的软件扫描结果；从未扫描时为 null。 */
+  listSoftware(): Promise<SoftwareScanResult | null>;
+  /** 触发一次软件扫描。 */
+  scanSoftware(options?: SoftwareScanOptions): Promise<SoftwareScanResult>;
+  /** 读取能力分工、真实示例话术与可启动软件摘要。 */
+  getCapabilities(): Promise<CapabilitiesView>;
+  /** 读取所有渠道等待中的审批请求。 */
+  listApprovals(): Promise<readonly ApprovalRequest[]>;
+  /** 批准或拒绝一条待审批请求。 */
+  respondApproval(id: string, approved: boolean): Promise<ApprovalRespondResult>;
+  /** 读取首次使用引导状态。 */
+  getOnboarding(): Promise<OnboardingStatusView>;
+  /** 明确开始引导。 */
+  startOnboarding(): Promise<OnboardingStatusView>;
+  /** 跳过或恢复一个可选步骤。 */
+  markOnboardingStep(
+    step: OnboardingStepKey,
+    status: OnboardingStepStatus,
+  ): Promise<OnboardingStatusView>;
+  /** 稍后再说。 */
+  dismissOnboarding(): Promise<OnboardingStatusView>;
+  /** 重新打开引导。 */
+  resetOnboarding(): Promise<OnboardingStatusView>;
+  /** 读取今天与近 7 天的调用、token 与派活分布。 */
+  getUsageSummary(): Promise<UsageSummaryView>;
+  /** 导出最近若干天的原始用量记录。 */
+  exportUsage(days?: number): Promise<UsageExportResult>;
+  /** 读取模型单价配置。 */
+  getUsagePricing(): Promise<UsagePricingView>;
+  /** 保存模型单价配置。 */
+  updateUsagePricing(input: UsagePricingUpdateInput): Promise<UsagePricingView>;
+  /** 导出本地数据归档；传入口令时加密。 */
+  createBackup(outputPath?: string, passphrase?: string): Promise<BackupResultView>;
+  /** 检查归档完整性与版本兼容性；加密归档需要口令。 */
+  inspectBackup(archivePath: string, passphrase?: string): Promise<BackupInspectionView>;
+  /** 校验后恢复数据；加密归档需要口令。 */
+  restoreBackup(
+    archivePath: string,
+    strategy?: RestoreStrategyView,
+    passphrase?: string,
+  ): Promise<RestoreResultView>;
+  /** 预览清除范围。 */
+  previewClear(): Promise<ClearPreviewView>;
+  /** 二次确认后清除本地数据。 */
+  clearLocalData(confirmation: string): Promise<ClearResultView>;
+  /** 读取最近一次启动自检结果。 */
+  getDoctorSelfCheck(): Promise<SelfCheckResultView | null>;
+  /** 重新执行启动自检。 */
+  runDoctorSelfCheck(): Promise<SelfCheckResultView>;
+  /** 预览诊断包内容。 */
+  previewDiagnostics(days?: number): Promise<DiagnosticsPreviewView>;
+  /** 导出诊断包。 */
+  exportDiagnostics(days?: number): Promise<DiagnosticsExportView>;
+  /** 发送一条对话消息，返回本轮处理输出与产生的派活记录。 */
+  sendMessage(text: string): Promise<ChatSendResult>;
+}
+
+/** 创建基于 Tauri IPC（或显式传入的独立检视调用桥）的只读连接。 */
+export function createRuntimeBridge(customInvoke?: TauriInvoke): RuntimeBridge {
+  const invoke: TauriInvoke =
+    customInvoke ??
+    ((command, args) =>
+      tauriInvoke(command, args as Record<string, unknown> | undefined));
+  const transport = new TauriReadOnlyTransport({ invoke });
+
+  return {
+    hydrate: () => transport.hydrate(),
+    listTasks: () => transport.listTasks(),
+    queryLogs: () => transport.queryLogs(),
+    getStewardHistory: (limit) => transport.getStewardHistory(limit),
+    listDispatches: (limit) => transport.listDispatches(limit),
+    getDispatch: (id) => transport.getDispatch(id),
+    cancelDispatch: (id) => transport.cancelDispatch(id),
+    retryDispatch: (id) => transport.retryDispatch(id),
+    getWatch: () => transport.getWatch(),
+    updateWatch: (input) => transport.updateWatch(input),
+    listWatchRecords: (limit) => transport.listWatchRecords(limit),
+    getExecutionControl: () => transport.getExecutionControl(),
+    pauseExecution: (reason) => transport.pauseExecution(reason),
+    resumeExecution: () => transport.resumeExecution(),
+    getInsightDaily: () => transport.getInsightDaily(),
+    getCollectorStatus: () => transport.getCollectorStatus(),
+    listSessions: () => transport.listSessions(),
+    activateSession: (sessionId) => transport.activateSession(sessionId),
+    listMemories: () => transport.listMemories(),
+    searchMemories: (query) => transport.searchMemories(query),
+    updateMemory: (id, input) => transport.updateMemory(id, input),
+    archiveMemory: (id) => transport.archiveMemory(id),
+    deleteMemory: (id) => transport.deleteMemory(id),
+    exportMemories: () => transport.exportMemories(),
+    getPersona: () => transport.getPersona(),
+    updatePersona: (input) => transport.updatePersona(input),
+    resetPersona: () => transport.resetPersona(),
+    getProactive: () => transport.getProactive(),
+    updateProactive: (input) => transport.updateProactive(input),
+    triggerProactive: () => transport.triggerProactive(),
+    listSoftware: () => transport.listSoftware(),
+    scanSoftware: (options) => transport.scanSoftware(options),
+    getCapabilities: () => transport.getCapabilities(),
+    listApprovals: () => transport.listApprovals(),
+    respondApproval: (id, approved) => transport.respondApproval(id, approved),
+    getOnboarding: () => transport.getOnboarding(),
+    startOnboarding: () => transport.startOnboarding(),
+    markOnboardingStep: (step, status) =>
+      transport.markOnboardingStep(step, status),
+    dismissOnboarding: () => transport.dismissOnboarding(),
+    resetOnboarding: () => transport.resetOnboarding(),
+    getUsageSummary: () => transport.getUsageSummary(),
+    exportUsage: (days) => transport.exportUsage(days),
+    getUsagePricing: () => transport.getUsagePricing(),
+    updateUsagePricing: (input) => transport.updateUsagePricing(input),
+    createBackup: (outputPath, passphrase) =>
+      transport.createBackup(outputPath, passphrase),
+    inspectBackup: (archivePath, passphrase) =>
+      transport.inspectBackup(archivePath, passphrase),
+    restoreBackup: (archivePath, strategy, passphrase) =>
+      transport.restoreBackup(archivePath, strategy, passphrase),
+    previewClear: () => transport.previewClear(),
+    clearLocalData: (confirmation) => transport.clearLocalData(confirmation),
+    getDoctorSelfCheck: () => transport.getDoctorSelfCheck(),
+    runDoctorSelfCheck: () => transport.runDoctorSelfCheck(),
+    previewDiagnostics: (days) => transport.previewDiagnostics(days),
+    exportDiagnostics: (days) => transport.exportDiagnostics(days),
+    sendMessage: (text) => transport.sendMessage(text),
+  };
+}

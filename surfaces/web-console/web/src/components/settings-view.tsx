@@ -1,0 +1,909 @@
+import { useEffect, useMemo, useState } from "react";
+import { Loader2, Play, Power, QrCode, RefreshCw, Save, Square } from "lucide-react";
+import {
+  createLauncherTransport,
+  type LauncherStatus,
+  type QqBindStatus,
+} from "@/lib/launcher-transport";
+import { PageHeader } from "@/components/page-header";
+import { NoticeBanner, StateView, StatusChip } from "@/components/desk-ui";
+
+/** 模型服务下拉选项。 */
+const PROVIDERS: readonly { readonly value: string; readonly label: string }[] = [
+  { value: "deepseek", label: "DeepSeek" },
+  { value: "openai", label: "OpenAI 兼容" },
+];
+
+/** 表单字段。 */
+export interface SettingsForm {
+  provider: string;
+  model: string;
+  baseUrl: string;
+  apiKey: string;
+}
+
+export const EMPTY_FORM: SettingsForm = {
+  provider: "deepseek",
+  model: "",
+  baseUrl: "",
+  apiKey: "",
+};
+
+/**
+ * 设置中心。
+ *
+ * 这是值班台唯一的可写页面：通过启动器控制面保存模型服务与 API Key，
+ * 启停 Kotana 主程序和绑定 QQ；业务数据页面仍然只读。执行者管理已提升为一级页面，
+ * 这里只保留指向它的入口。
+ */
+export function SettingsView({
+  onOpenAgents,
+  onOpenOnboarding,
+  onOpenDoctor,
+}: {
+  onOpenAgents: () => void;
+  onOpenOnboarding: () => void;
+  onOpenDoctor: () => void;
+}) {
+  const launcher = useMemo(() => createLauncherTransport(), []);
+  const [status, setStatus] = useState<LauncherStatus | null>(null);
+  const [form, setForm] = useState<SettingsForm>(EMPTY_FORM);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [qq, setQq] = useState<QqBindStatus>({ state: "idle" });
+  const runtimeRunning = status?.runtime.running ?? false;
+
+  /** 读取状态并同步表单；已输入的 API Key 不覆盖。 */
+  function applyStatus(next: LauncherStatus): void {
+    setStatus(next);
+    setForm((current) => ({
+      provider: next.settings.provider,
+      model: next.settings.model,
+      baseUrl: next.settings.baseUrl,
+      apiKey: current.apiKey,
+    }));
+  }
+
+  async function refresh(): Promise<void> {
+    try {
+      applyStatus(await launcher.status());
+      setError(null);
+    } catch (cause) {
+      setError(describeError(cause));
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    launcher
+      .status()
+      .then((next) => {
+        if (!active) return;
+        applyStatus(next);
+      })
+      .catch((cause) => {
+        if (active) setError(describeError(cause));
+      });
+
+    return () => {
+      active = false;
+    };
+    // launcher 在组件生命周期内稳定，只需在挂载时读取一次。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (qq.state !== "waiting" && qq.state !== "qr") return;
+
+    const timer = window.setInterval(() => {
+      launcher
+        .qqStatus()
+        .then((next) => {
+          setQq(next);
+          if (next.state === "connected") {
+            setNotice("QQ 已绑定。");
+            void refresh();
+          }
+          if (next.state === "failed") {
+            setError(next.error);
+          }
+        })
+        .catch(() => {
+          // 单次轮询失败不打断，下一次继续。
+        });
+    }, 1_500);
+
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qq.state]);
+
+  /** 串行执行一个启动器操作。 */
+  async function run(
+    label: string,
+    action: () => Promise<LauncherStatus>,
+    message?: string,
+  ): Promise<void> {
+    setBusy(label);
+    setError(null);
+    setNotice(null);
+
+    try {
+      applyStatus(await action());
+      if (message) setNotice(message);
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function save(): Promise<void> {
+    setBusy("保存设置");
+    setError(null);
+    setNotice(null);
+
+    try {
+      const next = await launcher.saveSettings({
+        provider: form.provider,
+        model: form.model.trim(),
+        baseUrl: form.baseUrl.trim(),
+        apiKey: form.apiKey.trim() || undefined,
+      });
+      setStatus(next);
+      setForm((current) => ({
+        provider: next.settings.provider,
+        model: next.settings.model,
+        baseUrl: next.settings.baseUrl,
+        apiKey: "",
+      }));
+      setNotice("已保存，启动器正在重启 Kotana 主程序以应用新配置。");
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function bindQq(): Promise<void> {
+    setBusy("QQ 扫码绑定");
+    setError(null);
+    setNotice(null);
+
+    try {
+      setQq(await launcher.qqBind());
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** 本次进程内启停桌宠；不修改随 Kotana 启动偏好。 */
+  async function togglePet(enabled: boolean): Promise<void> {
+    setBusy(enabled ? "启动桌宠" : "停止桌宠");
+    setError(null);
+    setNotice(null);
+
+    try {
+      const next = await launcher.setPetEnabled(enabled);
+      // 只更新状态，不覆盖用户正在编辑的模型服务表单。
+      setStatus(next);
+      setNotice(
+        enabled
+          ? "桌宠已启动，仅本次运行生效。"
+          : "桌宠已停止，仅本次运行生效；任务、QQ 与主程序不受影响，下次启动按「随 Kotana 启动」决定。",
+      );
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** 修改随 Kotana 启动的持久化偏好。 */
+  async function togglePetAutostart(enabled: boolean): Promise<void> {
+    setBusy(enabled ? "开启随 Kotana 启动" : "关闭随 Kotana 启动");
+    setError(null);
+    setNotice(null);
+
+    try {
+      const next = await launcher.setPetAutostart(enabled);
+      setStatus(next);
+      setNotice(
+        enabled
+          ? "已开启：下次启动 Kotana 会自动拉起桌宠。"
+          : "已关闭：下次启动 Kotana 不再自动拉起桌宠。",
+      );
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** 修改 Kotana 的 Windows 当前用户开机自启。 */
+  async function toggleAutostart(enabled: boolean): Promise<void> {
+    setBusy(enabled ? "开启 Kotana 开机自启" : "关闭 Kotana 开机自启");
+    setError(null);
+    setNotice(null);
+
+    try {
+      const next = await launcher.setAutostart(enabled);
+      setStatus(next);
+      setNotice(enabled ? "已开启：Windows 登录后会自动启动 Kotana。" : "已关闭：Kotana 不会再随 Windows 登录启动。");
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+  async function quit(): Promise<void> {
+    if (!window.confirm("退出 Kotana 会停止主程序与值班台，确定继续？")) {
+      return;
+    }
+
+    setBusy("退出 Kotana");
+    setError(null);
+
+    try {
+      await launcher.quit();
+      setNotice("已请求退出 Kotana。");
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const running = runtimeRunning;
+  const hasApiKey = status?.settings.hasApiKey ?? false;
+
+  return (
+    <section className="mx-auto flex w-full max-w-3xl flex-col gap-3.5">
+      <PageHeader
+        group="系统"
+        title="设置中心"
+        summary="模型服务、主程序启停、QQ 与桌宠都在这里；保存后启动器会自动重启主程序，让配置生效。"
+        status={
+          status ? (
+            <>
+              <StatusChip tone={status.runtime.running ? "ok" : "bad"}>
+                {status.runtime.running ? "主程序运行中" : "主程序已停止"}
+              </StatusChip>
+              <StatusChip tone={hasApiKey ? "ok" : "warn"}>
+                {hasApiKey
+                  ? `${status.settings.provider} · ${status.settings.model || "未配置模型"}`
+                  : "模型服务未配置"}
+              </StatusChip>
+              <StatusChip tone={status.runtime.qqBound ? "ok" : "neutral"}>
+                QQ {status.runtime.qqBound ? "已绑定" : "未绑定"}
+              </StatusChip>
+              <StatusChip tone={status.runtime.petRunning ? "ok" : "neutral"}>
+                桌宠 {status.runtime.petRunning ? "运行中" : "已停止"}
+              </StatusChip>
+            </>
+          ) : (
+            <StatusChip tone="neutral">正在读取启动器状态</StatusChip>
+          )
+        }
+        meta={
+          status ? (
+            <>
+              <span>值班台 {status.runtime.webRunning ? "运行中" : "已停止"}</span>
+              <span>随 Kotana 启动 {status.settings.petEnabled ? "开启" : "关闭"}</span>
+              {status.runtime.pid ? <span>PID {status.runtime.pid}</span> : null}
+            </>
+          ) : undefined
+        }
+      />
+
+      {error && status ? <NoticeBanner tone="error">{error}</NoticeBanner> : null}
+      {notice ? <NoticeBanner tone="success">{notice}</NoticeBanner> : null}
+
+      {!status ? (
+        <div className="flex flex-1 items-center justify-center rounded-[10px] border border-desk-line bg-desk-surface">
+          {error ? (
+            <StateView
+              kind={/权限|forbidden|denied/i.test(error) ? "permission" : "error"}
+              title={/权限|forbidden|denied/i.test(error) ? "没有访问启动器的权限" : "读取启动器状态失败"}
+              hint={error}
+              action={
+                <button
+                  type="button"
+                  onClick={() => void refresh()}
+                  className="rounded border border-desk-line bg-white px-3 py-1 text-[11px] text-desk-ink-2 hover:border-desk-teal hover:text-desk-teal"
+                >
+                  重试
+                </button>
+              }
+            />
+          ) : (
+            <StateView
+              kind="loading"
+              title="正在读取启动器状态…"
+              hint="设置由启动器管理；启动器没运行时，这里会给出可读错误。"
+            />
+          )}
+        </div>
+      ) : (
+        <>
+          <StatusCard status={status} onRefresh={() => void refresh()} busy={busy !== null} />
+          <SettingsFormCard
+            form={form}
+            hasApiKey={hasApiKey}
+            busy={busy !== null}
+            onChange={(patch) => setForm((current) => ({ ...current, ...patch }))}
+            onSave={() => void save()}
+          />
+          <RuntimeActionsCard
+            running={running}
+            busy={busy}
+            onStart={() => void run("启动主程序", () => launcher.startRuntime(), "Kotana 主程序已启动。")}
+            onStop={() => void run("停止主程序", () => launcher.stopRuntime(), "Kotana 主程序已停止。")}
+            onRestart={() => void run("重启主程序", () => launcher.restartRuntime(), "Kotana 主程序已重启。")}
+            onOpenConsole={() => void run("打开值班台", () => launcher.openConsole())}
+            onQuit={() => void quit()}
+          />
+          <QqCard
+            qq={qq}
+            bound={status.runtime.qqBound}
+            busy={busy !== null}
+            onBind={() => void bindQq()}
+          />
+          <PetCard
+            autostart={status.settings.petEnabled}
+            running={status.runtime.petRunning}
+            runtimeRunning={status.runtime.running}
+            busy={busy !== null}
+            onToggleSession={(enabled) => void togglePet(enabled)}
+            onToggleAutostart={(enabled) => void togglePetAutostart(enabled)}
+          />
+          <AutostartCard
+            configured={status.settings.autostartConfigured}
+            enabled={status.settings.autostartEnabled}
+            conflict={status.settings.autostartConflict}
+            supported={status.settings.autostartSupported}
+            busy={busy !== null}
+            onToggle={(enabled) => void toggleAutostart(enabled)}
+          />
+
+          <div className="grid gap-2 sm:grid-cols-3">
+            <ShortcutCard
+              title="首次使用引导"
+              hint="连接模型服务 → 安装执行者 → 试第一句。"
+              action="重新打开 →"
+              onClick={onOpenOnboarding}
+            />
+            <ShortcutCard
+              title="执行者管理"
+              hint="安装、测试与指定路径。"
+              action="打开执行者 →"
+              onClick={onOpenAgents}
+            />
+            <ShortcutCard
+              title="自检与诊断"
+              hint="检查数据目录、模型服务与磁盘，导出诊断包。"
+              action="打开自检 →"
+              onClick={onOpenDoctor}
+            />
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** 设置页底部的跳转卡片。 */
+function ShortcutCard({
+  title,
+  hint,
+  action,
+  onClick,
+}: {
+  title: string;
+  hint: string;
+  action: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-desk-line bg-white px-3.5 py-2.5 text-left transition-colors hover:border-desk-teal/40 hover:bg-[#f7f9fe]"
+    >
+      <span className="min-w-0">
+        <span className="block text-[12.5px] font-semibold">{title}</span>
+        <span className="mt-0.5 block text-[11px] leading-5 text-desk-muted">{hint}</span>
+      </span>
+      <span className="text-[11px] font-semibold text-desk-teal">{action}</span>
+    </button>
+  );
+}
+
+/** 状态摘要。 */
+function StatusCard({
+  status,
+  onRefresh,
+  busy,
+}: {
+  status: LauncherStatus;
+  onRefresh: () => void;
+  busy: boolean;
+}) {
+  const rows: readonly { readonly label: string; readonly value: string; readonly mono?: boolean }[] = [
+    {
+      label: "Kotana 主程序",
+      value: status.runtime.running
+        ? `运行中${status.runtime.pid ? ` · PID ${status.runtime.pid}` : ""}`
+        : "已停止",
+    },
+    {
+      label: "模型服务",
+      value: status.runtime.provider
+        ? `${status.runtime.provider} · ${status.runtime.model ?? "未配置模型"}`
+        : "未配置",
+    },
+    {
+      label: "值班台",
+      value: status.runtime.webRunning ? "运行中" : "已停止",
+    },
+    {
+      label: "QQ",
+      value: status.runtime.qqBound
+        ? "已绑定"
+        : `未绑定${status.runtime.qqState === "idle" ? "" : `（${status.runtime.qqState}）`}`,
+    },
+    {
+      label: "桌宠",
+      value: status.runtime.petRunning
+        ? `运行中 · 随启动${status.settings.petEnabled ? "开启" : "关闭"}`
+        : `已停止 · 随启动${status.settings.petEnabled ? "开启" : "关闭"}`,
+    },
+    {
+      label: "开机自启",
+      value: !status.settings.autostartSupported
+        ? "开发环境未启用"
+        : status.settings.autostartEnabled
+          ? "已开启"
+          : status.settings.autostartConflict
+            ? "同名项指向其它程序"
+            : status.settings.autostartConfigured
+              ? "检测到旧 Kotana 路径"
+              : "未开启",
+    },
+    {
+      label: "运行环境",
+      value: status.environment === "development" ? "仓库开发环境" : "便携包",
+    },
+    { label: "数据目录", value: status.dataDir, mono: true },
+  ];
+
+  return (
+    <section className="rounded-md border border-desk-line bg-white">
+      <header className="flex items-center gap-2 border-b border-desk-line px-4 py-2.5">
+        <h2 className="text-[12.5px] font-semibold">运行状态</h2>
+        <span
+          className={
+            status.runtime.running
+              ? "ml-auto flex items-center gap-1.5 font-mono text-[11px] text-desk-teal"
+              : "ml-auto flex items-center gap-1.5 font-mono text-[11px] text-desk-red"
+          }
+        >
+          <i
+            aria-hidden="true"
+            className={
+              status.runtime.running
+                ? "size-1.5 rounded-full bg-desk-teal"
+                : "size-1.5 rounded-full bg-desk-red"
+            }
+          />
+          {status.runtime.running ? "在线" : "离线"}
+        </span>
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={busy}
+          aria-label="刷新状态"
+          title="刷新状态"
+          className="grid size-6 place-items-center rounded border border-desk-line text-desk-muted transition-colors hover:bg-desk-surface-2 hover:text-desk-ink disabled:opacity-50"
+        >
+          <RefreshCw className="size-3" />
+        </button>
+      </header>
+
+      <dl className="grid grid-cols-[112px_minmax(0,1fr)] gap-x-3 gap-y-1.5 px-4 py-3 text-[12px]">
+        {rows.map((row) => (
+          <div key={row.label} className="contents">
+            <dt className="text-desk-muted">{row.label}</dt>
+            <dd className={row.mono ? "break-all font-mono text-[11px] text-desk-ink-2" : "text-desk-ink"}>
+              {row.value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+
+      {status.lastError ? (
+        <p className="border-t border-desk-line px-4 py-2 text-[11px] leading-5 text-desk-red">
+          {status.lastError}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** 模型服务设置表单。 */
+export function SettingsFormCard({
+  form,
+  hasApiKey,
+  busy,
+  onChange,
+  onSave,
+}: {
+  form: SettingsForm;
+  hasApiKey: boolean;
+  busy: boolean;
+  onChange: (patch: Partial<SettingsForm>) => void;
+  onSave: () => void;
+}) {
+  return (
+    <section className="rounded-md border border-desk-line bg-white">
+      <header className="border-b border-desk-line px-4 py-2.5">
+        <h2 className="text-[12.5px] font-semibold">模型服务与密钥</h2>
+      </header>
+
+      <div className="grid gap-3 px-4 py-3">
+        <label className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-[12px]">
+          <span className="text-desk-muted">模型服务</span>
+          <select
+            value={form.provider}
+            onChange={(event) => onChange({ provider: event.target.value })}
+            className="h-8 rounded border border-desk-line bg-white px-2 text-[12px] outline-none focus:border-desk-teal"
+          >
+            {PROVIDERS.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-[12px]">
+          <span className="text-desk-muted">模型</span>
+          <input
+            value={form.model}
+            onChange={(event) => onChange({ model: event.target.value })}
+            placeholder={form.provider === "openai" ? "默认 gpt-4o-mini" : "默认 deepseek-chat"}
+            className="h-8 rounded border border-desk-line bg-white px-2 font-mono text-[11px] outline-none placeholder:text-[#6b7280] focus:border-desk-teal"
+          />
+        </label>
+
+        <label className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-[12px]">
+          <span className="text-desk-muted">Base URL</span>
+          <input
+            value={form.baseUrl}
+            onChange={(event) => onChange({ baseUrl: event.target.value })}
+            placeholder={
+              form.provider === "openai"
+                ? "默认 https://api.openai.com/v1"
+                : "默认 https://api.deepseek.com"
+            }
+            className="h-8 rounded border border-desk-line bg-white px-2 font-mono text-[11px] outline-none placeholder:text-[#6b7280] focus:border-desk-teal"
+          />
+        </label>
+
+        <label className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3 text-[12px]">
+          <span className="text-desk-muted">API Key</span>
+          <input
+            type="password"
+            value={form.apiKey}
+            onChange={(event) => onChange({ apiKey: event.target.value })}
+            placeholder={hasApiKey ? "已保存，留空表示不修改" : "尚未保存"}
+            autoComplete="off"
+            className="h-8 rounded border border-desk-line bg-white px-2 font-mono text-[11px] outline-none placeholder:text-[#6b7280] focus:border-desk-teal"
+          />
+        </label>
+
+        {!hasApiKey ? (
+          <p className="rounded border border-desk-amber/30 bg-desk-amber-soft px-2.5 py-1.5 text-[11px] leading-5 text-desk-amber">
+            Kotana 仍会运行；没配置 API Key 前，派活与记忆不可用，填好后保存即可。
+          </p>
+        ) : null}
+
+        <p className="text-[11px] leading-5 text-desk-muted">
+          留空模型与 Base URL 时使用模型服务的默认值。保存后启动器会自动重启 Kotana 主程序，
+          新配置无需手动重启即可生效。
+        </p>
+      </div>
+
+      <footer className="flex items-center gap-2 border-t border-desk-line px-4 py-2.5">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onSave}
+          className="flex h-8 items-center gap-1.5 rounded bg-desk-teal px-3 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+        >
+          <Save className="size-3.5" aria-hidden="true" />
+          保存设置
+        </button>
+        <span className="text-[11px] text-desk-muted">API Key 保存在 Windows 凭据管理器。</span>
+      </footer>
+    </section>
+  );
+}
+
+/** Kotana 主程序的生命周期操作。 */
+function RuntimeActionsCard({
+  running,
+  busy,
+  onStart,
+  onStop,
+  onRestart,
+  onOpenConsole,
+  onQuit,
+}: {
+  running: boolean;
+  busy: string | null;
+  onStart: () => void;
+  onStop: () => void;
+  onRestart: () => void;
+  onOpenConsole: () => void;
+  onQuit: () => void;
+}) {
+  return (
+    <section className="rounded-md border border-desk-line bg-white">
+      <header className="border-b border-desk-line px-4 py-2.5">
+        <h2 className="text-[12.5px] font-semibold">Kotana 主程序</h2>
+      </header>
+
+      <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+        <button
+          type="button"
+          disabled={busy !== null || running}
+          onClick={onStart}
+          className="flex h-8 items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+        >
+          <Play className="size-3.5" aria-hidden="true" />
+          启动
+        </button>
+        <button
+          type="button"
+          disabled={busy !== null || !running}
+          onClick={onStop}
+          className="flex h-8 items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+        >
+          <Square className="size-3.5" aria-hidden="true" />
+          停止
+        </button>
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={onRestart}
+          className="flex h-8 items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+        >
+          <RefreshCw className="size-3.5" aria-hidden="true" />
+          重启
+        </button>
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={onOpenConsole}
+          className="flex h-8 items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+        >
+          打开值班台
+        </button>
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={onQuit}
+          className="ml-auto flex h-8 items-center gap-1.5 rounded border border-desk-red/30 px-3 text-[12px] text-desk-red transition-colors hover:bg-desk-red-soft disabled:opacity-50"
+        >
+          <Power className="size-3.5" aria-hidden="true" />
+          退出 Kotana
+        </button>
+      </div>
+
+      {busy ? (
+        <p className="flex items-center gap-2 border-t border-desk-line px-4 py-2 text-[11px] text-desk-muted">
+          <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+          {busy}…
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** Kotana 当前用户开机自启。 */
+function AutostartCard({
+  configured,
+  enabled,
+  conflict,
+  supported,
+  busy,
+  onToggle,
+}: {
+  configured: boolean;
+  enabled: boolean;
+  conflict: boolean;
+  supported: boolean;
+  busy: boolean;
+  onToggle: (enabled: boolean) => void;
+}) {
+  return (
+    <section className="rounded-md border border-desk-line bg-white">
+      <header className="border-b border-desk-line px-4 py-2.5">
+        <h2 className="text-[12.5px] font-semibold">Kotana 开机自启</h2>
+      </header>
+      <div className="space-y-3 px-4 py-3">
+        <p className="text-[12px] leading-5 text-desk-ink-2">
+          使用当前 Windows 用户的启动项，不需要管理员权限。启动器会在用户登录时启动，主程序和桌宠仍按各自设置运行。
+        </p>
+        {!supported ? (
+          <p className="text-[11px] leading-5 text-desk-muted">
+            当前是仓库开发环境，为避免污染开发机，不提供开机自启写入；便携包启动器可开启此功能。
+          </p>
+        ) : null}
+        {supported && conflict ? (
+          <p className="text-[11px] leading-5 text-desk-red">
+            检测到同名启动项指向其它程序。为避免覆盖或误删，Kotana 不会修改它；请先在 Windows 启动应用设置中处理冲突。
+          </p>
+        ) : null}
+        {supported && configured && !enabled && !conflict ? (
+          <p className="text-[11px] leading-5 text-desk-muted">
+            检测到旧的 Kotana 启动器路径。开启后会迁移到当前启动器路径。
+          </p>
+        ) : null}
+        <label className="flex h-8 w-fit cursor-pointer items-center gap-2 rounded border border-desk-line px-3 text-[12px]">
+          <input
+            type="checkbox"
+            checked={enabled}
+            disabled={busy || !supported || conflict}
+            onChange={(event) => onToggle(event.target.checked)}
+            className="size-3.5 accent-desk-ink"
+          />
+          随 Windows 登录启动 Kotana
+        </label>
+      </div>
+    </section>
+  );
+}
+/** 桌宠开关。 */
+function PetCard({
+  autostart,
+  running,
+  runtimeRunning,
+  busy,
+  onToggleSession,
+  onToggleAutostart,
+}: {
+  autostart: boolean;
+  running: boolean;
+  runtimeRunning: boolean;
+  busy: boolean;
+  onToggleSession: (enabled: boolean) => void;
+  onToggleAutostart: (enabled: boolean) => void;
+}) {
+  return (
+    <section className="rounded-md border border-desk-line bg-white">
+      <header className="flex items-center gap-2 border-b border-desk-line px-4 py-2.5">
+        <h2 className="text-[12.5px] font-semibold">桌宠</h2>
+        <span className="ml-auto text-[11px] text-desk-muted">
+          {running ? "运行中" : "已停止"}
+        </span>
+      </header>
+
+      <div className="space-y-3 px-4 py-3">
+        <p className="text-[12px] leading-5 text-desk-ink-2">
+          <b className="font-semibold">定位：</b>
+          桌宠是 Kotana 的桌面入口和状态指示，不是另一个助手，也不持有会话。
+          对话与任务始终在 Kotana 主程序里，值班台只是查看窗口；关闭桌宠不会中断任务、QQ 或主程序。
+        </p>
+        <p className="text-[12px] leading-5 text-desk-muted">
+          「本次运行」只影响当前 Kotana 进程里的这个入口；「随 Kotana 启动」决定下次启动是否自动拉起。
+          桌宠不再显示自己的系统托盘图标，统一由 Kotana 托盘管理。
+        </p>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            disabled={busy || !runtimeRunning}
+            title={runtimeRunning ? undefined : "Kotana 主程序未运行，无法操作本次运行的桌宠"}
+            onClick={() => onToggleSession(!running)}
+            className="flex h-8 items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+          >
+            {running ? (
+              <Square className="size-3.5" aria-hidden="true" />
+            ) : (
+              <Play className="size-3.5" aria-hidden="true" />
+            )}
+            {running ? "关闭桌宠（本次运行）" : "启动桌宠（本次运行）"}
+          </button>
+
+          <label className="flex h-8 cursor-pointer items-center gap-2 rounded border border-desk-line px-3 text-[12px]">
+            <input
+              type="checkbox"
+              checked={autostart}
+              disabled={busy}
+              onChange={(event) => onToggleAutostart(event.target.checked)}
+              className="size-3.5 accent-desk-ink"
+            />
+            随 Kotana 启动
+          </label>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** QQ 扫码绑定。 */
+function QqCard({
+  qq,
+  bound,
+  busy,
+  onBind,
+}: {
+  qq: QqBindStatus;
+  bound: boolean;
+  busy: boolean;
+  onBind: () => void;
+}) {
+  return (
+    <section className="rounded-md border border-desk-line bg-white">
+      <header className="flex items-center gap-2 border-b border-desk-line px-4 py-2.5">
+        <h2 className="text-[12.5px] font-semibold">QQ 通道</h2>
+        <span className="ml-auto text-[11px] text-desk-muted">
+          {bound ? "已绑定" : "未绑定"}
+        </span>
+      </header>
+
+      <div className="flex flex-wrap items-start gap-4 px-4 py-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <p className="text-[12px] leading-5 text-desk-muted">
+            扫码绑定后，QQ 私聊由 Kotana 接管。二维码只在本机值班台显示。
+          </p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onBind}
+            className="flex h-8 w-fit items-center gap-1.5 rounded border border-desk-line px-3 text-[12px] transition-colors hover:bg-desk-surface-2 disabled:opacity-50"
+          >
+            <QrCode className="size-3.5" aria-hidden="true" />
+            开始扫码绑定
+          </button>
+          <p className="text-[11px] leading-5 text-desk-muted">{qqStateText(qq)}</p>
+        </div>
+
+        {qq.state === "qr" ? (
+          <div
+            className="size-[168px] shrink-0 rounded border border-desk-line bg-white p-2 [&_svg]:size-full"
+            // 二维码 SVG 来自本机 Runtime 的 qrcode 库，不经过外部输入。
+            dangerouslySetInnerHTML={{ __html: qq.qrSvg }}
+          />
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+/** QQ 阶段的可读说明。 */
+function qqStateText(qq: QqBindStatus): string {
+  switch (qq.state) {
+    case "idle":
+      return "尚未开始扫码。";
+    case "waiting":
+      return "等待 QQ 客户端返回二维码…";
+    case "qr":
+      return "请使用手机 QQ 扫描右侧二维码。";
+    case "connected":
+      return "扫码成功，QQ 已绑定。";
+    case "failed":
+      return `绑定失败：${qq.error}`;
+  }
+}
+
+/** 把异常转成可以展示的一句话。 */
+function describeError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  return "发生了未知错误。重试一次；如果还不行，打开运行日志看看原因。";
+}

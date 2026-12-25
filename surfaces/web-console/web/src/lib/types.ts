@@ -1,0 +1,1087 @@
+/**
+ * 值班台的只读视图类型。
+ *
+ * 字段与 Kotana `WebConsoleService` 返回的形状保持一致；这里只声明展示与
+ * 显式写入需要的结构，不依赖 Runtime 源码。
+ */
+
+/** Provider 的脱敏视图；API Key 不会出现在这里。 */
+export interface ProviderConfigView {
+  readonly provider: string;
+  readonly model: string | null;
+  readonly baseUrl: string | null;
+  readonly timeoutMs: number;
+  readonly hasApiKey: boolean;
+  readonly maxRetries: number;
+  readonly rateLimitMaxRequests: number;
+  readonly rateLimitWindowMs: number;
+}
+
+/** Kotana 运行模式。 */
+export type Mode = "leisure" | "work";
+
+/** 当前运行模式及其最近一次变更信息。 */
+export interface ModeState {
+  readonly id: string;
+  readonly mode: Mode;
+  readonly changedAt: string;
+}
+
+/** 任务生命周期状态。 */
+export type TaskStatus =
+  | "pending"
+  | "running"
+  | "paused"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+/** 任务暂停时的恢复点。 */
+export interface TaskCheckpoint {
+  readonly summary: string;
+  readonly recordedAt: string;
+}
+
+/** Kotana 任务。 */
+export interface Task {
+  readonly id: string;
+  readonly title: string;
+  readonly description?: string;
+  readonly status: TaskStatus;
+  readonly checkpoint?: TaskCheckpoint;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+/** 运行状态快照。 */
+export interface RuntimeState {
+  readonly mode: ModeState;
+  readonly tasks: readonly Task[];
+  readonly updatedAt: string;
+}
+
+/** 会话消息发送方。 */
+export type MessageRole = "system" | "user" | "assistant" | "tool";
+
+/** 消息中的工具调用。 */
+export interface MessageToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly arguments: Readonly<Record<string, unknown>>;
+}
+
+/** 规范化消息。 */
+export interface Message {
+  readonly id: string;
+  readonly role: MessageRole;
+  readonly content: string;
+  readonly toolCallId?: string;
+  readonly toolCalls?: readonly MessageToolCall[];
+  readonly metadata?: Readonly<Record<string, unknown>>;
+  readonly createdAt: string;
+}
+
+/** 会话状态。 */
+export type SessionStatus = "active" | "closed";
+
+/** 会话用途。 */
+export type SessionKind = "standard" | "companion";
+
+/** 会话。 */
+export interface Session {
+  readonly id: string;
+  readonly title?: string;
+  readonly kind?: SessionKind;
+  readonly status: SessionStatus;
+  readonly messages: readonly Message[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+/** 记忆分类。 */
+export type MemoryType = "fact" | "preference" | "instruction" | "event" | "note";
+
+/** 记忆生命周期。 */
+export type MemoryStatus = "active" | "archived";
+
+/** 记忆来源渠道。 */
+export type MemorySource = "cli" | "qq" | "web" | "collector" | "system";
+
+/** 记忆所属会话类型。 */
+export type MemorySessionKind = "companion" | "standard";
+
+/** 长期记忆。 */
+export interface Memory {
+  readonly id: string;
+  readonly type: MemoryType;
+  readonly content: string;
+  readonly status: MemoryStatus;
+  readonly tags?: readonly string[];
+  readonly source?: MemorySource;
+  readonly sessionKind?: MemorySessionKind;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** 可持久化人格。 */
+export interface Persona {
+  readonly name: string;
+  readonly summary: string;
+  readonly description: string;
+  readonly updatedAt: string;
+}
+
+/** 修改人格时允许传入的字段。 */
+export interface PersonaUpdateInput {
+  readonly name?: string;
+  readonly summary?: string;
+  readonly description?: string;
+}
+
+/** 主动关心设置。 */
+export interface ProactiveSettings {
+  readonly enabled: boolean;
+  readonly intervalMinutes: number;
+  readonly lastTriggeredAt?: string;
+}
+
+/** 主动关心的设置与运行状态。 */
+export interface ProactiveStatus {
+  readonly settings: ProactiveSettings;
+  readonly running: boolean;
+}
+
+/** 一条目录监听规则。 */
+export interface WatchRule {
+  readonly id: string;
+  readonly name: string;
+  readonly directory: string;
+  /** 文件名模式，如 `*`、`*.md`。 */
+  readonly pattern: string;
+  /** 任务模板，支持 {{fileName}}、{{filePath}}、{{fileDir}}、{{modifiedAt}}。 */
+  readonly promptTemplate: string;
+  readonly enabled: boolean;
+}
+
+/** 自动派单设置。 */
+export interface WatchSettings {
+  readonly enabled: boolean;
+  readonly rules: readonly WatchRule[];
+}
+
+/** 自动派单设置与运行状态。 */
+export interface WatchStatus {
+  readonly settings: WatchSettings;
+  readonly running: boolean;
+  readonly activeDirectories: readonly string[];
+}
+
+/** 自动派单规则输入；id 缺省时由 Runtime 生成。 */
+export interface WatchRuleInput {
+  readonly id?: string;
+  readonly name: string;
+  readonly directory: string;
+  readonly pattern?: string;
+  readonly promptTemplate: string;
+  readonly enabled?: boolean;
+}
+
+/** 修改自动派单设置。 */
+export interface WatchUpdateInput {
+  readonly enabled?: boolean;
+  readonly rules?: readonly WatchRuleInput[];
+  /** 从关闭切到开启时必须显式确认。 */
+  readonly confirmEnable?: boolean;
+}
+
+/** 一次自动派单触发的状态。 */
+export type WatchTriggerStatus =
+  | "triggered"
+  | "blocked"
+  | "rejected"
+  | "completed"
+  | "failed"
+  | "timed-out"
+  | "cancelled"
+  | "needs-approval";
+
+/** 一条自动派单触发记录。 */
+export interface WatchTriggerRecord {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly at: string;
+  readonly updatedAt: string;
+  readonly status: WatchTriggerStatus;
+  readonly ruleId: string;
+  readonly ruleName: string;
+  readonly directory: string;
+  readonly fileName: string;
+  readonly filePath: string;
+  readonly fingerprint: string;
+  readonly taskText: string;
+  readonly dispatchId?: string;
+  readonly agentId?: string;
+  readonly agentName?: string;
+  readonly capability?: string;
+  readonly capabilityLabel?: string;
+  readonly message?: string;
+  readonly error?: string;
+}
+
+/** 运行日志级别。 */
+export type RunLogLevel = "debug" | "info" | "warn" | "error";
+
+/** 运行日志事件类型。 */
+export type RunLogEventType =
+  | "run.started"
+  | "run.completed"
+  | "run.failed"
+  | "run.cancelled"
+  | "session.created"
+  | "message.appended"
+  | "provider.requested"
+  | "provider.responded"
+  | "tool.completed"
+  | "tool.failed"
+  | "command.approval_requested"
+  | "command.approved"
+  | "command.rejected"
+  | "command.executed"
+  | "command.failed"
+  | "memory.rank.degraded";
+
+/** 运行日志事件。 */
+export interface RunLogEvent {
+  readonly schemaVersion: 1;
+  readonly eventId: string;
+  readonly eventType: RunLogEventType;
+  readonly level: RunLogLevel;
+  readonly occurredAt: string;
+  readonly runId: string;
+  readonly sessionId?: string;
+  readonly taskId?: string;
+  readonly payload: Readonly<Record<string, unknown>>;
+}
+
+/** 运行日志查询条件。 */
+export interface RunLogFilter {
+  readonly runId?: string;
+  readonly sessionId?: string;
+  readonly taskId?: string;
+  readonly eventType?: RunLogEventType;
+}
+
+/** 采集器状态。 */
+export interface CollectorStatus {
+  readonly running: boolean;
+  readonly paused: boolean;
+  readonly dataDir: string;
+  readonly dbPath: string;
+  readonly todayTotal: number;
+  readonly totalEvents: number;
+  readonly lastEventAt?: string;
+}
+
+/** 分析里的单个应用。 */
+export interface InsightApp {
+  readonly name: string;
+  readonly apps: readonly string[];
+  readonly category: string;
+  readonly ms: number;
+}
+
+/** 分析里的用途分布。 */
+export interface InsightCategory {
+  readonly category: string;
+  readonly ms: number;
+}
+
+/** 分析里的站点分布。 */
+export interface InsightSite {
+  readonly host: string;
+  readonly count: number;
+  readonly category?: string;
+}
+
+/** 分析里的搜索记录。 */
+export interface InsightSearch {
+  readonly ts?: number;
+  readonly engine: string;
+  readonly query: string;
+}
+
+/** 分析里的专注度。 */
+export interface InsightFocus {
+  readonly longestMs: number;
+  readonly longestApp: string | null;
+  readonly avgSegmentMs: number;
+}
+
+/** 分析里的空档。 */
+export interface InsightGap {
+  readonly from: number;
+  readonly to: number;
+  readonly ms: number;
+}
+
+/** 一次分析的结构化结果。 */
+export interface InsightAnalysis {
+  readonly from: number;
+  readonly to: number;
+  readonly spanMs: number;
+  readonly activeMs: number;
+  readonly idleMs: number;
+  readonly unrecordedMs: number;
+  readonly switches: number;
+  readonly clickCount: number;
+  readonly apps: readonly InsightApp[];
+  readonly categories?: readonly InsightCategory[];
+  readonly sites?: readonly InsightSite[];
+  readonly searches: readonly InsightSearch[];
+  readonly focus?: InsightFocus;
+  readonly gaps: readonly InsightGap[];
+  readonly firstActivity?: number | null;
+  readonly lastActivity?: number | null;
+}
+
+/** 一次分析输出：结构化结果 + 人话报告。 */
+export interface InsightReport {
+  readonly from: number;
+  readonly to: number;
+  readonly analysis: InsightAnalysis;
+  readonly text: string;
+}
+
+/** 派活验收结论。 */
+export type AgentOutcome = "done" | "failed" | "needs-approval" | "timed-out";
+
+/** 管家任务来源。 */
+export type StewardTaskSource = "user" | "watch" | "schedule";
+
+/** 管家收到的一份任务。 */
+export interface StewardTask {
+  readonly id: string;
+  readonly source: StewardTaskSource;
+  readonly text: string;
+  readonly context: Readonly<Record<string, unknown>>;
+  readonly priority: number;
+  readonly createdAt: string;
+}
+
+/** 一次派活后的验收报告。 */
+export interface StewardReport {
+  readonly task: StewardTask;
+  readonly outcome: AgentOutcome;
+  readonly text: string;
+  readonly speech: string;
+  readonly durationMs: number;
+  readonly eventCount: number;
+}
+
+/** 落盘的派发记录：`<dataDir>/steward/dispatches.jsonl` 的一行。 */
+export interface StewardRecord {
+  readonly at: string;
+  readonly report: StewardReport;
+}
+
+/** 派活生命周期状态；与 Kotana 的派活记录端口一致。 */
+export type DispatchStatus =
+  | "submitted"
+  | "planned"
+  | "dispatched"
+  | "running"
+  | "cancellation-requested"
+  | "needs-approval"
+  | "completed"
+  | "failed"
+  | "timed-out"
+  | "cancelled";
+
+/** 稳定的可操作错误码；与 Kotana 领域层一致。 */
+export type KotanaErrorCode =
+  | "PROVIDER_NOT_CONFIGURED"
+  | "PROVIDER_AUTH_FAILED"
+  | "AGENT_NOT_INSTALLED"
+  | "AGENT_NEEDS_LOGIN"
+  | "AGENT_NOT_INVOKABLE"
+  | "AGENT_VERSION_INCOMPATIBLE"
+  | "NO_CAPABLE_EXECUTOR"
+  | "ACTION_BLOCKED"
+  | "SOFTWARE_NOT_CALLABLE"
+  | "DESKTOP_EXECUTOR_UNAVAILABLE"
+  | "DESKTOP_WRITE_NOT_ALLOWED"
+  | "APPROVAL_REQUIRED"
+  | "APPROVAL_TIMEOUT"
+  | "EXECUTION_TIMEOUT"
+  | "EXECUTION_FAILED"
+  | "RUNTIME_NOT_RUNNING"
+  | "QQ_NOT_BOUND"
+  | "SESSION_NOT_FOUND";
+
+/** 错误动作可以跳转的一级视图。 */
+export type ErrorView =
+  | "settings"
+  | "agents"
+  | "software"
+  | "orders"
+  | "chat"
+  | "collector";
+
+/** 错误卡片上的直接动作。 */
+export type ErrorAction =
+  | {
+      readonly kind: "open-view";
+      readonly view: ErrorView;
+      readonly label?: string;
+      readonly agentId?: string;
+      readonly orderId?: string;
+    }
+  | { readonly kind: "retry-dispatch"; readonly dispatchId: string }
+  | { readonly kind: "cancel-dispatch"; readonly dispatchId: string }
+  | { readonly kind: "copy-command"; readonly command: string }
+  | { readonly kind: "open-url"; readonly url: string };
+
+/** 可操作错误：原因、下一步与直达动作。 */
+export interface ActionableError {
+  readonly code: KotanaErrorCode;
+  readonly title: string;
+  readonly message: string;
+  readonly retryable: boolean;
+  readonly actions: readonly ErrorAction[];
+  readonly detail?: string;
+}
+
+/** 步骤事件类别。 */
+export type DispatchStepKind =
+  | "status"
+  | "thinking"
+  | "tool_call"
+  | "tool_result"
+  | "text"
+  | "final";
+
+/** 一条中间步骤。 */
+export interface DispatchStepEvent {
+  readonly schemaVersion: 1;
+  readonly dispatchId: string;
+  readonly at: string;
+  readonly kind: DispatchStepKind;
+  readonly title: string;
+  readonly detail?: string;
+  readonly toolName?: string;
+  readonly toolCallId?: string;
+  readonly durationMs?: number;
+}
+
+/** agent 回传的产物。 */
+export interface DispatchArtifact {
+  readonly label: string;
+  readonly path: string;
+  readonly kind: "file" | "directory";
+}
+
+/** 执行前动作预览；与 Kotana 领域层一致。 */
+export interface ActionPreview {
+  readonly kind: "desktop" | "host";
+  readonly action: string;
+  readonly target?: string;
+  readonly window?: string;
+  readonly element?: string;
+  readonly content?: string;
+  readonly address?: string;
+  readonly recipient?: string;
+  readonly summary: string;
+  readonly detail: string;
+}
+
+/** 全局执行控制状态；三个入口读取同一份事实。 */
+export interface ExecutionControlView {
+  readonly paused: boolean;
+  readonly pausedAt?: string;
+  readonly reason?: string;
+  /** 本次急停实际停止的任务数；仅急停返回时带。 */
+  readonly stopped?: number;
+}
+
+/** 审批来源渠道。 */
+export type ApprovalOrigin = "cli" | "qq" | "web";
+
+/** 审批生命周期状态。 */
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired";
+
+/**
+ * 一条待审批请求。
+ *
+ * 任意渠道发起后都出现在值班台收件箱；批准/拒绝后所有入口共享同一结果。
+ */
+export interface ApprovalRequest {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly origin: ApprovalOrigin;
+  readonly requesterId?: string;
+  readonly taskId?: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly taskText?: string;
+  readonly toolName?: string;
+  readonly argsPreview?: string;
+  /** 执行前预览：目标应用、输入内容、打开地址与消息对象。 */
+  readonly preview?: ActionPreview;
+  readonly risk: "write";
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  readonly status: ApprovalStatus;
+}
+
+/** 审批答复结果；后到者返回 already-handled。 */
+export type ApprovalRespondResult =
+  | {
+      readonly ok: true;
+      readonly status: "approved" | "rejected";
+      readonly request: ApprovalRequest;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "not-found" | "already-handled" | "forbidden";
+      readonly status?: ApprovalStatus;
+    };
+
+/** 派活生命周期事件。 */
+export interface DispatchRecordEvent {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly status: DispatchStatus;
+  readonly at: string;
+  readonly text: string;
+  readonly message?: string;
+  readonly agentId?: string;
+  readonly capability?: string;
+  readonly capabilityLabel?: string;
+  readonly agentName?: string;
+  readonly preferredAgentId?: string;
+  readonly preferredAgentName?: string;
+  readonly fallbackReason?: string;
+  readonly durationMs?: number;
+  readonly retryOf?: string;
+}
+
+/**
+ * 派活记录。
+ *
+ * 事实来源是 `<dataDir>/steward/dispatch-events.jsonl`；直接动作、软件启动、
+ * 桌面任务、能力路由拒绝与 agent 工单都会写入，值班台据此展示工单。
+ * `steps/artifacts/error/durationMs` 是后加的可选字段，旧记录没有时按原方式展示。
+ */
+export interface DispatchRecord {
+  readonly id: string;
+  readonly status: DispatchStatus;
+  readonly text: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly plan?: Readonly<Record<string, unknown>>;
+  readonly agentId?: string;
+  readonly capability?: string;
+  readonly capabilityLabel?: string;
+  readonly agentName?: string;
+  /** 能力路由的首选执行者与实际切换原因。 */
+  readonly preferredAgentId?: string;
+  readonly preferredAgentName?: string;
+  readonly fallbackReason?: string;
+  /** 交给管家后生成的工单 ID；有值时由验收报告代表这一单。 */
+  readonly stewardTaskId?: string;
+  readonly cwd?: string;
+  readonly message?: string;
+  readonly error?: ActionableError;
+  readonly durationMs?: number;
+  readonly retryOf?: string;
+  readonly artifacts?: readonly DispatchArtifact[];
+  readonly steps?: readonly DispatchStepEvent[];
+  readonly exitCode?: number | null;
+  readonly stdout?: string;
+  readonly stderr?: string;
+  readonly toolCalls?: readonly unknown[];
+  readonly conclusion?: string;
+  /** 生命周期事件，按写入顺序。 */
+  readonly events?: readonly DispatchRecordEvent[];
+}
+
+/** 本轮写入长期记忆的轻提示；只包含本轮新增或覆盖的记忆。 */
+export interface MemoryWriteHint {
+  readonly id: string;
+  readonly type: MemoryType;
+  readonly content: string;
+}
+
+/** 值班台对话发送结果。 */
+export interface ChatSendResult {
+  readonly text: string;
+  readonly dispatch: DispatchRecord | null;
+  readonly error?: ActionableError | null;
+  /** 本轮实际写入的记忆；没有写入时为空数组或缺失。 */
+  readonly memoryWritten?: readonly MemoryWriteHint[];
+}
+
+/** 软件连接测试结果。 */
+export interface SoftwareConnectionInfo {
+  readonly status: "ok" | "failed" | "skipped";
+  readonly error?: string;
+  readonly reason?: string;
+  readonly hints?: readonly string[];
+}
+
+/** 一个本机软件。 */
+export interface SoftwareScanItem {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "cli" | "app" | "program";
+  readonly available: boolean;
+  readonly callable: boolean;
+  readonly command?: string;
+  readonly path?: string;
+  readonly version?: string;
+  readonly publisher?: string;
+  readonly capabilities: readonly string[];
+  readonly tasks: readonly string[];
+  readonly methods: readonly string[];
+  readonly alternatives: readonly string[];
+  readonly callableVia?: string;
+  readonly connection?: SoftwareConnectionInfo;
+}
+
+/** 软件扫描结果。 */
+export interface SoftwareScanResult {
+  readonly schemaVersion: 1;
+  readonly scannedAt: string;
+  readonly platform: string;
+  readonly drives?: readonly string[];
+  readonly items: readonly SoftwareScanItem[];
+}
+
+/** 一次软件扫描的可选参数。 */
+export interface SoftwareScanOptions {
+  readonly drives?: readonly string[];
+  readonly includeUncallable?: boolean;
+  readonly includeAll?: boolean;
+}
+
+/** 执行者能力状态；只有 available 能真实接活。 */
+export type CapabilityExecutorStatus =
+  | "available"
+  | "needs_login"
+  | "not_invokable"
+  | "missing"
+  | "error";
+
+/** 一项能力、中文名与当前是否可执行。 */
+export interface CapabilityEntry {
+  readonly capability: string;
+  readonly label: string;
+  readonly available?: boolean;
+  readonly fix?: CapabilityFixView;
+}
+
+/** Kotana 自己做的能力。 */
+export interface CapabilitySelfView {
+  readonly id: string;
+  readonly name: string;
+  readonly capabilities: readonly CapabilityEntry[];
+  readonly note?: string;
+}
+
+/** 一个外部执行者当前的能力与状态。 */
+export interface CapabilityExecutorView {
+  readonly id: string;
+  readonly name: string;
+  readonly capabilities: readonly CapabilityEntry[];
+  readonly status: CapabilityExecutorStatus;
+  readonly statusLabel: string;
+  readonly role?: string;
+  readonly loginHint?: string;
+  readonly note?: string;
+}
+
+/** 一条路由规则，例如「代码开发优先交给 dsh」。 */
+export interface CapabilityRuleView {
+  readonly capability: string;
+  readonly label: string;
+  readonly executorId: string;
+  readonly executorName: string;
+  readonly executorKind: "self" | "agent";
+  readonly text: string;
+}
+
+/** 示例不可用时的修复入口。 */
+export interface CapabilityFixView {
+  readonly view: "agents" | "software";
+  readonly label: string;
+  readonly agentId?: string;
+}
+
+/**
+ * 新手默认场景。
+ *
+ * 与示例话术不同：只包含当前真实可用的能力，点一下就能填入或直接执行。
+ */
+export interface CapabilityScenarioView {
+  readonly id: string;
+  readonly title: string;
+  readonly prompt: string;
+  readonly capability: string;
+  readonly capabilityLabel: string;
+  readonly executorId: string;
+  readonly executorName: string;
+  /** 预期耗时，只给范围。 */
+  readonly etaLabel: string;
+  /** 是否推荐作为第一步。 */
+  readonly recommended: boolean;
+}
+
+/** 一条可以直接使用的示例话术。 */
+export interface CapabilityExampleView {
+  readonly id: string;
+  readonly text: string;
+  readonly capability: string;
+  readonly capabilityLabel: string;
+  readonly executorId: string;
+  readonly executorName: string;
+  readonly available: boolean;
+  readonly statusLabel: string;
+  readonly reason: string;
+  readonly fix?: CapabilityFixView;
+}
+
+/** 能力分工视图：复用能力表、agent 扫描与软件清单。 */
+export interface CapabilitiesView {
+  readonly schemaVersion: 1;
+  readonly scannedAt: string;
+  readonly self: CapabilitySelfView;
+  readonly executors: readonly CapabilityExecutorView[];
+  readonly rules: readonly CapabilityRuleView[];
+  readonly examples: readonly CapabilityExampleView[];
+  /** 当前真实可用、可以直接执行的默认场景；不可用能力不会出现在这里。 */
+  readonly scenarios?: readonly CapabilityScenarioView[];
+  readonly software: {
+    readonly scanned: boolean;
+    readonly callableCount: number;
+    readonly error?: string;
+  };
+}
+
+/** 首次使用引导的步骤；agent 与 qq 可跳过。 */
+export type OnboardingStepKey = "provider" | "agent" | "qq" | "firstChat";
+
+/** 单个引导步骤状态；done 只来自真实检测。 */
+export type OnboardingStepStatus = "pending" | "done" | "skipped";
+
+/** 四个步骤的状态表。 */
+export type OnboardingSteps = Record<OnboardingStepKey, OnboardingStepStatus>;
+
+/** 各步骤的真实检测结果。 */
+export interface OnboardingDetected {
+  readonly provider: boolean;
+  readonly agent: boolean;
+  readonly qq: boolean;
+  readonly firstChat: boolean;
+}
+
+/**
+ * 首次使用引导状态。
+ *
+ * steps 已经过真实检测校正（agent 除外：由 Agents 页的扫描结果补齐），
+ * dismissed/started 用来决定是否自动弹出引导。
+ */
+export interface OnboardingStatusView {
+  readonly schemaVersion: 1;
+  readonly steps: OnboardingSteps;
+  readonly detected: OnboardingDetected;
+  readonly dismissed: boolean;
+  readonly started: boolean;
+  readonly completed: boolean;
+  readonly updatedAt: string;
+}
+
+/** 模型调用来源渠道。 */
+export type UsageChannel = "cli" | "qq" | "web" | "system";
+
+/** 一个统计窗口内的基础总量。 */
+export interface UsageTotals {
+  readonly modelCalls: number;
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly totalTokens: number;
+  readonly unknownUsageCalls: number;
+  readonly partialUsageCalls: number;
+  readonly dispatches: number;
+  readonly dispatchDurationMs: number;
+  readonly degradedDispatches: number;
+}
+
+/** 按渠道的模型调用分布。 */
+export interface UsageChannelRow {
+  readonly channel: UsageChannel;
+  readonly calls: number;
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly totalTokens: number;
+  readonly unknownUsageCalls: number;
+}
+
+/** 按模型的调用分布。 */
+export interface UsageModelRow {
+  readonly model: string;
+  readonly calls: number;
+  readonly promptTokens: number;
+  readonly completionTokens: number;
+  readonly totalTokens: number;
+  readonly unknownUsageCalls: number;
+  readonly cost: number | null;
+}
+
+/** 按 agent 的派活分布。 */
+export interface UsageAgentRow {
+  readonly agentId: string;
+  readonly agentName?: string;
+  readonly dispatches: number;
+  readonly durationMs: number;
+  readonly degradedDispatches: number;
+  readonly completed: number;
+  readonly failed: number;
+}
+
+/** 费用视图；amount 为 null 时必须看 reason。 */
+export interface UsageCostView {
+  readonly amount: number | null;
+  readonly currency: string | null;
+  readonly available: boolean;
+  readonly incomplete: boolean;
+  readonly unpricedModels: readonly string[];
+  readonly reason?: string;
+}
+
+/** 一个统计窗口。 */
+export interface UsageWindowView {
+  readonly from: string;
+  readonly to: string;
+  readonly totals: UsageTotals;
+  readonly byChannel: readonly UsageChannelRow[];
+  readonly byModel: readonly UsageModelRow[];
+  readonly byAgent: readonly UsageAgentRow[];
+  readonly cost: UsageCostView;
+}
+
+/** 用量摘要：今天与近 7 天。 */
+export interface UsageSummaryView {
+  readonly schemaVersion: 1;
+  readonly generatedAt: string;
+  readonly today: UsageWindowView;
+  readonly last7Days: UsageWindowView;
+  readonly pricing: {
+    readonly configured: boolean;
+    readonly currency: string | null;
+    readonly unpricedModels: readonly string[];
+  };
+}
+
+/** 单个模型的单价；按每百万 token 计价。 */
+export interface UsagePricingModel {
+  readonly inputPerMillionTokens: number;
+  readonly outputPerMillionTokens: number;
+}
+
+/** 当前单价配置。 */
+export interface UsagePricingView {
+  readonly currency: string;
+  readonly models: Readonly<Record<string, UsagePricingModel>>;
+}
+
+/** 保存单价的输入。 */
+export interface UsagePricingUpdateInput {
+  readonly currency?: string;
+  readonly models: Readonly<Record<string, UsagePricingModel>>;
+}
+
+/** 导出结果；由 WebView 触发下载。 */
+export interface UsageExportResult {
+  readonly fileName: string;
+  readonly content: string;
+  readonly recordCount: number;
+  readonly from: string;
+  readonly to: string;
+}
+
+/** 备份里被排除或被跳过的条目。 */
+export interface BackupExclusionView {
+  readonly path: string;
+  readonly reason: string;
+}
+
+/** 一次备份的结果。 */
+export interface BackupResultView {
+  readonly archivePath: string;
+  readonly fileCount: number;
+  readonly totalBytes: number;
+  readonly excluded: readonly BackupExclusionView[];
+  readonly skipped: readonly BackupExclusionView[];
+  readonly createdAt: string;
+  /** 是否用口令加密。 */
+  readonly encrypted: boolean;
+}
+
+/** 归档摘要；不包含文件内容。 */
+export interface BackupManifestView {
+  readonly format: string;
+  readonly schemaVersion: number;
+  readonly dataSchemaVersion: number;
+  readonly appVersion: string;
+  readonly createdAt: string;
+  readonly fileCount: number;
+  readonly totalBytes: number;
+  readonly checksum: string;
+  readonly excluded: readonly BackupExclusionView[];
+  readonly skipped: readonly BackupExclusionView[];
+  /** 归档是否加密。 */
+  readonly encrypted: boolean;
+}
+
+/** 归档检查结果；不兼容时只给原因。 */
+export type BackupInspectionView =
+  | {
+      readonly compatible: true;
+      readonly archivePath: string;
+      readonly encrypted: boolean;
+      readonly manifest: BackupManifestView;
+      readonly conflicts: readonly { readonly path: string }[];
+    }
+  | {
+      readonly compatible: false;
+      readonly archivePath: string;
+      readonly reason: string;
+      readonly encrypted?: boolean;
+      readonly passwordRequired?: boolean;
+    };
+
+/** 恢复冲突策略。 */
+export type RestoreStrategyView = "merge" | "overwrite";
+
+/** 一次恢复的结果。 */
+export interface RestoreResultView {
+  readonly archivePath: string;
+  readonly strategy: RestoreStrategyView;
+  readonly restored: readonly string[];
+  readonly merged: readonly string[];
+  readonly skipped: readonly BackupExclusionView[];
+  readonly autoBackupPath: string | null;
+  /** 归档是否加密。 */
+  readonly encrypted: boolean;
+}
+
+/** 清除预览里的一个条目。 */
+export interface ClearEntryPreviewView {
+  readonly id: string;
+  readonly label: string;
+  readonly path: string;
+  readonly exists: boolean;
+  readonly fileCount: number;
+  readonly totalBytes: number;
+}
+
+/** 清除预览：会删除什么、保留什么。 */
+export interface ClearPreviewView {
+  readonly entries: readonly ClearEntryPreviewView[];
+  readonly kept: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly path: string;
+    readonly reason: string;
+  }[];
+}
+
+/** 自检单项结论。 */
+export type SelfCheckStatus = "pass" | "warn" | "fail";
+
+/** 单个自检项；失败或警告时 remediation 给出可操作建议。 */
+export interface SelfCheckCheckView {
+  readonly id: string;
+  readonly title: string;
+  readonly status: SelfCheckStatus;
+  readonly summary: string;
+  readonly remediation?: string;
+  readonly details?: Readonly<Record<string, unknown>>;
+  readonly blocking: boolean;
+}
+
+/** 最近一次启动自检结果。 */
+export interface SelfCheckResultView {
+  readonly schemaVersion: 1;
+  readonly type: "self-check";
+  readonly checkedAt: string;
+  readonly overall: SelfCheckStatus;
+  readonly blocking: boolean;
+  readonly checks: readonly SelfCheckCheckView[];
+}
+
+/** 诊断包的时间范围。 */
+export interface DiagnosticsRangeView {
+  readonly days: number;
+  readonly from: string;
+  readonly to: string;
+}
+
+/** 诊断包内的一条内容。 */
+export interface DiagnosticsEntryView {
+  readonly path: string;
+  readonly source: string;
+  readonly bytes: number;
+  readonly truncated: boolean;
+  readonly notes?: readonly string[];
+}
+
+/** 被排除的路径。 */
+export interface DiagnosticsExclusionView {
+  readonly path: string;
+  readonly reason: string;
+}
+
+/** 导出前的诊断包预览；不写文件。 */
+export interface DiagnosticsPreviewView {
+  readonly schemaVersion: 1;
+  readonly format: "kotana-diagnostics";
+  readonly generatedAt: string;
+  readonly range: DiagnosticsRangeView;
+  readonly entries: readonly DiagnosticsEntryView[];
+  readonly excluded: readonly DiagnosticsExclusionView[];
+  readonly totalBytes: number;
+  readonly estimatedZipBytes: number;
+  readonly maxBytes: number;
+}
+
+/** 一次诊断包导出结果。 */
+export interface DiagnosticsExportView {
+  readonly schemaVersion: 1;
+  readonly format: "kotana-diagnostics";
+  readonly archivePath: string;
+  readonly bytes: number;
+  readonly createdAt: string;
+  readonly range: DiagnosticsRangeView;
+  readonly entries: readonly DiagnosticsEntryView[];
+  readonly excluded: readonly DiagnosticsExclusionView[];
+  readonly manifest: Readonly<Record<string, unknown>>;
+}
+
+/** 清除结果。 */
+export interface ClearResultView {
+  readonly deleted: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly path: string;
+  }[];
+  readonly kept: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly path: string;
+    readonly reason: string;
+  }[];
+}
