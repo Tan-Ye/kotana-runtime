@@ -1,0 +1,25 @@
+{
+  "name": "host-actions",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "宿主机结构化动作执行器：启动软件、打开 URL，不让调用方拼接 shell 字符串",
+  "exports": {
+    ".": "./src/index.ts",
+    "./entry": "./src/main.ts"
+  },
+  "bin": {
+    "host-actions": "./src/main.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}
