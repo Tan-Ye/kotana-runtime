@@ -26,7 +26,7 @@ import {
 } from "@/lib/orders";
 import { useKotanaSnapshot } from "@/lib/store";
 import { useStore } from "@/lib/store-context";
-import type { DispatchStatus, ErrorAction, Persona } from "@/lib/types";
+import type { ErrorAction, Persona } from "@/lib/types";
 import {
   getUiPreferencesStore,
   useUiPreferences,
@@ -91,6 +91,43 @@ export function App({
     void store.init();
   }, [store]);
 
+  // 订阅主程序主动推送事件（替代多路 1s/3s 轮询），并在窗口回到前台或极端长时间静默时兜底校对。
+  useEffect(() => {
+    const detach = store.startEventSubscription();
+    let lastReconcileAt = 0;
+
+    const reconcileIfDue = (minGapMs: number, requireIdlePush = false): void => {
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastReconcileAt < minGapMs) return;
+      if (requireIdlePush && now - store.getLastPushEventAtMs() < 30_000) return;
+      lastReconcileAt = now;
+      void store.reconcileLiveState();
+    };
+
+    const handleFocus = (): void => reconcileIfDue(5_000);
+    const handleVisibility = (): void => {
+      if (document.visibilityState === "visible") {
+        reconcileIfDue(5_000);
+      }
+    };
+
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    // 极端情况下若长期未收到推送帧，每 60 秒做一次轻量一致性保底。
+    const fallbackTimer = window.setInterval(() => {
+      reconcileIfDue(30_000, true);
+    }, 60_000);
+
+    return () => {
+      detach();
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.clearInterval(fallbackTimer);
+    };
+  }, [store]);
+
   // 读取当前持久化人格（名称与简介展示在侧栏与 chat 管家侧栏中）。
   useEffect(() => {
     if (!snapshot.ready) return;
@@ -106,16 +143,7 @@ export function App({
     };
   }, [snapshot.ready, store]);
 
-  // 主动问候可能追加到活动会话；低频刷新，让值班台直接看到站内消息。
-  useEffect(() => {
-    if (!snapshot.ready) return;
-
-    const timer = window.setInterval(() => {
-      void store.refreshSessions().catch(() => undefined);
-    }, 3_000);
-
-    return () => window.clearInterval(timer);
-  }, [snapshot.ready, store]);
+  // 主动问候与会话消息变更由 `sessions.changed` 推送事件驱动；此处不再常驻轮询。
 
   // 首启判断：未配置模型服务或引导已开始但没走完时进入首次使用引导。
   useEffect(() => {
@@ -195,20 +223,7 @@ export function App({
     void store.refreshDispatchDetail(selectedDispatchId).catch(() => undefined);
   }, [selectedDispatchId, snapshot.dispatches, store]);
 
-  const hasActive = orders.some(
-    (order) =>
-      order.status !== null && !TERMINAL_DISPATCH_STATUSES.has(order.status),
-  );
-
-  useEffect(() => {
-    if (!hasActive) return;
-
-    const timer = window.setInterval(() => {
-      void store.refreshDispatches();
-    }, 1_000);
-
-    return () => window.clearInterval(timer);
-  }, [hasActive, store]);
+  // 派活状态、审批队列与全局急停均由主程序推送事件驱动；首屏由 init() 拉取，重连与切回前台时兜底校对。
 
   useEffect(() => {
     if (notice === null) return;
@@ -225,29 +240,7 @@ export function App({
     void store.refreshCapabilities();
   }, [snapshot.ready, snapshot.capabilities, showOnboarding, view, store]);
 
-  // 持续同步跨入口待审批队列。
-  useEffect(() => {
-    if (!snapshot.ready) return;
-
-    void store.refreshApprovals();
-    const timer = window.setInterval(() => {
-      void store.refreshApprovals();
-    }, 1_000);
-
-    return () => window.clearInterval(timer);
-  }, [snapshot.ready, store]);
-
-  // 持续同步跨入口急停状态。
-  useEffect(() => {
-    if (!snapshot.ready) return;
-
-    void store.refreshExecutionControl();
-    const timer = window.setInterval(() => {
-      void store.refreshExecutionControl();
-    }, 1_000);
-
-    return () => window.clearInterval(timer);
-  }, [snapshot.ready, store]);
+  // 审批收件箱与急停状态已由推送事件实时同步。
 
   if (!snapshot.ready) {
     return <BootScreen error={snapshot.error} prefs={prefs} />;
@@ -535,6 +528,22 @@ export function App({
           />
         ) : null}
 
+        {snapshot.storageHealth?.status === "warn" ? (
+          <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-desk-amber/35 bg-desk-amber-soft px-5 py-1.5 text-[11.5px] text-desk-amber">
+            <span>
+              <strong className="font-semibold">容量提醒</strong> ·{" "}
+              {snapshot.storageHealth.summary}
+            </span>
+            <button
+              type="button"
+              onClick={() => navigate({ view: "system", tab: "data" })}
+              className="rounded-lg border border-desk-amber/40 bg-desk-surface px-2.5 py-0.5 text-[11px] font-semibold text-desk-amber transition hover:opacity-85"
+            >
+              前往清理
+            </button>
+          </div>
+        ) : null}
+
         {snapshot.error || snapshot.warnings.length > 0 || prefs.storageError ? (
           <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-1 border-b border-desk-line bg-desk-amber-soft px-5 py-1.5 text-[11.5px] text-desk-amber">
             <span className="font-semibold">状态提示</span>
@@ -797,6 +806,9 @@ export function App({
                   clearLocalData={(confirmation) =>
                     store.clearLocalData(confirmation)
                   }
+                  storageHealth={snapshot.storageHealth}
+                  onRefreshStorageHealth={() => store.refreshStorageHealth()}
+                  onClearFactLogs={(ids) => store.clearFactLogs(ids)}
                 />
               ) : (
                 <DoctorView doctor={snapshot.doctor} actions={doctorActions} />
@@ -879,11 +891,3 @@ function BootScreen({
     </main>
   );
 }
-
-/** 派活终态；不在集合里的状态需要轮询刷新。 */
-const TERMINAL_DISPATCH_STATUSES = new Set<DispatchStatus>([
-  "completed",
-  "failed",
-  "timed-out",
-  "cancelled",
-]);

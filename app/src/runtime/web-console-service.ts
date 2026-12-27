@@ -299,7 +299,7 @@ export function createWebConsoleService(
           throw new Error("开启自动派活前需要先确认。");
         }
 
-        return runtime.watchService.configure({
+        const updated = await runtime.watchService.configure({
           ...(typeof object["enabled"] === "boolean"
             ? { enabled: object["enabled"] }
             : {}),
@@ -307,6 +307,8 @@ export function createWebConsoleService(
             ? {}
             : { rules: readWatchRules(object["rules"]) }),
         });
+        runtime.notifyWatchChange();
+        return updated;
       }
       case "watch.records":
         return runtime.watchService.listRecords(
@@ -428,10 +430,23 @@ export function createWebConsoleService(
       }
       case "data.clear.preview":
         return runtime.dataManagementService.previewClear();
-      case "data.clear":
-        return runtime.dataManagementService.clearLocalData({
+      case "data.clear": {
+        const result = await runtime.dataManagementService.clearLocalData({
           confirmation: readString(payload, "confirmation"),
         });
+        void runtime.storageHealthService.inspect().catch(() => undefined);
+        return result;
+      }
+      case "storage.health.get":
+        return runtime.storageHealthService.inspect();
+      case "storage.logs.clear": {
+        const object = readObject(payload);
+        const ids = object["ids"];
+        if (!Array.isArray(ids) || !ids.every((item) => typeof item === "string")) {
+          throw new Error("ids 必须是非空字符串数组");
+        }
+        return runtime.storageHealthService.clearLogs(ids);
+      }
       case "software.list":
         return softwareSnapshot;
       case "software.scan": {

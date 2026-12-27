@@ -129,6 +129,10 @@ function fakeRuntime(dataDir: string): {
     previewClear: ReturnType<typeof vi.fn>;
     clearLocalData: ReturnType<typeof vi.fn>;
   };
+  storageHealthService: {
+    inspect: ReturnType<typeof vi.fn>;
+    clearLogs: ReturnType<typeof vi.fn>;
+  };
   selfCheckService: {
     readLast: ReturnType<typeof vi.fn>;
     run: ReturnType<typeof vi.fn>;
@@ -339,6 +343,24 @@ function fakeRuntime(dataDir: string): {
     proactiveService,
     activityContext,
     dataManagementService,
+    storageHealthService: {
+      inspect: vi.fn(async () => ({
+        schemaVersion: 1,
+        checkedAt: "2026-12-27T08:00:00.000Z",
+        status: "ok",
+        thresholds: { maxFileBytes: 1024, maxFileLines: 100, maxTotalBytes: 4096, maxTotalLines: 400 },
+        totalBytes: 0, totalLines: 0, totalExceeded: false, totalReasons: [], entries: [], exceededIds: [], summary: "ok",
+      })),
+      clearLogs: vi.fn(async (ids: readonly string[]) => ({
+        clearedIds: ids, freedBytes: 120, clearedLines: 5,
+        report: {
+          schemaVersion: 1, checkedAt: "2026-12-27T08:00:00.000Z", status: "ok",
+          thresholds: { maxFileBytes: 1024, maxFileLines: 100, maxTotalBytes: 4096, maxTotalLines: 400 },
+          totalBytes: 0, totalLines: 0, totalExceeded: false, totalReasons: [], entries: [], exceededIds: [], summary: "ok",
+        },
+      })),
+    },
+    notifyWatchChange: vi.fn(),
     controlPlane,
   } as unknown as RuntimeComponents;
 
@@ -356,6 +378,7 @@ function fakeRuntime(dataDir: string): {
     proactiveService,
     activityContext,
     dataManagementService,
+    storageHealthService: (runtime as unknown as { storageHealthService: { inspect: ReturnType<typeof vi.fn>; clearLogs: ReturnType<typeof vi.fn> } }).storageHealthService,
     selfCheckService,
     diagnosticsService,
     controlPlane,
@@ -809,5 +832,19 @@ describe("createWebConsoleService", () => {
     })) as { readonly count: number };
 
     expect(exported.count).toBe(1);
+  });
+
+  it("storage.health.get 与 storage.logs.clear 受控制面确认保护并转发到服务", async () => {
+    const { runtime, storageHealthService, auditEntries } = fakeRuntime(makeDataDir());
+    const service = createWebConsoleService(runtime);
+
+    await expect(service.handle("storage.health.get", null)).resolves.toMatchObject({ schemaVersion: 1, status: "ok" });
+    expect(storageHealthService.inspect).toHaveBeenCalledTimes(1);
+
+    await expect(service.handle("storage.logs.clear", { ids: ["dispatch-steps"] })).rejects.toThrow("confirm=true");
+    expect(auditEntries.at(-1)?.outcome).toBe("confirmation-required");
+
+    await expect(service.handle("storage.logs.clear", { ids: ["dispatch-steps"], confirm: true })).resolves.toMatchObject({ clearedIds: ["dispatch-steps"], clearedLines: 5 });
+    expect(storageHealthService.clearLogs).toHaveBeenCalledWith(["dispatch-steps"]);
   });
 });

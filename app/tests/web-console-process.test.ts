@@ -262,4 +262,34 @@ describe("WebConsoleProcess", () => {
     // 只调用过启动前的 `--status`，dispose 不会再发 `--quit`。
     expect(harness.run).toHaveBeenCalledOnce();
   });
+
+  it("publishEvent 向子进程写入递增序号的推送帧，未连接时安全返回 false", async () => {
+    const harness = createHarness();
+    expect(harness.instance.publishEvent("approvals.changed", { items: [] })).toBe(
+      false,
+    );
+
+    await harness.instance.start();
+    expect(harness.instance.publishEvent("approvals.changed", { items: [{ id: "a1" }] })).toBe(
+      true,
+    );
+    expect(harness.instance.publishEvent("execution-control.changed", { status: { paused: true } })).toBe(
+      true,
+    );
+
+    await vi.waitFor(() => {
+      expect(harness.lines).toHaveLength(3);
+    });
+    const first = JSON.parse(harness.lines[1] ?? "") as Record<string, unknown>;
+    const second = JSON.parse(harness.lines[2] ?? "") as Record<string, unknown>;
+    expect(first["kind"]).toBe("event");
+    expect(first["schemaVersion"]).toBe(1);
+    expect(first["topic"]).toBe("approvals.changed");
+    expect(first["seq"]).toBe(1);
+    expect(second["seq"]).toBe(2);
+
+    expect(harness.instance.publishEvent("dispatches.changed", { blob: "x".repeat(300 * 1024) })).toBe(
+      false,
+    );
+  });
 });

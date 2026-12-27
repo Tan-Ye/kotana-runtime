@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   Archive,
   Download,
   Loader2,
+  RefreshCw,
   ShieldCheck,
   Trash2,
   Upload,
@@ -20,8 +21,11 @@ import type {
   BackupResultView,
   ClearPreviewView,
   ClearResultView,
+  FactLogId,
   RestoreResultView,
   RestoreStrategyView,
+  StorageHealthReport,
+  StorageLogsClearResult,
 } from "@/lib/types";
 
 /**
@@ -36,6 +40,9 @@ export function DataView({
   restoreBackup,
   previewClear,
   clearLocalData,
+  storageHealth,
+  onRefreshStorageHealth,
+  onClearFactLogs,
 }: {
   createBackup: (
     outputPath?: string,
@@ -52,7 +59,31 @@ export function DataView({
   ) => Promise<RestoreResultView>;
   previewClear: () => Promise<ClearPreviewView>;
   clearLocalData: (confirmation: string) => Promise<ClearResultView>;
+  storageHealth: StorageHealthReport | null;
+  onRefreshStorageHealth: () => Promise<StorageHealthReport | null>;
+  onClearFactLogs: (ids: readonly FactLogId[]) => Promise<StorageLogsClearResult>;
 }) {
+  const [selectedLogIds, setSelectedLogIds] = useState<readonly FactLogId[]>([]);
+  const [logsRefreshing, setLogsRefreshing] = useState(false);
+  const [confirmLogsOpen, setConfirmLogsOpen] = useState(false);
+  const [logsClearing, setLogsClearing] = useState(false);
+  const [logsClearResult, setLogsClearResult] =
+    useState<StorageLogsClearResult | null>(null);
+
+  // 报告到达或超阈值集合变化时，自动预勾选超阈值项（不会强行覆盖用户后续清空选择）。
+  useEffect(() => {
+    if (storageHealth === null) return;
+    setSelectedLogIds((current) => {
+      if (current.length > 0) {
+        const existing = new Set(
+          storageHealth.entries.filter((e) => e.exists).map((e) => e.id),
+        );
+        return current.filter((id) => existing.has(id));
+      }
+      return storageHealth.exceededIds;
+    });
+  }, [storageHealth]);
+
   const [backupPath, setBackupPath] = useState("");
   const [backupPassphrase, setBackupPassphrase] = useState("");
   const [backupBusy, setBackupBusy] = useState(false);
@@ -203,6 +234,51 @@ export function DataView({
     }
   }
 
+  async function refreshStorage(): Promise<void> {
+    setLogsRefreshing(true);
+    setError(null);
+    try {
+      await onRefreshStorageHealth();
+    } catch (caught) {
+      setError(describe(caught));
+    } finally {
+      setLogsRefreshing(false);
+    }
+  }
+
+  function toggleLogId(id: FactLogId): void {
+    setSelectedLogIds((current) =>
+      current.includes(id)
+        ? current.filter((item) => item !== id)
+        : [...current, id],
+    );
+  }
+
+  async function confirmClearLogs(): Promise<void> {
+    if (selectedLogIds.length === 0) {
+      setError("请至少勾选一项要清理的事实日志。");
+      return;
+    }
+
+    setLogsClearing(true);
+    setError(null);
+    setLogsClearResult(null);
+
+    try {
+      const result = await onClearFactLogs(selectedLogIds);
+      setLogsClearResult(result);
+      setConfirmLogsOpen(false);
+      setSelectedLogIds([]);
+      setNotice(
+        `已清理 ${result.clearedIds.length} 项事实日志，释放 ${formatBytes(result.freedBytes)}（${result.clearedLines.toLocaleString("zh-CN")} 条）。`,
+      );
+    } catch (caught) {
+      setError(describe(caught));
+    } finally {
+      setLogsClearing(false);
+    }
+  }
+
   const existingPreviewEntries =
     preview?.entries.filter((entry) => entry.exists) ?? [];
 
@@ -224,6 +300,196 @@ export function DataView({
 
       {error ? <NoticeBanner tone="error">{error}</NoticeBanner> : null}
       {notice ? <NoticeBanner tone="success">{notice}</NoticeBanner> : null}
+
+      <section
+        className={`flex flex-col overflow-hidden rounded-2xl border bg-desk-surface ${
+          storageHealth?.status === "warn"
+            ? "border-desk-amber/50"
+            : "border-desk-line"
+        }`}
+        style={{ boxShadow: "var(--k-shadow-sm)" }}
+      >
+        <PanelHead
+          title="JSONL 事实日志容量监控与清理"
+          hint={
+            storageHealth === null
+              ? "正在统计…"
+              : `总计 ${formatBytes(storageHealth.totalBytes)} / ${storageHealth.totalLines.toLocaleString("zh-CN")} 条（阈值 ${formatBytes(storageHealth.thresholds.maxTotalBytes)} / ${storageHealth.thresholds.maxTotalLines.toLocaleString("zh-CN")} 条）`
+          }
+          right={
+            <button
+              type="button"
+              onClick={() => void refreshStorage()}
+              disabled={logsRefreshing}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] text-desk-ink-2 transition-colors hover:bg-desk-surface-2 hover:text-desk-ink disabled:opacity-50"
+            >
+              {logsRefreshing ? (
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <RefreshCw className="size-3.5" aria-hidden="true" />
+              )}
+              刷新统计
+            </button>
+          }
+        />
+        <div className="flex flex-col gap-3 p-4">
+          {storageHealth === null ? (
+            <p className="text-[12px] text-desk-muted">尚未获取到事实日志统计。</p>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <p
+                  className={
+                    storageHealth.status === "warn"
+                      ? "font-medium text-desk-amber"
+                      : "text-desk-ink-2"
+                  }
+                >
+                  {storageHealth.summary}
+                </p>
+                <StatusChip
+                  tone={storageHealth.status === "warn" ? "warn" : "ok"}
+                >
+                  {storageHealth.status === "warn" ? "超过预警阈值" : "容量正常"}
+                </StatusChip>
+              </div>
+
+              <div className="grid gap-1.5 text-[12px] text-desk-ink-2">
+                {storageHealth.entries.map((entry) => {
+                  const checked = selectedLogIds.includes(entry.id);
+                  return (
+                    <label
+                      key={entry.id}
+                      className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2 ${
+                        !entry.exists
+                          ? "border-dashed border-desk-line text-desk-muted"
+                          : entry.exceeded
+                            ? "cursor-pointer border-desk-amber/45 bg-desk-amber-soft/60"
+                            : "cursor-pointer border-desk-line bg-desk-surface-2"
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <input
+                          type="checkbox"
+                          disabled={!entry.exists || logsClearing}
+                          checked={checked}
+                          onChange={() => toggleLogId(entry.id)}
+                          className="size-3.5 accent-desk-teal disabled:opacity-40"
+                        />
+                        <span className="min-w-0">
+                          <span className="font-medium text-desk-ink">
+                            {entry.label}
+                          </span>
+                          <span className="ml-1.5 break-all font-mono text-[10.5px] text-desk-muted">
+                            {entry.relativePath}
+                          </span>
+                          <span className="block text-[11px] text-desk-muted">
+                            {entry.description}
+                          </span>
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
+                        {entry.exists ? (
+                          <>
+                            <span>
+                              {formatBytes(entry.bytes)} ·{" "}
+                              {entry.lines.toLocaleString("zh-CN")} 条
+                            </span>
+                            {entry.exceeded ? (
+                              <span className="rounded-md border border-desk-amber/40 bg-desk-amber-soft px-1.5 py-0.5 text-[10.5px] font-semibold text-desk-amber">
+                                超阈值
+                              </span>
+                            ) : null}
+                          </>
+                        ) : (
+                          <span>暂无文件</span>
+                        )}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] text-desk-muted">
+                  单文件阈值：{formatBytes(storageHealth.thresholds.maxFileBytes)} /{" "}
+                  {storageHealth.thresholds.maxFileLines.toLocaleString("zh-CN")} 条。只清理勾选项，不会改动会话、长期记忆、配置与 QQ 凭据。
+                </span>
+              </div>
+
+              {confirmLogsOpen ? (
+                <div
+                  role="alertdialog"
+                  aria-label="确认清理选中事实日志"
+                  className="rounded-xl border border-desk-amber/45 bg-desk-amber-soft p-3.5 text-[12px]"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle
+                      className="mt-0.5 size-4 shrink-0 text-desk-amber"
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold text-desk-amber">
+                        确认清理已选中的 {selectedLogIds.length} 项 JSONL 事实日志？
+                      </p>
+                      <p className="mt-1 text-[11.5px] leading-5 text-desk-ink-2">
+                        清理后对应历史记录将无法在值班台查看（建议先在下方「导出备份」归档）。会话、长期记忆、设置与 QQ 凭据均不会受影响。
+                      </p>
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={logsClearing}
+                          onClick={() => void confirmClearLogs()}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-desk-amber px-3 text-[11.5px] font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                        >
+                          {logsClearing ? (
+                            <Loader2
+                              className="size-3.5 animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Trash2 className="size-3.5" aria-hidden="true" />
+                          )}
+                          确认清理
+                        </button>
+                        <button
+                          type="button"
+                          disabled={logsClearing}
+                          onClick={() => setConfirmLogsOpen(false)}
+                          className="h-8 rounded-lg border border-desk-line-2 bg-desk-surface px-3 text-[11.5px] font-medium text-desk-ink-2 transition hover:text-desk-ink disabled:opacity-50"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={selectedLogIds.length === 0 || logsClearing}
+                    onClick={() => {
+                      setConfirmLogsOpen(true);
+                      setError(null);
+                    }}
+                    className="inline-flex h-8 w-fit items-center gap-1.5 rounded-xl border border-desk-amber/45 bg-desk-amber-soft px-3.5 text-[12px] font-semibold text-desk-amber transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                    清理选中日志（{selectedLogIds.length}）
+                  </button>
+                  {logsClearResult !== null ? (
+                    <span className="text-[11.5px] text-desk-teal">
+                      上次清理释放 {formatBytes(logsClearResult.freedBytes)}（
+                      {logsClearResult.clearedLines.toLocaleString("zh-CN")} 条）
+                    </span>
+                  ) : null}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </section>
 
       <div className="grid gap-4 xl:grid-cols-2">
         <section

@@ -112,7 +112,15 @@ import { ExecutionControlService } from "../application/execution-control-servic
 import { FileExecutionControlStore } from "../adapters/persistence/file-execution-control-store.js";
 import { TaskResultNotifier } from "../application/task-result-notifier.js";
 import { prepareDispatch } from "../message/dispatch-preparation.js";
-import { SessionService } from "../application/session-service.js";
+import {
+  FileFactLogProbe,
+  FileStorageAlertStateStore,
+} from "../adapters/persistence/file-fact-log-store.js";
+import {
+  StorageHealthService,
+  loadStorageHealthConfigFromEnv,
+} from "../application/storage-health-service.js";
+import { SessionService, type SessionChangeEvent } from "../application/session-service.js";
 import {
   EmbeddingMemoryRanker,
   HybridMemoryRanker,
@@ -247,6 +255,8 @@ export interface CreateRuntimeOptions {
   readonly selfCheckService?: SelfCheckService;
   /** 一键诊断包服务；未提供时按数据目录组装。 */
   readonly diagnosticsService?: DiagnosticsService;
+  /** JSONL 事实日志容量巡检与选择性清理服务；未提供时按数据目录组装。 */
+  readonly storageHealthService?: StorageHealthService;
   /** 派活时下属的工作目录；未提供时使用当前进程目录。 */
   readonly stewardWorkDir?: string;
   /** 注入统一的当前时间函数。 */
@@ -347,6 +357,16 @@ export interface RuntimeComponents {
   readonly selfCheckService: SelfCheckService;
   /** 一键诊断包：脱敏日志、审计、健康快照与环境信息。 */
   readonly diagnosticsService: DiagnosticsService;
+  /** JSONL 事实日志容量预警与选择性清理服务。 */
+  readonly storageHealthService: StorageHealthService;
+  /** 订阅会话变更（含直接写入 sessionStore 的对话轮次与主动问候）。 */
+  readonly onSessionChange: (
+    listener: (event: SessionChangeEvent) => void,
+  ) => () => void;
+  /** 订阅自动派单变更（规则更新或文件触发结束）。 */
+  readonly onWatchChange: (listener: () => void) => () => void;
+  /** 主动通知自动派单状态变更（供 `watch.update` 接口调用）。 */
+  readonly notifyWatchChange: () => void;
   /** 控制面审计：写方法、限流与超限事实都落在这里。 */
   readonly controlAudit: FileControlAudit;
   /** 控制面执行服务：白名单、确认、限流与审计统一入口。 */
@@ -394,12 +414,39 @@ export function createRuntime(
       dataDir: config.dataDir,
       writeQueue: fileWriteQueue,
     });
-  const sessionStore =
+  const sessionChangeListeners = new Set<
+    (event: SessionChangeEvent) => void
+  >();
+  const emitSessionChange = (event: SessionChangeEvent): void => {
+    for (const listener of sessionChangeListeners) {
+      try {
+        listener(event);
+      } catch {
+        // 订阅者异常不影响主链路。
+      }
+    }
+  };
+  const watchChangeListeners = new Set<() => void>();
+  const emitWatchChange = (): void => {
+    for (const listener of watchChangeListeners) {
+      try {
+        listener();
+      } catch {
+        // 订阅者异常不影响主链路。
+      }
+    }
+  };
+
+  const rawSessionStore =
     options.sessionStore ??
     new FileSessionStore({
       dataDir: config.dataDir,
       writeQueue: fileWriteQueue,
     });
+  // 包装一层轻量代理，使 RuntimeService / 主动问候直接写入 sessionStore 时也能触发推送。
+  const sessionStore = wrapSessionStoreForEvents(rawSessionStore, (sessionId) =>
+    emitSessionChange({ sessionId }),
+  );
   const sessionService = new SessionService({
     sessionStore,
     activeSessionStore:
@@ -410,6 +457,7 @@ export function createRuntime(
       }),
     ...(now ? { now } : {}),
   });
+  sessionService.onChange((event) => emitSessionChange(event));
   const runLogger =
     options.runLogger ??
     new FileRunLogger({
@@ -495,17 +543,19 @@ export function createRuntime(
     usageService,
     proactiveDelivery: companion.proactiveDelivery,
     taskNotifier: companion.taskNotifier,
+    onWatchChange: emitWatchChange,
     options,
     now,
   });
 
-  // 6. 首次引导、备份恢复、启动自检与一键诊断包。
+  // 6. 首次引导、备份恢复、启动自检、一键诊断包与 JSONL 容量巡检。
   const operations = assembleOperationsServices({
     config,
     fileWriteQueue,
     providerConfig,
     sessionStore,
     agentsService: tooling.agentsService,
+    proactiveDelivery: companion.proactiveDelivery,
     options,
     now,
   });
@@ -571,6 +621,20 @@ export function createRuntime(
     dataManagementService: operations.dataManagementService,
     selfCheckService: operations.selfCheckService,
     diagnosticsService: operations.diagnosticsService,
+    storageHealthService: operations.storageHealthService,
+    onSessionChange: (listener) => {
+      sessionChangeListeners.add(listener);
+      return () => {
+        sessionChangeListeners.delete(listener);
+      };
+    },
+    onWatchChange: (listener) => {
+      watchChangeListeners.add(listener);
+      return () => {
+        watchChangeListeners.delete(listener);
+      };
+    },
+    notifyWatchChange: emitWatchChange,
     controlAudit,
     controlPlane,
     facade,
@@ -883,6 +947,7 @@ function assembleSafetyAndExecution(input: {
   readonly usageService: UsageService;
   readonly proactiveDelivery: ProactiveDeliveryService;
   readonly taskNotifier: TaskResultNotifier;
+  readonly onWatchChange: () => void;
   readonly options: CreateRuntimeOptions;
   readonly now: (() => string) | undefined;
 }) {
@@ -895,6 +960,7 @@ function assembleSafetyAndExecution(input: {
     usageService,
     proactiveDelivery,
     taskNotifier,
+    onWatchChange,
     options,
     now,
   } = input;
@@ -1047,6 +1113,8 @@ function assembleSafetyAndExecution(input: {
               status: "failed",
               error: error instanceof Error ? error.message : String(error),
             };
+          } finally {
+            onWatchChange();
           }
         },
       },
@@ -1080,6 +1148,7 @@ function assembleOperationsServices(input: {
   readonly providerConfig: ProviderConfig;
   readonly sessionStore: SessionStore;
   readonly agentsService: AgentsService;
+  readonly proactiveDelivery: ProactiveDeliveryService;
   readonly options: CreateRuntimeOptions;
   readonly now: (() => string) | undefined;
 }) {
@@ -1089,6 +1158,7 @@ function assembleOperationsServices(input: {
     providerConfig,
     sessionStore,
     agentsService,
+    proactiveDelivery,
     options,
     now,
   } = input;
@@ -1197,12 +1267,59 @@ function assembleOperationsServices(input: {
       health: () => selfCheckService.readLast(),
       ...(now ? { now: () => new Date(now()) } : {}),
     });
+  const storageHealthEnv = loadStorageHealthConfigFromEnv();
+  const storageHealthService =
+    options.storageHealthService ??
+    new StorageHealthService({
+      probe: new FileFactLogProbe({
+        dataDir: config.dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      alertStateStore: new FileStorageAlertStateStore({
+        dataDir: config.dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      delivery: proactiveDelivery,
+      thresholds: storageHealthEnv.thresholds,
+      checkIntervalMs: storageHealthEnv.checkIntervalMs,
+      cooldownMs: storageHealthEnv.cooldownMs,
+      ...(now ? { now } : {}),
+    });
 
   return {
     onboardingService,
     dataManagementService,
     selfCheckService,
     diagnosticsService,
+    storageHealthService,
+  };
+}
+
+/**
+ * 包装 SessionStore，使直接调用 create/save/delete 时也能发出会话变更通知。
+ */
+function wrapSessionStoreForEvents(
+  inner: SessionStore,
+  onMutate: (sessionId: string) => void,
+): SessionStore {
+  return {
+    get: (sessionId) => inner.get(sessionId),
+    list: () => inner.list(),
+    async create(session) {
+      await inner.create(session);
+      onMutate(session.id);
+    },
+    async save(session) {
+      await inner.save(session);
+      onMutate(session.id);
+    },
+    async delete(sessionId) {
+      const deleted = await inner.delete(sessionId);
+      if (deleted) {
+        onMutate(sessionId);
+      }
+      return deleted;
+    },
   };
 }
 

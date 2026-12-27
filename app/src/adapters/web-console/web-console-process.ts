@@ -55,6 +55,27 @@ export interface WebConsoleProcessOptions {
   readonly run?: WebConsoleRun;
 }
 
+/** 值班台主动推送事件主题白名单（与 Tauri 壳及前端保持一致）。 */
+export type WebConsoleEventTopic =
+  | "approvals.changed"
+  | "execution-control.changed"
+  | "sessions.changed"
+  | "dispatches.changed"
+  | "watch.changed"
+  | "storage.warning";
+
+/** 发往 Tauri 壳 stdin 的主动推送事件帧。 */
+export interface WebConsolePushEvent {
+  readonly kind: "event";
+  readonly schemaVersion: 1;
+  readonly topic: WebConsoleEventTopic;
+  readonly seq: number;
+  readonly at: string;
+  readonly payload?: unknown;
+}
+
+/** 单条 JSONL 消息的最大字节上限（防 OOM 与管道过载）。 */
+const MAX_LINE_BYTES = 256 * 1024;
 /** Tauri 壳发来的请求行。 */
 interface ConsoleRequestLine {
   readonly kind?: unknown;
@@ -67,8 +88,8 @@ interface ConsoleRequestLine {
  * 值班台进程适配器。
  *
  * Kotana 拉起 Tauri 值班台时使用管道：子进程 stdout 里的请求转发给
- * `WebConsoleService`，响应写回 stdin。Kotana 退出时关闭自己拉起的进程，
- * 值班台读到 stdin EOF 后自动退出。
+ * `WebConsoleService`，响应与主动推送事件写回 stdin。Kotana 退出时关闭
+ * 自己拉起的进程，值班台读到 stdin EOF 后自动退出。
  */
 export class WebConsoleProcess {
   /** 规范化后的数据目录。 */
@@ -85,6 +106,8 @@ export class WebConsoleProcess {
   private readonly run: WebConsoleRun;
   /** 当前由本进程拉起的值班台。 */
   private child: ChildProcess | null = null;
+  /** 主动推送事件递增序号。 */
+  private nextEventSeq = 0;
 
   /** 创建值班台适配器；构造阶段不检查 exe，避免影响其它 CLI 命令。 */
   constructor(options: WebConsoleProcessOptions) {
@@ -230,6 +253,59 @@ export class WebConsoleProcess {
       return;
     }
     await this.closeChild(3000);
+  }
+
+  /**
+   * 向已连接的值班台子进程主动推送一条事件帧。
+   *
+   * 值班台未运行或管道不可写时静默返回 `false`，避免在无值班台模式下刷警告。
+   */
+  publishEvent(topic: WebConsoleEventTopic, payload?: unknown): boolean {
+    const stdin = this.child?.stdin;
+    if (stdin === null || stdin === undefined || !stdin.writable) {
+      return false;
+    }
+
+    const seq = ++this.nextEventSeq;
+    const frame: WebConsolePushEvent = {
+      kind: "event",
+      schemaVersion: 1,
+      topic,
+      seq,
+      at: new Date().toISOString(),
+      ...(payload === undefined ? {} : { payload }),
+    };
+
+    let serialized: string;
+    try {
+      serialized = `${JSON.stringify(frame)}\n`;
+    } catch (error) {
+      this.log(
+        "warn",
+        `序列化值班台推送事件失败（${topic}）：${redactControlText(formatError(error))}`,
+      );
+      return false;
+    }
+
+    const byteLength = Buffer.byteLength(serialized, "utf8");
+    if (byteLength > MAX_LINE_BYTES) {
+      this.log(
+        "warn",
+        `忽略超过 ${MAX_LINE_BYTES} 字节的值班台推送事件（${topic}，${byteLength} 字节）`,
+      );
+      return false;
+    }
+
+    try {
+      stdin.write(serialized);
+      return true;
+    } catch (error) {
+      this.log(
+        "warn",
+        `发送值班台推送事件失败（${topic}）：${redactControlText(formatError(error))}`,
+      );
+      return false;
+    }
   }
 
   /** 配置子进程的输入输出转发（带单行最大字节上限防 OOM，并捕获 stdin EPIPE）。 */

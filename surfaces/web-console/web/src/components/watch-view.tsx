@@ -14,7 +14,7 @@ import type {
   WatchTriggerRecord,
   WatchTriggerStatus,
 } from "@/lib/types";
-import type { KotanaStore } from "@/lib/store";
+import { useKotanaSnapshot, type KotanaStore } from "@/lib/store";
 import { formatShortDateTime } from "@/lib/format";
 import {
   EmptyState,
@@ -75,6 +75,7 @@ function createDraftRule(index: number): DraftRule {
 
 /** 自动派活页：开关、目录规则编辑与触发记录。 */
 export function WatchView({ store }: { store: KotanaStore }) {
+  const snapshot = useKotanaSnapshot(store);
   const [status, setStatus] = useState<WatchStatus | null>(null);
   const [records, setRecords] = useState<readonly WatchTriggerRecord[]>([]);
   const [draft, setDraft] = useState<readonly DraftRule[]>([]);
@@ -102,6 +103,7 @@ export function WatchView({ store }: { store: KotanaStore }) {
     );
   }
 
+  // 首屏读取设置与触发记录；后续变更由主程序 `watch.changed` 推送驱动。
   useEffect(() => {
     let active = true;
 
@@ -119,20 +121,25 @@ export function WatchView({ store }: { store: KotanaStore }) {
         if (active) setLoading(false);
       });
 
-    const timer = window.setInterval(() => {
-      void store
-        .listWatchRecords(80)
-        .then((nextRecords) => {
-          if (active) setRecords(nextRecords);
-        })
-        .catch(() => undefined);
-    }, 2_500);
-
     return () => {
       active = false;
-      window.clearInterval(timer);
     };
   }, [store]);
+
+  // 收到自动派单推送信号后按需刷新触发记录。
+  useEffect(() => {
+    if (snapshot.watchRevision === 0) return;
+    let active = true;
+    void store
+      .listWatchRecords(80)
+      .then((nextRecords) => {
+        if (active) setRecords(nextRecords);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [snapshot.watchRevision, store]);
 
   /** 修改草稿里的某条规则。 */
   function patchRule(key: string, patch: Partial<WatchRuleInput>): void {

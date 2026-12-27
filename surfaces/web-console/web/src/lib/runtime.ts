@@ -1,4 +1,5 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { listen as tauriListen } from "@tauri-apps/api/event";
 import type {
   ApprovalRequest,
   ApprovalRespondResult,
@@ -13,7 +14,9 @@ import type {
   DiagnosticsPreviewView,
   DispatchRecord,
   ExecutionControlView,
+  FactLogId,
   InsightReport,
+  KotanaPushEvent,
   Memory,
   MemoryType,
   OnboardingStepKey,
@@ -30,6 +33,8 @@ import type {
   SoftwareScanOptions,
   SoftwareScanResult,
   StewardRecord,
+  StorageHealthReport,
+  StorageLogsClearResult,
   Task,
   UsageExportResult,
   UsagePricingUpdateInput,
@@ -163,6 +168,14 @@ export interface RuntimeBridge {
   previewClear(): Promise<ClearPreviewView>;
   /** 二次确认后清除本地数据。 */
   clearLocalData(confirmation: string): Promise<ClearResultView>;
+  /** 读取 JSONL 事实日志容量健康报告。 */
+  getStorageHealth(): Promise<StorageHealthReport>;
+  /** 选择性清理 JSONL 事实日志。 */
+  clearFactLogs(ids: readonly FactLogId[]): Promise<StorageLogsClearResult>;
+  /** 订阅主程序主动推送事件（返回取消订阅函数）。 */
+  subscribeEvents?(listener: (event: KotanaPushEvent) => void): () => void;
+  /** 订阅主程序握手连接/重连事件（返回取消订阅函数）。 */
+  subscribeConnected?(listener: () => void): () => void;
   /** 读取最近一次启动自检结果。 */
   getDoctorSelfCheck(): Promise<SelfCheckResultView | null>;
   /** 重新执行启动自检。 */
@@ -237,10 +250,53 @@ export function createRuntimeBridge(customInvoke?: TauriInvoke): RuntimeBridge {
       transport.restoreBackup(archivePath, strategy, passphrase),
     previewClear: () => transport.previewClear(),
     clearLocalData: (confirmation) => transport.clearLocalData(confirmation),
+    getStorageHealth: () => transport.getStorageHealth(),
+    clearFactLogs: (ids) => transport.clearFactLogs(ids),
+    ...(customInvoke === undefined
+      ? {
+          subscribeEvents: (listener: (event: KotanaPushEvent) => void) =>
+            subscribeTauriEvent<KotanaPushEvent>("kotana:event", listener),
+          subscribeConnected: (listener: () => void) =>
+            subscribeTauriEvent<unknown>("kotana:connected", () => listener()),
+        }
+      : {}),
     getDoctorSelfCheck: () => transport.getDoctorSelfCheck(),
     runDoctorSelfCheck: () => transport.runDoctorSelfCheck(),
     previewDiagnostics: (days) => transport.previewDiagnostics(days),
     exportDiagnostics: (days) => transport.exportDiagnostics(days),
     sendMessage: (text) => transport.sendMessage(text),
+  };
+}
+
+/**
+ * 安全订阅 Tauri 事件；兼容卸载发生在 `listen()` Promise 解决之前的情况。
+ */
+function subscribeTauriEvent<T>(
+  eventName: string,
+  handler: (payload: T) => void,
+): () => void {
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+
+  void tauriListen<T>(eventName, (event) => {
+    if (!disposed) {
+      handler(event.payload);
+    }
+  })
+    .then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    })
+    .catch(() => {
+      // 非 Tauri 或事件权限不可用时退回兜底刷新，不阻断页面运行。
+    });
+
+  return () => {
+    disposed = true;
+    unlisten?.();
+    unlisten = null;
   };
 }

@@ -19,6 +19,12 @@ export interface SessionServiceOptions {
   readonly now?: () => string;
 }
 
+/** 会话变更事件载荷。 */
+export interface SessionChangeEvent {
+  readonly sessionId?: string;
+  readonly activeSessionId?: string;
+}
+
 /**
  * 会话应用服务。
  *
@@ -28,10 +34,33 @@ export interface SessionServiceOptions {
 export class SessionService {
   /** 应用服务依赖。 */
   private readonly options: SessionServiceOptions;
+  /** 会话列表与活动会话变更订阅者。 */
+  private readonly changeListeners = new Set<
+    (event: SessionChangeEvent) => void
+  >();
 
   /** 创建会话应用服务。 */
   constructor(options: SessionServiceOptions) {
     this.options = options;
+  }
+
+  /** 订阅会话变更；返回取消订阅函数。 */
+  onChange(listener: (event: SessionChangeEvent) => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  /** 安全通知外部订阅者会话变更。 */
+  private emitChange(event: SessionChangeEvent): void {
+    for (const listener of this.changeListeners) {
+      try {
+        listener(event);
+      } catch {
+        // 订阅者异常不能破坏会话主链路。
+      }
+    }
   }
 
   /** 创建并持久化一个 active 会话。 */
@@ -42,6 +71,7 @@ export class SessionService {
     });
 
     await this.options.sessionStore.create(session);
+    this.emitChange({ sessionId: session.id });
     return session;
   }
 
@@ -108,6 +138,7 @@ export class SessionService {
 
     const companion = await this.getOrCreateCompanion();
     await this.options.activeSessionStore.write(companion.id);
+    this.emitChange({ sessionId: companion.id, activeSessionId: companion.id });
     return companion;
   }
 
@@ -125,6 +156,7 @@ export class SessionService {
     }
 
     await this.options.activeSessionStore.write(session.id);
+    this.emitChange({ sessionId: session.id, activeSessionId: session.id });
     return session;
   }
 
@@ -132,6 +164,7 @@ export class SessionService {
   async createAndActivate(input: CreateSessionInput = {}): Promise<Session> {
     const session = await this.create(input);
     await this.options.activeSessionStore.write(session.id);
+    this.emitChange({ sessionId: session.id, activeSessionId: session.id });
     return session;
   }
 
@@ -140,6 +173,7 @@ export class SessionService {
     await this.close(sessionId);
     const companion = await this.getOrCreateCompanion();
     await this.options.activeSessionStore.write(companion.id);
+    this.emitChange({ sessionId: companion.id, activeSessionId: companion.id });
     return companion;
   }
 
@@ -154,6 +188,7 @@ export class SessionService {
 
     if (closed !== session) {
       await this.options.sessionStore.save(closed);
+      this.emitChange({ sessionId: closed.id });
     }
 
     return closed;

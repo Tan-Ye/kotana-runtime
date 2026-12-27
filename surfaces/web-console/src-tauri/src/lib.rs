@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 /// 托盘图标 id，用于日志与排障。
 const TRAY_ID: &str = "kotana-console-tray";
@@ -102,6 +102,8 @@ const ALLOWED_METHODS: &[&str] = &[
     "backup.restore",
     "data.clear.preview",
     "data.clear",
+    "storage.health.get",
+    "storage.logs.clear",
     "audit.query",
     "audit.export",
     "doctor.selfcheck.get",
@@ -110,6 +112,46 @@ const ALLOWED_METHODS: &[&str] = &[
     "doctor.diagnostics.export",
     "chat.send",
 ];
+
+/// 允许从 Kotana 主动推送给 WebView 的事件主题白名单。
+const ALLOWED_EVENT_TOPICS: &[&str] = &[
+    "approvals.changed",
+    "execution-control.changed",
+    "sessions.changed",
+    "dispatches.changed",
+    "watch.changed",
+    "storage.warning",
+];
+
+/// 判断推送事件主题是否在白名单内。
+fn is_allowed_event_topic(topic: &str) -> bool {
+    ALLOWED_EVENT_TOPICS.contains(&topic)
+}
+
+/// 校验并规范化来自 Kotana stdin 的主动推送事件帧。
+fn parse_push_event(value: &Value) -> Option<Value> {
+    if value.get("kind").and_then(Value::as_str) != Some("event") {
+        return None;
+    }
+    if value.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
+        return None;
+    }
+    let topic = value.get("topic").and_then(Value::as_str)?;
+    if !is_allowed_event_topic(topic) {
+        return None;
+    }
+    let at = value.get("at").and_then(Value::as_str)?;
+    let seq = value.get("seq").and_then(Value::as_u64).unwrap_or(0);
+    let payload = value.get("payload").cloned().unwrap_or(Value::Null);
+    Some(json!({
+        "kind": "event",
+        "schemaVersion": 1,
+        "topic": topic,
+        "seq": seq,
+        "at": at,
+        "payload": payload,
+    }))
+}
 
 /// 判断一个方法是否属于桌面端白名单。
 fn is_allowed_method(method: &str) -> bool {
@@ -926,7 +968,7 @@ fn wait_connected(bridge: &BridgeState, timeout: Duration) -> bool {
     }
 }
 
-/// 读取 Kotana 写入 stdin 的 JSONL，处理握手与响应。
+/// 读取 Kotana 写入 stdin 的 JSONL，处理握手、响应与主动推送事件。
 fn start_stdin_reader(app: tauri::AppHandle, bridge: BridgeState) {
     thread::spawn(move || {
         let stdin = std::io::stdin();
@@ -937,7 +979,9 @@ fn start_stdin_reader(app: tauri::AppHandle, bridge: BridgeState) {
             if line.trim().is_empty() {
                 continue;
             }
-            handle_console_line(&bridge, &line);
+            handle_console_line_with_emitter(&bridge, &line, |event_name, payload| {
+                let _ = app.emit(event_name, payload);
+            });
         }
 
         // 父进程关闭 stdin 表示 Kotana 已退出；值班台跟随退出。
@@ -949,8 +993,12 @@ fn start_stdin_reader(app: tauri::AppHandle, bridge: BridgeState) {
     });
 }
 
-/// 处理一行来自 Kotana 的消息。
-fn handle_console_line(bridge: &Bridge, line: &str) {
+/// 处理一行来自 Kotana 的消息，并通过回调转发受控的推送事件。
+fn handle_console_line_with_emitter(
+    bridge: &Bridge,
+    line: &str,
+    mut emit: impl FnMut(&str, Value),
+) {
     let Ok(value) = serde_json::from_str::<Value>(line) else {
         return;
     };
@@ -960,8 +1008,14 @@ fn handle_console_line(bridge: &Bridge, line: &str) {
             if let Ok(mut connected) = bridge.connected.lock() {
                 *connected = true;
             }
+            emit("kotana:connected", json!({ "connected": true }));
         }
         Some("response") => resolve_response(&bridge.pending, &value),
+        Some("event") => {
+            if let Some(event) = parse_push_event(&value) {
+                emit("kotana:event", event);
+            }
+        }
         _ => {}
     }
 }
@@ -1085,8 +1139,48 @@ mod tests {
     #[test]
     fn hello_marks_bridge_connected() {
         let bridge = Bridge::new();
-        handle_console_line(&bridge, r#"{"kind":"hello","schemaVersion":1}"#);
+        let mut emitted = Vec::new();
+        handle_console_line_with_emitter(
+            &bridge,
+            r#"{"kind":"hello","schemaVersion":1}"#,
+            |name, payload| emitted.push((name.to_string(), payload)),
+        );
         assert!(*bridge.connected.lock().unwrap());
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].0, "kotana:connected");
+        assert_eq!(emitted[0].1["connected"], true);
+    }
+
+    #[test]
+    fn event_line_forwards_whitelisted_topic() {
+        let bridge = Bridge::new();
+        let mut emitted = Vec::new();
+        handle_console_line_with_emitter(
+            &bridge,
+            r#"{"kind":"event","schemaVersion":1,"topic":"approvals.changed","seq":7,"at":"2026-12-27T08:00:00.000Z","payload":{"items":[]}}"#,
+            |name, payload| emitted.push((name.to_string(), payload)),
+        );
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].0, "kotana:event");
+        assert_eq!(emitted[0].1["topic"], "approvals.changed");
+        assert_eq!(emitted[0].1["seq"], 7);
+        assert_eq!(emitted[0].1["payload"]["items"], json!([]));
+    }
+
+    #[test]
+    fn event_line_drops_unknown_topic_or_invalid_schema() {
+        let bridge = Bridge::new();
+        let mut emitted = Vec::new();
+        for bad in [
+            r#"{"kind":"event","schemaVersion":1,"topic":"unknown.topic","seq":1,"at":"2026-12-27T08:00:00.000Z"}"#,
+            r#"{"kind":"event","schemaVersion":2,"topic":"approvals.changed","seq":1,"at":"2026-12-27T08:00:00.000Z"}"#,
+            r#"{"kind":"event","schemaVersion":1,"topic":"approvals.changed","seq":1}"#,
+        ] {
+            handle_console_line_with_emitter(&bridge, bad, |name, payload| {
+                emitted.push((name.to_string(), payload))
+            });
+        }
+        assert!(emitted.is_empty());
     }
 
     #[test]
@@ -1177,6 +1271,8 @@ mod tests {
             "backup.restore",
             "data.clear.preview",
             "data.clear",
+            "storage.health.get",
+            "storage.logs.clear",
             "audit.query",
             "audit.export",
             "doctor.selfcheck.get",

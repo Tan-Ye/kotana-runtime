@@ -13,7 +13,9 @@ import type {
   DiagnosticsPreviewView,
   DispatchRecord,
   ExecutionControlView,
+  FactLogId,
   InsightReport,
+  KotanaPushEvent,
   Memory,
   MemoryType,
   MemoryWriteHint,
@@ -29,6 +31,8 @@ import type {
   Session,
   SoftwareScanResult,
   StewardRecord,
+  StorageHealthReport,
+  StorageLogsClearResult,
   Task,
   UsageExportResult,
   UsagePricingUpdateInput,
@@ -77,6 +81,10 @@ export interface KotanaSnapshot {
   readonly usage: UsageSummaryView | null;
   /** 最近一次启动自检；从未运行时为 null。 */
   readonly doctor: SelfCheckResultView | null;
+  /** JSONL 事实日志容量健康报告。 */
+  readonly storageHealth: StorageHealthReport | null;
+  /** 自动派单变更序号；收到 watch.changed 推送时递增，驱动 WatchView 按需刷新。 */
+  readonly watchRevision: number;
   readonly memories: readonly Memory[];
   readonly refreshing: boolean;
   readonly refreshedAt: string | null;
@@ -126,6 +134,8 @@ export class KotanaStore {
     onboarding: null,
     usage: null,
     doctor: null,
+    storageHealth: null,
+    watchRevision: 0,
     memories: [],
     refreshing: false,
     refreshedAt: null,
@@ -147,6 +157,11 @@ export class KotanaStore {
   >();
   private approvalsLoading = false;
   private capabilitiesLoading = false;
+  private lastEventAtMs = 0;
+  private sessionRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private dispatchRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingDispatchDetailId: string | null = null;
+  private multipleDispatchDetailIds = false;
 
   private readonly bridge: RuntimeBridge;
 
@@ -200,6 +215,7 @@ export class KotanaStore {
       control,
       usage,
       doctor,
+      storageHealth,
     ] = await Promise.all([
       load("运行状态", () => this.bridge.hydrate(), warnings),
       load("任务列表", () => this.bridge.listTasks(), warnings),
@@ -214,6 +230,7 @@ export class KotanaStore {
       load("急停状态", () => this.bridge.getExecutionControl(), warnings),
       load("成本与用量", () => this.bridge.getUsageSummary(), warnings),
       load("启动自检", () => this.bridge.getDoctorSelfCheck(), warnings),
+      load("事实日志容量", () => this.bridge.getStorageHealth(), warnings),
     ]);
 
     this.set({
@@ -233,6 +250,7 @@ export class KotanaStore {
       ...(control === undefined ? {} : { executionControl: control }),
       ...(usage === undefined ? {} : { usage }),
       ...(doctor === undefined ? {} : { doctor }),
+      ...(storageHealth === undefined ? {} : { storageHealth }),
       refreshedAt: new Date().toISOString(),
       warnings,
     });
@@ -302,8 +320,185 @@ export class KotanaStore {
   }
 
   /** 二次确认后清除本地数据。 */
-  clearLocalData(confirmation: string): Promise<ClearResultView> {
-    return this.bridge.clearLocalData(confirmation);
+  async clearLocalData(confirmation: string): Promise<ClearResultView> {
+    const result = await this.bridge.clearLocalData(confirmation);
+    void this.refreshStorageHealth();
+    return result;
+  }
+
+  /** 读取 JSONL 事实日志容量健康报告。 */
+  async refreshStorageHealth(): Promise<StorageHealthReport | null> {
+    try {
+      const storageHealth = await this.bridge.getStorageHealth();
+      this.set({ storageHealth });
+      return storageHealth;
+    } catch (error) {
+      this.addWarning(`事实日志容量：${describeError(error)}`);
+      return null;
+    }
+  }
+
+  /** 选择性清理 JSONL 事实日志并立即更新快照。 */
+  async clearFactLogs(ids: readonly FactLogId[]): Promise<StorageLogsClearResult> {
+    const result = await this.bridge.clearFactLogs(ids);
+    this.set({ storageHealth: result.report });
+    return result;
+  }
+
+  /** 最近一次收到主程序主动推送事件的时间戳（毫秒）。 */
+  getLastPushEventAtMs(): number {
+    return this.lastEventAtMs;
+  }
+
+  /**
+   * 订阅主程序主动推送事件与重连握手事件。
+   *
+   * 在真实 Tauri 环境替代原来的多路 1s/3s 轮询；卸载时自动清理监听与防抖定时器。
+   */
+  startEventSubscription(): () => void {
+    const unsubscribers: (() => void)[] = [];
+
+    if (this.bridge.subscribeEvents !== undefined) {
+      unsubscribers.push(
+        this.bridge.subscribeEvents((event) => {
+          this.handlePushEvent(event);
+        }),
+      );
+    }
+
+    if (this.bridge.subscribeConnected !== undefined) {
+      unsubscribers.push(
+        this.bridge.subscribeConnected(() => {
+          void this.reconcileLiveState();
+        }),
+      );
+    }
+
+    return () => {
+      for (const unsubscribe of unsubscribers) {
+        unsubscribe();
+      }
+      if (this.sessionRefreshTimer !== null) {
+        clearTimeout(this.sessionRefreshTimer);
+        this.sessionRefreshTimer = null;
+      }
+      if (this.dispatchRefreshTimer !== null) {
+        clearTimeout(this.dispatchRefreshTimer);
+        this.dispatchRefreshTimer = null;
+      }
+      this.pendingDispatchDetailId = null;
+      this.multipleDispatchDetailIds = false;
+    };
+  }
+
+  /** 轻量校对实时状态（重连、窗口切回前台或低频保底触发）。 */
+  async reconcileLiveState(): Promise<void> {
+    await Promise.allSettled([
+      this.refreshApprovals(),
+      this.refreshExecutionControl(),
+      this.refreshDispatches(),
+      this.refreshSessions(),
+      this.refreshStorageHealth(),
+    ]);
+  }
+
+  /** 处理一条主程序主动推送事件（导出供单元测试直接验证）。 */
+  handlePushEvent(event: KotanaPushEvent): void {
+    this.lastEventAtMs = Date.now();
+    const payload =
+      typeof event.payload === "object" && event.payload !== null
+        ? (event.payload as Record<string, unknown>)
+        : {};
+
+    switch (event.topic) {
+      case "approvals.changed": {
+        if (Array.isArray(payload["items"])) {
+          this.set({ approvals: payload["items"] as readonly ApprovalRequest[] });
+        } else {
+          void this.refreshApprovals();
+        }
+        break;
+      }
+      case "execution-control.changed": {
+        const status = payload["status"];
+        if (
+          typeof status === "object" &&
+          status !== null &&
+          typeof (status as Record<string, unknown>)["paused"] === "boolean"
+        ) {
+          this.set({ executionControl: status as ExecutionControlView });
+        } else {
+          void this.refreshExecutionControl();
+        }
+        break;
+      }
+      case "storage.warning": {
+        const report = payload["report"];
+        if (
+          typeof report === "object" &&
+          report !== null &&
+          (report as Record<string, unknown>)["schemaVersion"] === 1 &&
+          Array.isArray((report as Record<string, unknown>)["entries"])
+        ) {
+          this.set({ storageHealth: report as StorageHealthReport });
+        } else {
+          void this.refreshStorageHealth();
+        }
+        break;
+      }
+      case "sessions.changed": {
+        const activeSessionId = payload["activeSessionId"];
+        if (typeof activeSessionId === "string" && activeSessionId.trim() !== "") {
+          this.set({ activeSessionId });
+        }
+        this.scheduleSessionsRefresh();
+        break;
+      }
+      case "dispatches.changed": {
+        const dispatchId = payload["dispatchId"];
+        if (typeof dispatchId === "string" && dispatchId.trim() !== "") {
+          if (
+            this.pendingDispatchDetailId !== null &&
+            this.pendingDispatchDetailId !== dispatchId
+          ) {
+            this.multipleDispatchDetailIds = true;
+          } else {
+            this.pendingDispatchDetailId = dispatchId;
+          }
+        } else {
+          this.multipleDispatchDetailIds = true;
+        }
+        this.scheduleDispatchesRefresh();
+        break;
+      }
+      case "watch.changed": {
+        this.set({ watchRevision: this.snapshot.watchRevision + 1 });
+        break;
+      }
+    }
+  }
+
+  private scheduleSessionsRefresh(): void {
+    if (this.sessionRefreshTimer !== null) return;
+    this.sessionRefreshTimer = setTimeout(() => {
+      this.sessionRefreshTimer = null;
+      void this.refreshSessions().catch(() => undefined);
+    }, 100);
+  }
+
+  private scheduleDispatchesRefresh(): void {
+    if (this.dispatchRefreshTimer !== null) return;
+    this.dispatchRefreshTimer = setTimeout(() => {
+      this.dispatchRefreshTimer = null;
+      const detailId =
+        !this.multipleDispatchDetailIds ? this.pendingDispatchDetailId : null;
+      this.pendingDispatchDetailId = null;
+      this.multipleDispatchDetailIds = false;
+      void this.refreshDispatches();
+      if (detailId !== null && detailId in this.snapshot.dispatchDetails) {
+        void this.refreshDispatchDetail(detailId).catch(() => undefined);
+      }
+    }, 120);
   }
 
   /** 重新读取最近一次自检结果。 */

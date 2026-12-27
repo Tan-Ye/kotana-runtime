@@ -33,6 +33,9 @@ import type {
   UsageSummaryView,
   WatchStatus,
   WatchTriggerRecord,
+  FactLogId,
+  StorageHealthReport,
+  StorageLogsClearResult,
 } from "./types.ts";
 
 /** 独立桩宿主对外提供的两个处理入口（对应 Tauri 的两个 invoke 命令）。 */
@@ -491,6 +494,129 @@ export function createStandaloneMockResponder(
       },
     ],
   };
+
+  let mockFactLogs: {
+    id: FactLogId;
+    label: string;
+    relativePath: string;
+    description: string;
+    exists: boolean;
+    bytes: number;
+    lines: number;
+  }[] = [
+    {
+      id: "dispatch-events",
+      label: "派活状态事实日志",
+      relativePath: "steward/dispatch-events.jsonl",
+      description: "记录工单生命周期状态迁移，清理后历史工单状态将不再展示。",
+      exists: true,
+      bytes: 18_432,
+      lines: 42,
+    },
+    {
+      id: "dispatch-steps",
+      label: "派活中间步骤日志",
+      relativePath: "steward/dispatch-steps.jsonl",
+      description: "记录执行者工具调用与过程步骤，通常增长最快。",
+      exists: true,
+      bytes: 642_048,
+      lines: 1_240,
+    },
+    {
+      id: "dispatches",
+      label: "派活验收报告日志",
+      relativePath: "steward/dispatches.jsonl",
+      description: "记录已完成派活的验收报告摘要。",
+      exists: true,
+      bytes: 8_192,
+      lines: 18,
+    },
+    {
+      id: "approvals",
+      label: "审批审计日志",
+      relativePath: "approvals/approvals.jsonl",
+      description: "记录桌面写操作审批的请求、答复与过期事实。",
+      exists: true,
+      bytes: 4_096,
+      lines: 12,
+    },
+    {
+      id: "control-audit",
+      label: "控制面审计日志",
+      relativePath: "control/audit.jsonl",
+      description: "记录值班台与控制接口的写操作、限流与拒绝事实。",
+      exists: true,
+      bytes: 12_288,
+      lines: 36,
+    },
+    {
+      id: "blocked-actions",
+      label: "风险阻断审计日志",
+      relativePath: "risk/blocked-actions.jsonl",
+      description: "记录被领域规则或风险模型拦截的高风险操作。",
+      exists: false,
+      bytes: 0,
+      lines: 0,
+    },
+    {
+      id: "watch-records",
+      label: "自动派单触发记录",
+      relativePath: "watch/records.jsonl",
+      description: "记录目录监听触发的自动派单历史。",
+      exists: false,
+      bytes: 0,
+      lines: 0,
+    },
+  ];
+
+  function buildStorageHealth(): StorageHealthReport {
+    const thresholds = {
+      maxFileBytes: 10 * 1024 * 1024,
+      maxFileLines: 10_000,
+      maxTotalBytes: 50 * 1024 * 1024,
+      maxTotalLines: 50_000,
+    };
+    let totalBytes = 0;
+    let totalLines = 0;
+    const exceededIds: FactLogId[] = [];
+    const entries = mockFactLogs.map((item) => {
+      totalBytes += item.bytes;
+      totalLines += item.lines;
+      const reasons: ("bytes" | "lines")[] = [];
+      if (item.bytes >= thresholds.maxFileBytes) reasons.push("bytes");
+      if (item.lines >= thresholds.maxFileLines) reasons.push("lines");
+      const exceeded = reasons.length > 0;
+      if (exceeded) exceededIds.push(item.id);
+      return {
+        ...item,
+        exceeded,
+        reasons,
+        byteRatio: Math.round((item.bytes / thresholds.maxFileBytes) * 1000) / 1000,
+        lineRatio: Math.round((item.lines / thresholds.maxFileLines) * 1000) / 1000,
+      };
+    });
+    const totalReasons: ("bytes" | "lines")[] = [];
+    if (totalBytes >= thresholds.maxTotalBytes) totalReasons.push("bytes");
+    if (totalLines >= thresholds.maxTotalLines) totalReasons.push("lines");
+    const totalExceeded = totalReasons.length > 0;
+    const status = exceededIds.length > 0 || totalExceeded ? "warn" : "ok";
+    return {
+      schemaVersion: 1,
+      checkedAt: new Date().toISOString(),
+      status,
+      thresholds,
+      totalBytes,
+      totalLines,
+      totalExceeded,
+      totalReasons,
+      entries,
+      exceededIds,
+      summary:
+        status === "ok"
+          ? `事实日志共 ${(totalBytes / 1024).toFixed(1)} KB / ${totalLines.toLocaleString("zh-CN")} 条，均在阈值内。`
+          : "存在超阈值事实日志，建议清理。",
+    };
+  }
 
   function buildUsageSummary(): UsageSummaryView {
     const windowView = {
@@ -990,6 +1116,32 @@ export function createStandaloneMockResponder(
         return { entries: [], kept: [] };
       case "data.clear":
         return { deleted: [], kept: [] };
+      case "storage.health.get":
+        return buildStorageHealth();
+      case "storage.logs.clear": {
+        const ids = Array.isArray(args["ids"])
+          ? (args["ids"] as FactLogId[])
+          : [];
+        let freedBytes = 0;
+        let clearedLines = 0;
+        const clearedIds: FactLogId[] = [];
+        mockFactLogs = mockFactLogs.map((item) => {
+          if (ids.includes(item.id) && item.exists) {
+            clearedIds.push(item.id);
+            freedBytes += item.bytes;
+            clearedLines += item.lines;
+            return { ...item, exists: false, bytes: 0, lines: 0 };
+          }
+          return item;
+        });
+        const result: StorageLogsClearResult = {
+          clearedIds,
+          freedBytes,
+          clearedLines,
+          report: buildStorageHealth(),
+        };
+        return result;
+      }
       case "audit.query":
         return [];
       case "audit.export":

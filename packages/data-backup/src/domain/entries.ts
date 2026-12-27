@@ -163,6 +163,16 @@ export const DATA_ENTRIES: readonly DataEntryDefinition[] = [
     credential: false,
   },
   {
+    id: "control-audit",
+    label: "控制面审计",
+    path: "control",
+    kind: "directory",
+    backup: false,
+    clear: true,
+    credential: false,
+    reason: "控制面审计只记录本机操作轨迹，不进入迁移归档；清除本地数据时会删除。",
+  },
+  {
     id: "watch-settings",
     label: "自动派单设置",
     path: "watch.json",

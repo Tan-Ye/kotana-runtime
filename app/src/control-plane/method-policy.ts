@@ -79,6 +79,7 @@ const READ_METHODS: readonly string[] = [
   "audit.export",
   "doctor.selfcheck.get",
   "doctor.diagnostics.preview",
+  "storage.health.get",
 ];
 
 /** 普通写方法；执行前记录审计。 */
@@ -142,6 +143,14 @@ const DANGEROUS_METHODS: readonly {
       field: "confirm",
       value: true,
       message: "dispatch.retry 需要 confirm=true 二次确认",
+    },
+  },
+  {
+    method: "storage.logs.clear",
+    confirmation: {
+      field: "confirm",
+      value: true,
+      message: "storage.logs.clear 需要 confirm=true 二次确认",
     },
   },
 ];

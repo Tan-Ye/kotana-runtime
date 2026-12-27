@@ -47,6 +47,9 @@ export class ExecutionControlService implements ExecutionControl {
     (reason: string) => Promise<number>
   >();
   private readonly activeRuns = new Set<AbortController>();
+  private readonly changeListeners = new Set<
+    (status: ExecutionControlStatus) => void
+  >();
 
   constructor(options: ExecutionControlServiceOptions) {
     this.store = options.store;
@@ -63,6 +66,14 @@ export class ExecutionControlService implements ExecutionControl {
   /** 读取状态快照。 */
   status(): ExecutionControlStatus {
     return toStatus(this.state);
+  }
+
+  /** 订阅急停/恢复状态变化；返回取消订阅函数。 */
+  onChange(listener: (status: ExecutionControlStatus) => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
   }
 
   /** 注册急停时执行的停止逻辑；多个服务可分别登记。 */
@@ -106,6 +117,7 @@ export class ExecutionControlService implements ExecutionControl {
       }
     }
 
+    this.emitChange();
     return { ...toStatus(this.state), stopped };
   }
 
@@ -119,7 +131,20 @@ export class ExecutionControlService implements ExecutionControl {
       this.onError(error);
     }
 
+    this.emitChange();
     return toStatus(this.state);
+  }
+
+  /** 安全通知外部订阅者当前状态。 */
+  private emitChange(): void {
+    const status = toStatus(this.state);
+    for (const listener of this.changeListeners) {
+      try {
+        listener(status);
+      } catch (error) {
+        this.onError(error);
+      }
+    }
   }
 
   /** 中止所有登记的运动控制器，返回数量。 */

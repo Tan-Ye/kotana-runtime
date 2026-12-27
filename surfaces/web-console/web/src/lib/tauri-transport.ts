@@ -12,6 +12,7 @@ import type {
   DiagnosticsPreviewView,
   DispatchRecord,
   ExecutionControlView,
+  FactLogId,
   InsightReport,
   Memory,
   MemoryType,
@@ -32,6 +33,8 @@ import type {
   SoftwareScanOptions,
   SoftwareScanResult,
   StewardRecord,
+  StorageHealthReport,
+  StorageLogsClearResult,
   Task,
   UsageExportResult,
   UsagePricingUpdateInput,
@@ -176,6 +179,10 @@ export interface ReadOnlyRuntimeTransport {
   previewClear(): Promise<ClearPreviewView>;
   /** 二次确认后清除本地数据。 */
   clearLocalData(confirmation: string): Promise<ClearResultView>;
+  /** 读取 JSONL 事实日志容量健康报告。 */
+  getStorageHealth(): Promise<StorageHealthReport>;
+  /** 按白名单标识选择性清理 JSONL 事实日志（需要 confirm=true 二次确认）。 */
+  clearFactLogs(ids: readonly FactLogId[]): Promise<StorageLogsClearResult>;
   /** 读取最近一次启动自检结果；从未运行时为 null。 */
   getDoctorSelfCheck(): Promise<SelfCheckResultView | null>;
   /** 重新执行一次启动自检并保存结果。 */
@@ -484,6 +491,14 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
 
   clearLocalData(confirmation: string): Promise<ClearResultView> {
     return this.request("data.clear", { confirmation });
+  }
+
+  getStorageHealth(): Promise<StorageHealthReport> {
+    return this.request("storage.health.get", null);
+  }
+
+  clearFactLogs(ids: readonly FactLogId[]): Promise<StorageLogsClearResult> {
+    return this.request("storage.logs.clear", { ids, confirm: true });
   }
 
   getDoctorSelfCheck(): Promise<SelfCheckResultView | null> {

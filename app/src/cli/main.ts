@@ -9,6 +9,7 @@ import { QqChannelProcess } from "../adapters/channels/qq-channel-process.js";
 import { WebConsoleProcess } from "../adapters/web-console/web-console-process.js";
 import { createRuntime, type RuntimeComponents } from "../runtime/create-runtime.js";
 import { createWebConsoleService } from "../runtime/web-console-service.js";
+import { attachWebConsoleEvents } from "../runtime/web-console-event-hub.js";
 import {
   CallbackProactiveChannel,
   PetBubbleChannel,
@@ -133,6 +134,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       }
     },
   });
+  const detachWebEvents = attachWebConsoleEvents(runtime, webConsole);
   // 单实例：第二个 Kotana（哪怕来自另一个终端）直接退出，避免重复连接 QQ。
   // 放在外部进程启动之前获取，前面的组装失败不会留下锁文件。
   const instanceLock = await acquireInstanceLock({ dataDir: config.dataDir });
@@ -228,6 +230,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   try {
     // 必须在 try/finally 内恢复；日志损坏时也必须释放单实例锁。
     await runtime.dispatchService.recover();
+    // 事实日志容量阈值巡检：启动异步巡检一次，之后按周期提醒用户前往值班台清理。
+    runtime.storageHealthService.start();
     // 正式环境桌宠为必要表达出口，启动失败直接退出；开发环境支持 --no-pet，
     // 且桌宠启动失败时只提示并继续运行 CLI，不阻断本地调试。
     if (options.noPet) {
@@ -430,8 +434,10 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   } finally {
     readline.close();
     runtime.proactiveService.stop();
+    runtime.storageHealthService.stop();
     await runtime.watchService.stop().catch(() => undefined);
 
+    detachWebEvents();
     detachPetDispatchState();
     detachPetApprovalState();
     detachPetMenuListener?.();

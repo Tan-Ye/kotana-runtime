@@ -29,14 +29,14 @@ export function CollectorView({
   const [busy, setBusy] = useState<string | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
 
-  // 采集状态每秒刷新；今日分析要经过活动分析查询，开销更大，10 秒刷新一次。
+  // 采集器是独立外部进程（无推送事件）：仅在采集页打开时低频拉取状态与今日分析。
   useEffect(() => {
     void store.refreshCollector();
     void store.refreshInsight();
 
     const statusTimer = window.setInterval(() => {
       void store.refreshCollector();
-    }, 1_000);
+    }, 3_000);
     const insightTimer = window.setInterval(() => {
       void store.refreshInsight();
     }, 10_000);

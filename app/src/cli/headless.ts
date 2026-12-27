@@ -10,6 +10,7 @@ import {
 } from "../adapters/web-console/web-console-process.js";
 import { createRuntime, type RuntimeComponents } from "../runtime/create-runtime.js";
 import { createWebConsoleService } from "../runtime/web-console-service.js";
+import { attachWebConsoleEvents } from "../runtime/web-console-event-hub.js";
 import {
   CallbackProactiveChannel,
   PetBubbleChannel,
@@ -287,6 +288,7 @@ export async function runHeadless(
   let detachPetMenuListener: (() => void) | undefined;
   let detachPetDispatchState: (() => void) | undefined;
   let detachPetApprovalState: (() => void) | undefined;
+  let detachWebEvents: (() => void) | undefined;
 
   /** 绑定桌宠右键自定义事件并同步菜单文案。 */
   const startPetMenu = async (): Promise<void> => {
@@ -452,6 +454,7 @@ export async function runHeadless(
         }
       },
     });
+    detachWebEvents = attachWebConsoleEvents(runtime, webConsole);
 
     let currentDispatchState: DispatchActivityState = "idle";
     let pendingApprovals = runtime.approvalService.pendingCount;
@@ -511,6 +514,9 @@ export async function runHeadless(
         `自动派活已开启：${watch.settings.rules.length} 条规则，监听 ${watch.activeDirectories.length} 个目录。`,
       );
     }
+
+    // 事实日志容量阈值巡检：启动异步巡检一次，之后按周期提醒用户前往值班台清理。
+    runtime.storageHealthService.start();
 
     control = await startControlServer({
       dataDir: config.dataDir,
@@ -581,10 +587,12 @@ export async function runHeadless(
     process.off("SIGINT", handleSignal);
     process.off("SIGTERM", handleSignal);
     runtime.proactiveService.stop();
+    runtime.storageHealthService.stop();
     await runtime.watchService.stop().catch(() => undefined);
 
     await control?.stop().catch(() => undefined);
 
+    detachWebEvents?.();
     detachPetDispatchState?.();
     detachPetApprovalState?.();
     detachPetMenuListener?.();

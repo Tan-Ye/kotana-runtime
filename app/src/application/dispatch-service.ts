@@ -94,6 +94,11 @@ export interface DesktopTaskRunInput {
   readonly signal?: AbortSignal;
 }
 
+/** 派活记录/步骤/报告变更事件（供值班台事件推送合并刷新）。 */
+export interface DispatchChangeEvent {
+  readonly dispatchId?: string;
+}
+
 /** 派活整体活动状态（供桌宠联动 `busy` / `idle` / `error` 动画）。 */
 export type DispatchActivityState = "idle" | "busy" | "error";
 
@@ -277,6 +282,7 @@ export class DispatchService {
   /** 当前执行中的派活数量与活动状态监听者。 */
   private activeRunCount = 0;
   private readonly activityListeners = new Set<(state: DispatchActivityState) => void>();
+  private readonly changeListeners = new Set<(event: DispatchChangeEvent) => void>();
   /** 同一失败任务的并发重试共享一个新派活 ID。 */
   private readonly retries = new Map<string, Promise<{ readonly id: string }>>();
 
@@ -373,6 +379,24 @@ export class DispatchService {
     return () => {
       this.activityListeners.delete(listener);
     };
+  }
+
+  /** 订阅派活记录、步骤或报告变更；返回取消订阅函数。 */
+  onChange(listener: (event: DispatchChangeEvent) => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  private emitChange(event: DispatchChangeEvent): void {
+    for (const listener of this.changeListeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        this.onError(error);
+      }
+    }
   }
 
   private emitActivity(state: DispatchActivityState): void {
@@ -647,10 +671,15 @@ export class DispatchService {
       message: reason,
     };
 
-    return this.journal.requestCancellation(event).then((requested) => ({
-      accepted: requested.accepted,
-      status: requested.status,
-    }));
+    return this.journal.requestCancellation(event).then((requested) => {
+      if (requested.accepted) {
+        this.emitChange({ dispatchId: id });
+      }
+      return {
+        accepted: requested.accepted,
+        status: requested.status,
+      };
+    });
   }
 
   /** 按计划执行并逐条写入生命周期。 */
@@ -1396,6 +1425,7 @@ export class DispatchService {
         : { message: report.text.slice(0, 500) }),
     });
     await this.journal.appendReport(this.now(), report);
+    this.emitChange({ dispatchId: id });
     await this.recordUsage({
       id,
       agentId: preparation.agentId,
@@ -1534,6 +1564,7 @@ export class DispatchService {
     };
 
     await this.journal.appendStep(event).catch(() => undefined);
+    this.emitChange({ dispatchId: id });
   }
 
   /**
@@ -1587,6 +1618,7 @@ export class DispatchService {
       if (run !== undefined) {
         run.finalStatus = status;
       }
+      this.emitChange({ dispatchId: event.id });
       return status;
     }
 
@@ -1598,6 +1630,7 @@ export class DispatchService {
     if (run !== undefined) {
       run.finalStatus = actual.status;
     }
+    this.emitChange({ dispatchId: event.id });
     return actual.status;
   }
 }

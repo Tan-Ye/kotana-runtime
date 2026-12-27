@@ -282,10 +282,15 @@ cargo test --manifest-path web-console/src-tauri/Cargo.toml
 
 控制面安全收口已完成：写操作审计与更细的白名单均已落地（见阶段 2 第 4、5 条），审计文件为 `<dataDir>/control/audit.jsonl`，值班台通过只读 `audit.query` / `audit.export` 查看。
 
+2026-12-27 已落地能力（模块一）：
+
+- **控制面管道主动推送**：`WebConsoleProcess` 新增 `publishEvent(topic, payload)` 与 `attachWebConsoleEvents` 事件桥（覆盖 `approvals.changed`、`execution-control.changed`、`sessions.changed`、`dispatches.changed`、`watch.changed`、`storage.warning`），Tauri 壳校验白名单后通过 `kotana:event` / `kotana:connected` 转发给 WebView；前端移除 4 处常驻 1s/3s 轮询与自动派单 2.5s 轮询，仅保留首屏拉取、重连/切回前台校对、60s 低频一致性保底以及采集页（独立进程）3s 状态拉取。
+- **JSONL 事实日志容量阈值预警与选择性清理**：新增 `StorageHealthService` 与 `FileFactLogProbe`（流式分块统计 7 个只增不减 JSONL：`steward/dispatch-events.jsonl`、`steward/dispatch-steps.jsonl`、`steward/dispatches.jsonl`、`approvals/approvals.jsonl`、`control/audit.jsonl`、`risk/blocked-actions.jsonl`、`watch/records.jsonl`）。默认阈值：单文件 `10 MiB / 10,000 条`、总计 `50 MiB / 50,000 条`，每 `60 分钟` 巡检一次，同批超阈值项 `24 小时` 冷却（新增超阈值项或占用翻倍可再提醒）；可通过 `KOTANA_FACT_LOG_MAX_FILE_BYTES`、`KOTANA_FACT_LOG_MAX_FILE_LINES`、`KOTANA_FACT_LOG_MAX_TOTAL_BYTES`、`KOTANA_FACT_LOG_MAX_TOTAL_LINES`、`KOTANA_FACT_LOG_CHECK_INTERVAL_MINUTES`、`KOTANA_FACT_LOG_COOLDOWN_HOURS` 覆盖。超阈值时仅主动通知建议前往值班台清理，不自动静默删数据；`data-backup` 已补入 `control-audit`（`backup: false, clear: true`）；值班台「系统 → 数据与备份」新增独立清理面板（`storage.health.get` / `storage.logs.clear` 需 `confirm=true`）。
+- 已知限制：采集器（`BehaviorCollector`）是独立外部托盘进程且无推送接口，打开采集页时仍保留 3s 状态轮询与 10s 分析刷新；QQ 扫码绑定仍保留扫码期间 1.5s HTTP 轮询。
+
 仍需继续推进的真实缺口：
 
-- **存储健康预警与数据清理**：数据清理操作权在值班台交由用户决定，但系统应对只增不减的 JSONL 日志（`dispatch-events`、`dispatch-steps`、`approvals`、`audit` 等）建立条数或磁盘占用阈值预警，超阈值时主动通知用户建议清理；
-- **控制面与管道推送**：`GET /status` 等高频接口采用缓存状态与分级超时预算，避免阻塞子进程探测；`WebConsoleProcess` 双向管道预留主动推送事件帧替代多路 1 秒轮询；
+- **控制面状态缓存**：`GET /status` 等高频接口采用缓存状态与分级超时预算，避免阻塞子进程探测（管道推送部分已完成）；
 - **watch 自动派单**：`StewardTaskSource` 只预留了 `watch` 类型，没有 watch 触发器和自动派单流程；派发记录本身已落盘到 `<dataDir>/steward/dispatches.jsonl`，不再列为缺口。
 
 ### 5.3 发布工程仍需补齐

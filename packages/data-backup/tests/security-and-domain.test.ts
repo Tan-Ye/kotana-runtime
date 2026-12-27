@@ -109,6 +109,16 @@ describe("data-backup 安全与领域边界", () => {
     }
   });
 
+  it("control-audit 属于可清除范围但不进入迁移归档", () => {
+    expect(rootApi.CLEAR_ENTRIES.some((entry) => entry.id === "control-audit")).toBe(
+      true,
+    );
+    expect(rootApi.BACKUP_ENTRIES.some((entry) => entry.id === "control-audit")).toBe(
+      false,
+    );
+    expect(isAllowedBackupPath("control/audit.jsonl")).toBe(false);
+  });
+
   it("拒绝非法相对路径及 Windows 大小写冲突路径", () => {
     for (const bad of [
       "",

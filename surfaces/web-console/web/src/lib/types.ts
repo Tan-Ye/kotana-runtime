@@ -1085,3 +1085,78 @@ export interface ClearResultView {
     readonly reason: string;
   }[];
 }
+
+/** 受监控 JSONL 事实日志的稳定标识。 */
+export type FactLogId =
+  | "dispatch-events"
+  | "dispatch-steps"
+  | "dispatches"
+  | "approvals"
+  | "control-audit"
+  | "blocked-actions"
+  | "watch-records";
+
+/** 单个 JSONL 事实日志的容量健康状态。 */
+export interface FactLogEntryHealth {
+  readonly id: FactLogId;
+  readonly label: string;
+  readonly relativePath: string;
+  readonly description: string;
+  readonly exists: boolean;
+  readonly bytes: number;
+  readonly lines: number;
+  readonly exceeded: boolean;
+  readonly reasons: readonly ("bytes" | "lines")[];
+  readonly byteRatio: number;
+  readonly lineRatio: number;
+}
+
+/** 事实日志容量阈值配置。 */
+export interface StorageHealthThresholds {
+  readonly maxFileBytes: number;
+  readonly maxFileLines: number;
+  readonly maxTotalBytes: number;
+  readonly maxTotalLines: number;
+}
+
+/** 事实日志容量健康巡检报告。 */
+export interface StorageHealthReport {
+  readonly schemaVersion: 1;
+  readonly checkedAt: string;
+  readonly status: "ok" | "warn";
+  readonly thresholds: StorageHealthThresholds;
+  readonly totalBytes: number;
+  readonly totalLines: number;
+  readonly totalExceeded: boolean;
+  readonly totalReasons: readonly ("bytes" | "lines")[];
+  readonly entries: readonly FactLogEntryHealth[];
+  readonly exceededIds: readonly FactLogId[];
+  readonly summary: string;
+}
+
+/** 选择性清理 JSONL 事实日志的结果。 */
+export interface StorageLogsClearResult {
+  readonly clearedIds: readonly FactLogId[];
+  readonly freedBytes: number;
+  readonly clearedLines: number;
+  readonly report: StorageHealthReport;
+}
+
+/** 来自 Kotana 主程序的主动推送事件主题。 */
+export type KotanaPushEventTopic =
+  | "approvals.changed"
+  | "execution-control.changed"
+  | "sessions.changed"
+  | "dispatches.changed"
+  | "watch.changed"
+  | "storage.warning";
+
+/** 值班台接收到的主动推送事件帧。 */
+export interface KotanaPushEvent {
+  readonly kind: "event";
+  readonly schemaVersion: 1;
+  readonly topic: KotanaPushEventTopic;
+  readonly seq: number;
+  readonly at: string;
+  readonly payload?: unknown;
+}

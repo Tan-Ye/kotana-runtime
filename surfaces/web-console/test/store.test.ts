@@ -96,3 +96,117 @@ test("详情读取失败会保留可读错误，不伪装成没有详情", async
     "Runtime 暂时不可用",
   );
 });
+
+test("handlePushEvent 处理直推快照与失效刷新事件", async () => {
+  let sessionCalls = 0;
+  let dispatchCalls = 0;
+  let detailCalls = 0;
+  const store = new KotanaStore({
+    listSessions: async () => {
+      sessionCalls += 1;
+      return [];
+    },
+    listDispatches: async () => {
+      dispatchCalls += 1;
+      return [];
+    },
+    getStewardHistory: async () => [],
+    getDispatch: async (id: string) => {
+      detailCalls += 1;
+      return {
+        id,
+        status: "running",
+        text: "task",
+        createdAt: "2026-12-27T00:00:00.000Z",
+        updatedAt: "2026-12-27T00:00:01.000Z",
+      };
+    },
+  } as never);
+
+  // 预填充详情缓存以便测试 dispatchId 定向刷新
+  await store.refreshDispatchDetail("d-1");
+  detailCalls = 0;
+
+  store.handlePushEvent({
+    kind: "event",
+    schemaVersion: 1,
+    topic: "approvals.changed",
+    seq: 1,
+    at: "2026-12-27T00:00:00.000Z",
+    payload: { items: [{ id: "appr-1", status: "pending" }] },
+  });
+  assert.equal(store.getSnapshot().approvals.length, 1);
+
+  store.handlePushEvent({
+    kind: "event",
+    schemaVersion: 1,
+    topic: "execution-control.changed",
+    seq: 2,
+    at: "2026-12-27T00:00:00.000Z",
+    payload: { status: { paused: true, reason: "测试急停" } },
+  });
+  assert.equal(store.getSnapshot().executionControl.paused, true);
+
+  store.handlePushEvent({
+    kind: "event",
+    schemaVersion: 1,
+    topic: "storage.warning",
+    seq: 3,
+    at: "2026-12-27T00:00:00.000Z",
+    payload: {
+      report: {
+        schemaVersion: 1,
+        checkedAt: "2026-12-27T00:00:00.000Z",
+        status: "warn",
+        thresholds: {
+          maxFileBytes: 100,
+          maxFileLines: 10,
+          maxTotalBytes: 200,
+          maxTotalLines: 20,
+        },
+        totalBytes: 150,
+        totalLines: 15,
+        totalExceeded: false,
+        totalReasons: [],
+        entries: [],
+        exceededIds: ["dispatch-steps"],
+        summary: "存在超阈值",
+      },
+    },
+  });
+  assert.equal(store.getSnapshot().storageHealth?.status, "warn");
+
+  store.handlePushEvent({
+    kind: "event",
+    schemaVersion: 1,
+    topic: "watch.changed",
+    seq: 4,
+    at: "2026-12-27T00:00:00.000Z",
+    payload: {},
+  });
+  assert.equal(store.getSnapshot().watchRevision, 1);
+
+  store.handlePushEvent({
+    kind: "event",
+    schemaVersion: 1,
+    topic: "sessions.changed",
+    seq: 5,
+    at: "2026-12-27T00:00:00.000Z",
+    payload: { activeSessionId: "s-next" },
+  });
+  assert.equal(store.getSnapshot().activeSessionId, "s-next");
+
+  store.handlePushEvent({
+    kind: "event",
+    schemaVersion: 1,
+    topic: "dispatches.changed",
+    seq: 6,
+    at: "2026-12-27T00:00:00.000Z",
+    payload: { dispatchId: "d-1" },
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  assert.equal(sessionCalls, 1);
+  assert.equal(dispatchCalls, 1);
+  assert.equal(detailCalls, 1);
+});
