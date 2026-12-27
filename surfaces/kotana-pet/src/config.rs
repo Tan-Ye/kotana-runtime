@@ -32,6 +32,52 @@ pub struct LaunchConfig {
     pub skins_dir: Option<PathBuf>,
 }
 
+/// 桌宠窗口图层优先级（对应 Win32 Z 序）。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PetLayerMode {
+    /// 始终置顶（位于普通窗口上方）。
+    #[default]
+    Topmost,
+    /// 普通窗口（可被其他激活窗口遮挡）。
+    Normal,
+    /// 贴近桌面底层（保持在普通窗口底部，不遮挡日常工作窗口）。
+    Bottom,
+}
+
+impl PetLayerMode {
+    /// 从协议字符串解析图层模式。
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "topmost" => Some(Self::Topmost),
+            "normal" => Some(Self::Normal),
+            "bottom" => Some(Self::Bottom),
+            _ => None,
+        }
+    }
+
+    /// 序列化使用的协议字符串。
+    pub fn as_wire(&self) -> &'static str {
+        match self {
+            Self::Topmost => "topmost",
+            Self::Normal => "normal",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    /// 面向用户的中文名称。
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Topmost => "始终置顶",
+            Self::Normal => "普通窗口",
+            Self::Bottom => "贴近桌面底层",
+        }
+    }
+
+    /// 全部可选模式（按右键菜单展示顺序）。
+    pub const ALL: [Self; 3] = [Self::Topmost, Self::Normal, Self::Bottom];
+}
+
 /// 桌宠运行态偏好（由宿主 `app/` 持久化并通过 `settings.apply` 下发，桌宠不落盘）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +88,9 @@ pub struct PetSettings {
     /// 形象选择模式：`manual`（手动）或 `follow-provider`（预留：跟随当前模型自动切换）。
     #[serde(default = "default_skin_mode")]
     pub skin_mode: String,
+    /// 窗口图层优先级（默认始终置顶）。
+    #[serde(default)]
+    pub layer_mode: PetLayerMode,
     /// 整体缩放倍率。
     #[serde(default = "default_scale")]
     pub scale: f64,
@@ -86,6 +135,7 @@ pub struct PetPosition {
 pub struct PetSettingsPatch {
     pub skin_id: Option<String>,
     pub skin_mode: Option<String>,
+    pub layer_mode: Option<PetLayerMode>,
     pub scale: Option<f64>,
     pub position: Option<PetPosition>,
     pub locked: Option<bool>,
@@ -102,6 +152,7 @@ impl Default for PetSettings {
         Self {
             skin_id: default_skin_id(),
             skin_mode: default_skin_mode(),
+            layer_mode: PetLayerMode::default(),
             scale: default_scale(),
             position: PetPosition::default(),
             locked: false,
@@ -128,6 +179,9 @@ impl PetSettings {
             if matches!(skin_mode.as_str(), "manual" | "follow-provider") {
                 self.skin_mode = skin_mode;
             }
+        }
+        if let Some(layer_mode) = patch.layer_mode {
+            self.layer_mode = layer_mode;
         }
         if let Some(scale) = patch.scale {
             if scale.is_finite() {
@@ -417,5 +471,24 @@ mod tests {
         assert_eq!(settings.volume, 0.0);
         assert!(settings.locked);
         assert_eq!(settings.sleep_after_minutes, 240);
+    }
+
+    #[test]
+    fn parses_and_applies_layer_mode_with_topmost_default() {
+        let mut settings: PetSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.layer_mode, PetLayerMode::Topmost);
+
+        settings.apply_patch(PetSettingsPatch {
+            layer_mode: Some(PetLayerMode::Bottom),
+            ..Default::default()
+        });
+        assert_eq!(settings.layer_mode, PetLayerMode::Bottom);
+        let serialized = serde_json::to_string(&settings).unwrap();
+        assert!(serialized.contains("\"layerMode\":\"bottom\""));
+
+        assert_eq!(PetLayerMode::from_wire("topmost"), Some(PetLayerMode::Topmost));
+        assert_eq!(PetLayerMode::from_wire("NORMAL"), Some(PetLayerMode::Normal));
+        assert_eq!(PetLayerMode::from_wire("bottom"), Some(PetLayerMode::Bottom));
+        assert_eq!(PetLayerMode::from_wire("invalid"), None);
     }
 }

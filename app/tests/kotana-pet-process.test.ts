@@ -64,6 +64,10 @@ describe("KotanaPetProcess 与 PetSettingsStore", () => {
     proc.onCustom("console.toggle", (ev) => {
       customEvents.push({ name: ev.name, payload: ev.payload });
     });
+    const settingsChanged: Array<{ layerMode?: string }> = [];
+    proc.on("settings.changed", (ev) => {
+      settingsChanged.push(ev);
+    });
 
     const startPromise = proc.start();
     child.stdout.write(
@@ -101,11 +105,18 @@ describe("KotanaPetProcess 与 PetSettingsStore", () => {
         },
       })}\n`,
     );
+    child.stdout.write(
+      `${JSON.stringify({
+        event: "settings.changed",
+        payload: { layerMode: "bottom" },
+      })}\n`,
+    );
 
     await new Promise((r) => setTimeout(r, 20));
     expect(customEvents).toEqual([
       { name: "console.toggle", payload: { open: true } },
     ]);
+    expect(settingsChanged).toEqual([{ layerMode: "bottom" }]);
     expect(writtenCommands.join("")).toContain('"cmd":"bubble.show"');
     expect(writtenCommands.join("")).toContain('"cmd":"menu.set"');
 
@@ -126,22 +137,32 @@ describe("KotanaPetProcess 与 PetSettingsStore", () => {
     const initial = await store.load();
     expect(initial.skinId).toBe("deepseek");
     expect(initial.skinMode).toBe("manual");
+    expect(initial.layerMode).toBe("topmost");
 
     const updated = await store.update({
       skinId: "claude",
       skinMode: "follow-provider",
+      layerMode: "bottom",
       scale: 99,
       volume: -1,
       position: { x: 120.4, y: 240.6, monitor: "DISPLAY1" },
     });
     expect(updated.skinId).toBe("claude");
     expect(updated.skinMode).toBe("follow-provider");
+    expect(updated.layerMode).toBe("bottom");
     expect(updated.scale).toBe(3.0);
     expect(updated.volume).toBe(0);
     expect(updated.position).toEqual({ x: 120, y: 241, monitor: "DISPLAY1" });
 
     const reloaded = await store.load();
     expect(reloaded).toEqual(updated);
+
+    // 旧文件缺省或非法 layerMode 时安全回退到 topmost
+    writeFileSync(
+      store.filePath,
+      JSON.stringify({ schemaVersion: 1, skinId: "deepseek", layerMode: "invalid" }),
+    );
+    expect((await store.load()).layerMode).toBe("topmost");
   });
 
   it("hasUsablePetSkins 准确识别空目录、残缺 manifest 与可用素材包", () => {

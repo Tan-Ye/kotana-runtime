@@ -1010,6 +1010,7 @@ interface PetPreferenceStateView {
   readonly settings: {
     readonly skinId: string;
     readonly skinMode: "manual" | "follow-provider";
+    readonly layerMode?: "topmost" | "normal" | "bottom";
     readonly scale: number;
     readonly locked: boolean;
     readonly confineToScreen: boolean;
@@ -1154,7 +1155,7 @@ function PetAppearancePanel({
         </p>
       )}
 
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
         <label className="flex flex-col gap-1 text-[11.5px] text-desk-ink-2">
           <span>形象切换模式</span>
           <select
@@ -1169,6 +1170,34 @@ function PetAppearancePanel({
           >
             <option value="manual">手动指定形象</option>
             <option value="follow-provider">跟随当前模型自动切换</option>
+          </select>
+        </label>
+
+        <label className="flex flex-col gap-1 text-[11.5px] text-desk-ink-2">
+          <span>图层优先级</span>
+          <select
+            value={settings.layerMode ?? "topmost"}
+            disabled={saving}
+            onChange={(event) => {
+              const layerMode = event.target.value as
+                | "topmost"
+                | "normal"
+                | "bottom";
+              const labels = {
+                topmost: "始终置顶",
+                normal: "普通窗口",
+                bottom: "贴近桌面底层",
+              };
+              void applyPatch(
+                { layerMode },
+                `已切换桌宠图层优先级为「${labels[layerMode]}」。`,
+              );
+            }}
+            className="h-8 rounded-lg border border-desk-line-2 bg-desk-surface px-2.5 text-[12px] text-desk-ink"
+          >
+            <option value="topmost">始终置顶（在所有窗口上方）</option>
+            <option value="normal">普通窗口（可被其他窗口遮挡）</option>
+            <option value="bottom">贴近桌面底层（不遮挡工作窗口）</option>
           </select>
         </label>
 

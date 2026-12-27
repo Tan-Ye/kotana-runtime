@@ -8,6 +8,7 @@ export const DEFAULT_PET_SETTINGS: PetSettings = {
   schemaVersion: 1,
   skinId: "deepseek",
   skinMode: "manual",
+  layerMode: "topmost",
   scale: 1.0,
   position: { x: null, y: null, monitor: null },
   locked: false,
@@ -79,6 +80,10 @@ function normalizePetSettings(raw: Partial<PetSettings>): PetSettings {
       : DEFAULT_PET_SETTINGS.skinId;
   const skinMode =
     raw.skinMode === "follow-provider" ? "follow-provider" : "manual";
+  const layerMode =
+    raw.layerMode === "normal" || raw.layerMode === "bottom"
+      ? raw.layerMode
+      : "topmost";
   const scale =
     typeof raw.scale === "number" && Number.isFinite(raw.scale)
       ? Math.max(0.4, Math.min(3.0, raw.scale))
@@ -92,6 +97,7 @@ function normalizePetSettings(raw: Partial<PetSettings>): PetSettings {
     schemaVersion: 1,
     skinId,
     skinMode,
+    layerMode,
     scale,
     position: {
       x: typeof pos?.x === "number" && Number.isFinite(pos.x) ? Math.round(pos.x) : null,

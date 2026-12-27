@@ -104,7 +104,7 @@ node scripts/dev-stdin.mjs --runtime-dir D:\temp\pet-dev --skins-dir D:\skins
 | `state.set` | 同步宿主工作状态，驱动对应槽位动作 | `state`（`idle` / `busy` / `waiting` / `error` / `sleep`）、`label?` |
 | `action.play` | 播放指定动作 | `actionId`（必填）、`loop?`、`interruptible?` |
 | `menu.set` | 覆盖注册宿主右键菜单树（支持子菜单、分隔线、自定义事件与本地动作） | `items`（数组：`id`, `label`, `enabled?`, `separator?`, `children?`, `event?`, `payload?`, `localAction?`） |
-| `settings.apply` | 下发或热更新运行态偏好 | `skinId?`, `skinMode?`, `scale?`, `position?`, `locked?`, `confineToScreen?`, `casualEnabled?`, `walkEnabled?`, `sleepAfterMinutes?`, `muted?`, `volume?` |
+| `settings.apply` | 下发或热更新运行态偏好 | `skinId?`, `skinMode?`, `layerMode?`（`topmost` / `normal` / `bottom`）, `scale?`, `position?`, `locked?`, `confineToScreen?`, `casualEnabled?`, `walkEnabled?`, `sleepAfterMinutes?`, `muted?`, `volume?` |
 | `skins.refresh` | 重新扫描 `--skins-dir` 并发射 `skins.updated` | `{}` |
 | `shutdown` | 优雅退出（幂等） | `{}` |
 
@@ -128,6 +128,7 @@ node scripts/dev-stdin.mjs --runtime-dir D:\temp\pet-dev --skins-dir D:\skins
 | `custom` | 点击绑定了自定义 `event` 的菜单项或自定义交互 | `name`, `source`, `itemId?`, `payload?` |
 | `position.changed` | 拖拽结束、散步落点或屏外坐标被回拉修正 | `x`, `y`, `monitor?` |
 | `skin.changed` | 切换形象完成 | `skinId`, `provider?`, `actions` |
+| `settings.changed` | 右键菜单修改桌宠偏好（由宿主持久化到 `pet.json`） | `layerMode?`（`topmost` / `normal` / `bottom`） |
 | `skins.updated` | `skins.refresh` 扫描完成 | `skins` |
 | `interaction` | 交互状态变化（`click` / `double_click` / `poke_combo` / `drag_start` / `drag_end` / `walk_start` / `walk_end` / `sleep_start` / `wake_up`） | `kind` |
 | `error` | 可观测错误（命令解析失败、媒体解码失败等） | `code`, `message`, `fatal` |

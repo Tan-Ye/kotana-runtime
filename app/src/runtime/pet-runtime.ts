@@ -316,6 +316,7 @@ export class PetRuntime {
       "custom",
       "position.changed",
       "skin.changed",
+      "settings.changed",
       "skins.updated",
       "interaction",
       "error",
@@ -344,6 +345,20 @@ export class PetRuntime {
               this.cachedSettings = saved;
             })
             .catch(() => undefined);
+        } else if (name === "settings.changed") {
+          const changed = payload as PetEventPayloads["settings.changed"];
+          if (
+            changed.layerMode === "topmost" ||
+            changed.layerMode === "normal" ||
+            changed.layerMode === "bottom"
+          ) {
+            void this.settingsStore
+              .update({ layerMode: changed.layerMode })
+              .then((saved) => {
+                this.cachedSettings = saved;
+              })
+              .catch(() => undefined);
+          }
         } else if (name === "skins.updated") {
           if (this.cachedSettings?.skinMode === "follow-provider") {
             const nextSkinId = resolveSkinIdForProvider(

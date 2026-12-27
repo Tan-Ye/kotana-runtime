@@ -30,7 +30,7 @@
 - `surfaces/web-console/`：Tauri 壳 + React 控制台，由 `app/` 通过 `WebConsoleService`（stdio JSONL）供数，配置写操作经 `launcher/` 控制面。
   - 双向管道协议除 `hello` 与 `request`/`response` 外，支持 Kotana 主动推送 `event` 帧：`{"kind":"event","schemaVersion":1,"topic":"...","seq":1,"at":"<ISO>","payload":{...}}`，白名单主题为 `approvals.changed`、`execution-control.changed`、`sessions.changed`、`dispatches.changed`、`watch.changed`、`storage.warning`，由 Tauri 壳校验后经 `kotana:event` 转发给 WebView；`hello` 同步触发 `kotana:connected`。
   - 新增容量治理接口：只读 `storage.health.get`（返回 7 个只增不减 JSONL 事实日志的流式行数/体积统计与阈值评估）与危险操作 `storage.logs.clear`（需 `confirm: true` 二次确认，按白名单标识选择性清理，不触碰会话、记忆、配置与凭据）。
-- `surfaces/kotana-pet/`：自研轻量原生桌宠（纯 Rust + Win32 单进程，无 WebView2），无业务落盘；由宿主显式传入 `--runtime-dir`（仅隔离单实例锁）与 `--skins-dir`（动态扫描生成多皮肤形象与动作列表），采用「宿主下发命令（stdin）+ 桌宠发射事件流（stdout，含 `custom` 自定义事件）」的单向解耦协议。
+- `surfaces/kotana-pet/`：自研轻量原生桌宠（纯 Rust + Win32 单进程，无 WebView2），无业务落盘；由宿主显式传入 `--runtime-dir`（仅隔离单实例锁）与 `--skins-dir`（动态扫描生成多皮肤形象与动作列表），采用「宿主下发命令（stdin）+ 桌宠发射事件流（stdout，含 `custom` 自定义事件与 `settings.changed` 偏好同步事件）」的单向解耦协议；支持 `layerMode`（`topmost` / `normal` / `bottom`）图层优先级热生效与右键子菜单切换。
 - `launcher/`：Win32 托盘启动器，负责 Runtime 启停、凭据管理与便携包完整性校验。
 
 `app/` 不是工具，而是 Kotana 的核心与集成方：它决定工具的数据目录、程序路径与生命周期，并按本规范调用工具。采集器和分析器都不能在自身实现里持有默认数据目录、程序路径或端口。

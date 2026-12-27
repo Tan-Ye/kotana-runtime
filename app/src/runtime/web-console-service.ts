@@ -206,6 +206,11 @@ export function createWebConsoleService(
           ...(object.skinMode === "manual" || object.skinMode === "follow-provider"
             ? { skinMode: object.skinMode }
             : {}),
+          ...(object.layerMode === "topmost" ||
+          object.layerMode === "normal" ||
+          object.layerMode === "bottom"
+            ? { layerMode: object.layerMode }
+            : {}),
           ...(typeof object.scale === "number" ? { scale: object.scale } : {}),
           ...(typeof object.locked === "boolean" ? { locked: object.locked } : {}),
           ...(typeof object.confineToScreen === "boolean"

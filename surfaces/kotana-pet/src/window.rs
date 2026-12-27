@@ -13,7 +13,7 @@ use crate::behaviors::{
     WalkDirection,
 };
 use crate::bubble::{draw_bubble, GdiPlusGuard, PhysRect};
-use crate::config::{PetPosition, PetSettings};
+use crate::config::{PetLayerMode, PetPosition, PetSettings};
 use crate::media::{ActionPlayer, BgraImage};
 use crate::protocol::{emit_event, HostCommand, MenuItemSpec, PetEvent};
 use crate::skins::{scan_skins_dir, HitBoxRatio, SkinCatalog, SkinCatalogItem};
@@ -43,10 +43,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowRect, KillTimer,
     PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
     SetWindowPos, ShowWindow, TrackPopupMenuEx, TranslateMessage, CS_DBLCLKS, HTCLIENT,
-    HTTRANSPARENT, HWND_TOPMOST, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, SM_CXSCREEN,
-    SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TPM_TOPALIGN, ULW_ALPHA, WM_APP, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    HTTRANSPARENT, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, ULW_ALPHA, WINDOWPOS,
+    WM_APP, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW,
     WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -325,6 +326,49 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// 根据图层优先级计算 `move_window_to` 应传入的 Win32 Z 序参数。
+pub fn resolve_move_z_order(mode: PetLayerMode) -> (HWND, u32) {
+    match mode {
+        PetLayerMode::Topmost => (HWND_TOPMOST, 0),
+        PetLayerMode::Normal => (null_mut(), SWP_NOZORDER),
+        PetLayerMode::Bottom => (HWND_BOTTOM, 0),
+    }
+}
+
+/// 构造内置「图层优先级」右键子菜单。
+fn build_layer_menu_item(current: PetLayerMode) -> MenuItemSpec {
+    let children = PetLayerMode::ALL
+        .iter()
+        .map(|mode| MenuItemSpec {
+            id: format!("__layer_{}", mode.as_wire()),
+            label: if *mode == current {
+                format!("✓ {}", mode.label())
+            } else {
+                mode.label().to_string()
+            },
+            enabled: true,
+            separator: false,
+            children: Vec::new(),
+            event: None,
+            payload: None,
+            local_action: Some(crate::protocol::LocalMenuAction {
+                cmd: "settings.apply".to_string(),
+                payload: serde_json::json!({ "layerMode": mode.as_wire() }),
+            }),
+        })
+        .collect();
+    MenuItemSpec {
+        id: "__builtin_layer".to_string(),
+        label: "图层优先级".to_string(),
+        enabled: true,
+        separator: false,
+        children,
+        event: None,
+        payload: None,
+        local_action: None,
+    }
+}
+
 /// 按桌宠可视本体（而非整张透明窗口）计算钳制后的窗口坐标与四边碰撞标志。
 pub fn clamp_position_for_pet(
     target_x: i32,
@@ -472,14 +516,15 @@ impl PetWindowApp {
                 }
             }
 
+            let (z_order, z_flags) = resolve_move_z_order(self.settings.layer_mode);
             SetWindowPos(
                 self.hwnd,
-                HWND_TOPMOST,
+                z_order,
                 x,
                 y,
                 0,
                 0,
-                SWP_NOSIZE | SWP_NOACTIVATE,
+                SWP_NOSIZE | SWP_NOACTIVATE | z_flags,
             );
 
             MoveWindowResult {
@@ -487,6 +532,25 @@ impl PetWindowApp {
                 y,
                 monitor: monitor_name,
                 hits,
+            }
+        }
+    }
+
+    /// 热生效当前图层优先级（Bottom 模式先解除 TOPMOST 再沉底，避免滞留在置顶层底部）。
+    fn apply_layer_mode(&self) {
+        unsafe {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            match self.settings.layer_mode {
+                PetLayerMode::Topmost => {
+                    SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+                }
+                PetLayerMode::Normal => {
+                    SetWindowPos(self.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                }
+                PetLayerMode::Bottom => {
+                    SetWindowPos(self.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                    SetWindowPos(self.hwnd, HWND_BOTTOM, 0, 0, 0, 0, flags);
+                }
             }
         }
     }
@@ -563,7 +627,7 @@ impl PetWindowApp {
                 self.surface = next_surface;
                 SetWindowPos(
                     self.hwnd,
-                    HWND_TOPMOST,
+                    null_mut(),
                     0,
                     0,
                     next_layout.win_w,
@@ -695,8 +759,13 @@ impl PetWindowApp {
             HostCommand::SettingsApply(patch) => {
                 let prev_skin = self.settings.skin_id.clone();
                 let prev_scale = self.settings.scale;
+                let prev_layer = self.settings.layer_mode;
                 let has_pos_patch = patch.position.is_some();
                 self.settings.apply_patch(patch);
+
+                if self.settings.layer_mode != prev_layer {
+                    self.apply_layer_mode();
+                }
 
                 if let Some(skin) = self.catalog.resolve_skin(&self.settings.skin_id) {
                     let next_id = skin.id.clone();
@@ -923,6 +992,20 @@ impl PetWindowApp {
             }
         }
 
+        if !items.is_empty() {
+            items.push(MenuItemSpec {
+                id: "__sep_layer".to_string(),
+                label: String::new(),
+                enabled: true,
+                separator: true,
+                children: Vec::new(),
+                event: None,
+                payload: None,
+                local_action: None,
+            });
+        }
+        items.push(build_layer_menu_item(self.settings.layer_mode));
+
         items
     }
 
@@ -948,6 +1031,19 @@ impl PetWindowApp {
                     }
                 }
                 "settings.apply" => {
+                    if let Some(raw_mode) =
+                        local.payload.get("layerMode").and_then(|v| v.as_str())
+                    {
+                        if let Some(next_mode) = PetLayerMode::from_wire(raw_mode) {
+                            if next_mode != self.settings.layer_mode {
+                                self.settings.layer_mode = next_mode;
+                                self.apply_layer_mode();
+                                emit_event(&PetEvent::SettingsChanged {
+                                    layer_mode: Some(next_mode),
+                                });
+                            }
+                        }
+                    }
                     if let Some(skin_id) = local.payload.get("skinId").and_then(|v| v.as_str()) {
                         let prev = self.settings.skin_id.clone();
                         if let Some(skin) = self.catalog.resolve_skin(skin_id) {
@@ -1503,10 +1599,38 @@ unsafe extern "system" fn wnd_proc(
                                 });
                             }
                         }
+                        // 右键菜单聚焦后兜底保持底层模式沉底
+                        APP_STATE.with(|cell| {
+                            if let Ok(borrow) = cell.try_borrow() {
+                                if let Some(app) = borrow.as_ref() {
+                                    if app.settings.layer_mode == PetLayerMode::Bottom {
+                                        app.apply_layer_mode();
+                                    }
+                                }
+                            }
+                        });
                     }
                 }
             }
             0
+        }
+        WM_WINDOWPOSCHANGING => {
+            if lparam != 0 {
+                let keep_bottom = APP_STATE.with(|cell| {
+                    let Ok(borrow) = cell.try_borrow() else {
+                        return false;
+                    };
+                    borrow
+                        .as_ref()
+                        .map_or(false, |app| app.settings.layer_mode == PetLayerMode::Bottom)
+                });
+                if keep_bottom {
+                    let wp = lparam as *mut WINDOWPOS;
+                    (*wp).hwndInsertAfter = HWND_BOTTOM;
+                    (*wp).flags &= !SWP_NOZORDER;
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DPICHANGED => {
             let new_dpi = (wparam & 0xFFFF) as u32;
@@ -1580,8 +1704,15 @@ pub fn run_win32_window(
         };
         RegisterClassW(&wc);
 
+        let ex_style = WS_EX_LAYERED
+            | WS_EX_TOOLWINDOW
+            | if settings.layer_mode == PetLayerMode::Topmost {
+                WS_EX_TOPMOST
+            } else {
+                0
+            };
         let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            ex_style,
             class_name.as_ptr(),
             to_wide("Kotana Pet").as_ptr(),
             WS_POPUP,
@@ -1627,14 +1758,15 @@ pub fn run_win32_window(
         let screen_h = GetSystemMetrics(SM_CYSCREEN);
         let init_x = (screen_w - layout.win_w - 24).max(0);
         let init_y = (screen_h - layout.win_h - 48).max(0);
+        let (init_z, init_z_flags) = resolve_move_z_order(settings.layer_mode);
         SetWindowPos(
             hwnd,
-            HWND_TOPMOST,
+            init_z,
             init_x,
             init_y,
             layout.win_w,
             layout.win_h,
-            SWP_NOACTIVATE,
+            SWP_NOACTIVATE | init_z_flags,
         );
 
         let now = Instant::now();
@@ -1683,6 +1815,7 @@ pub fn run_win32_window(
         app.schedule_next_walk();
         app.sync_playback();
         app.render();
+        app.apply_layer_mode();
 
         APP_STATE.with(|cell| {
             *cell.borrow_mut() = Some(app);
@@ -1734,5 +1867,29 @@ mod tests {
         );
         assert_eq!((max_x, max_y), (1390, 630));
         assert!(!hits2.hit_left && hits2.hit_right && !hits2.hit_top && hits2.hit_bottom);
+    }
+
+    #[test]
+    fn resolves_move_z_order_for_all_layer_modes() {
+        assert_eq!(resolve_move_z_order(PetLayerMode::Topmost), (HWND_TOPMOST, 0));
+        assert_eq!(
+            resolve_move_z_order(PetLayerMode::Normal),
+            (null_mut(), SWP_NOZORDER)
+        );
+        assert_eq!(resolve_move_z_order(PetLayerMode::Bottom), (HWND_BOTTOM, 0));
+    }
+
+    #[test]
+    fn builds_layer_menu_with_active_checkmark() {
+        let menu = build_layer_menu_item(PetLayerMode::Bottom);
+        assert_eq!(menu.id, "__builtin_layer");
+        assert_eq!(menu.children.len(), 3);
+        assert_eq!(menu.children[0].label, "始终置顶");
+        assert_eq!(menu.children[1].label, "普通窗口");
+        assert_eq!(menu.children[2].label, "✓ 贴近桌面底层");
+        assert_eq!(
+            menu.children[2].local_action.as_ref().unwrap().payload,
+            serde_json::json!({ "layerMode": "bottom" })
+        );
     }
 }

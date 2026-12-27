@@ -847,4 +847,16 @@ describe("createWebConsoleService", () => {
     await expect(service.handle("storage.logs.clear", { ids: ["dispatch-steps"], confirm: true })).resolves.toMatchObject({ clearedIds: ["dispatch-steps"], clearedLines: 5 });
     expect(storageHealthService.clearLogs).toHaveBeenCalledWith(["dispatch-steps"]);
   });
+
+  it("pet.get 与 pet.update 经控制面白名单透传 layerMode", async () => {
+    const { runtime, auditEntries } = fakeRuntime(makeDataDir());
+    const service = createWebConsoleService(runtime);
+
+    const initial = (await service.handle("pet.get", {})) as { settings: { layerMode: string } };
+    expect(initial.settings.layerMode).toBe("topmost");
+
+    const updated = (await service.handle("pet.update", { layerMode: "bottom" })) as { settings: { layerMode: string } };
+    expect(updated.settings.layerMode).toBe("bottom");
+    expect(auditEntries.map((entry) => entry.method)).toEqual(["pet.update"]);
+  });
 });

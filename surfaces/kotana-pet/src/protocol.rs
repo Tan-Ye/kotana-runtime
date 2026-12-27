@@ -4,7 +4,7 @@
 //! - 宿主通过 stdin 下发命令驱动桌宠（气泡、工作状态、指定动作、右键菜单树、运行态设置、刷新皮肤、退出）；
 //! - 桌宠通过 stdout 发射标准事件流，包括通用自定义事件 `custom`，供宿主按需监听。
 
-use crate::config::PetSettingsPatch;
+use crate::config::{PetLayerMode, PetSettingsPatch};
 use crate::skins::{ActionItem, SkinCatalogItem};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -150,6 +150,12 @@ pub enum PetEvent {
         provider: Option<String>,
         actions: Vec<ActionItem>,
     },
+    /// 桌宠本地菜单触发的偏好变更（由宿主持久化到 `pet.json`）。
+    #[serde(rename = "settings.changed")]
+    SettingsChanged {
+        #[serde(rename = "layerMode", skip_serializing_if = "Option::is_none")]
+        layer_mode: Option<PetLayerMode>,
+    },
     /// 动态重新扫描皮肤目录后的最新清单。
     #[serde(rename = "skins.updated")]
     SkinsUpdated { skins: Vec<SkinCatalogItem> },
@@ -272,6 +278,26 @@ mod tests {
         assert!(!text.contains('\n'));
         assert!(text.contains("\"event\":\"custom\""));
         assert!(text.contains("\"name\":\"console.toggle\""));
+    }
+
+    #[test]
+    fn parses_layer_mode_patch_and_serializes_settings_changed() {
+        let raw = r#"{"cmd":"settings.apply","payload":{"layerMode":"bottom"}}"#;
+        let cmd: HostCommand = serde_json::from_str(raw).unwrap();
+        match cmd {
+            HostCommand::SettingsApply(patch) => {
+                assert_eq!(patch.layer_mode, Some(PetLayerMode::Bottom));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let ev = PetEvent::SettingsChanged {
+            layer_mode: Some(PetLayerMode::Normal),
+        };
+        let text = serde_json::to_string(&ev).unwrap();
+        assert!(!text.contains('\n'));
+        assert!(text.contains("\"event\":\"settings.changed\""));
+        assert!(text.contains("\"layerMode\":\"normal\""));
     }
 
     #[test]

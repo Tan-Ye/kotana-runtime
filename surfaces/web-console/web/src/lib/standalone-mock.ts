@@ -78,6 +78,32 @@ export function createStandaloneMockResponder(
     running: true,
   };
 
+  let petMockSettings: {
+    skinId: string;
+    skinMode: "manual" | "follow-provider";
+    layerMode: "topmost" | "normal" | "bottom";
+    scale: number;
+    locked: boolean;
+    confineToScreen: boolean;
+    casualEnabled: boolean;
+    walkEnabled: boolean;
+    sleepAfterMinutes: number;
+    muted: boolean;
+    volume: number;
+  } = {
+    skinId: "deepseek",
+    skinMode: "manual",
+    layerMode: "topmost",
+    scale: 1,
+    locked: false,
+    confineToScreen: true,
+    casualEnabled: true,
+    walkEnabled: false,
+    sleepAfterMinutes: 0,
+    muted: false,
+    volume: 0.8,
+  };
+
   let executionControl: ExecutionControlView = {
     paused: false,
   };
@@ -927,6 +953,58 @@ export function createStandaloneMockResponder(
         return proactive;
       case "proactive.trigger":
         return { text: "嗨，独立检视模式下触发了一次主动问候示例～" };
+      case "pet.get":
+        return {
+          running: false,
+          skinId: petMockSettings.skinId,
+          hasSkins: true,
+          settings: petMockSettings,
+          skins: [],
+        };
+      case "pet.update":
+        petMockSettings = {
+          ...petMockSettings,
+          ...(typeof args["skinId"] === "string"
+            ? { skinId: args["skinId"] }
+            : {}),
+          ...(args["skinMode"] === "manual" ||
+          args["skinMode"] === "follow-provider"
+            ? { skinMode: args["skinMode"] }
+            : {}),
+          ...(args["layerMode"] === "topmost" ||
+          args["layerMode"] === "normal" ||
+          args["layerMode"] === "bottom"
+            ? { layerMode: args["layerMode"] }
+            : {}),
+          ...(typeof args["scale"] === "number" ? { scale: args["scale"] } : {}),
+          ...(typeof args["locked"] === "boolean"
+            ? { locked: args["locked"] }
+            : {}),
+          ...(typeof args["casualEnabled"] === "boolean"
+            ? { casualEnabled: args["casualEnabled"] }
+            : {}),
+          ...(typeof args["walkEnabled"] === "boolean"
+            ? { walkEnabled: args["walkEnabled"] }
+            : {}),
+          ...(typeof args["sleepAfterMinutes"] === "number"
+            ? { sleepAfterMinutes: args["sleepAfterMinutes"] }
+            : {}),
+          ...(typeof args["muted"] === "boolean" ? { muted: args["muted"] } : {}),
+          ...(typeof args["volume"] === "number"
+            ? { volume: args["volume"] }
+            : {}),
+        };
+        return {
+          running: false,
+          skinId: petMockSettings.skinId,
+          hasSkins: true,
+          settings: petMockSettings,
+          skins: [],
+        };
+      case "pet.skins.refresh":
+        return { ok: true, skins: [] };
+      case "pet.action.play":
+        return { ok: true };
       case "activity.digest":
       case "activity.remember":
         return { ok: true };

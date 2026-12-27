@@ -70,11 +70,15 @@ export interface PetPosition {
   readonly monitor: string | null;
 }
 
+/** 桌宠窗口图层优先级。 */
+export type PetLayerMode = "topmost" | "normal" | "bottom";
+
 /** 桌宠业务偏好（由宿主持久化在 `<dataDir>/pet.json`）。 */
 export interface PetSettings {
   readonly schemaVersion: 1;
   readonly skinId: string;
   readonly skinMode: "manual" | "follow-provider";
+  readonly layerMode: PetLayerMode;
   readonly scale: number;
   readonly position: PetPosition;
   readonly locked: boolean;
@@ -145,6 +149,9 @@ export interface PetEventPayloads {
     readonly skinId: string;
     readonly provider?: string;
     readonly actions: readonly PetActionItem[];
+  };
+  readonly "settings.changed": {
+    readonly layerMode?: PetLayerMode;
   };
   readonly "skins.updated": {
     readonly skins: readonly PetSkinCatalogItem[];

@@ -282,6 +282,11 @@ cargo test --manifest-path web-console/src-tauri/Cargo.toml
 
 控制面安全收口已完成：写操作审计与更细的白名单均已落地（见阶段 2 第 4、5 条），审计文件为 `<dataDir>/control/audit.jsonl`，值班台通过只读 `audit.query` / `audit.export` 查看。
 
+2026-12-27 已落地能力（模块二）：
+
+- **桌宠图层优先级设置**：`surfaces/kotana-pet`、`app/` 宿主偏好（`<dataDir>/pet.json`）与值班台设置页同步新增 `layerMode`（`topmost` 始终置顶 / `normal` 普通窗口 / `bottom` 贴近桌面底层，默认 `topmost` 兼容旧配置）。支持 `settings.apply` 热生效、右键菜单内置「图层优先级」子菜单切换并经 `settings.changed` 事件回写宿主；`bottom` 模式在 Win32 `WM_WINDOWPOSCHANGING` 与右键菜单关闭后保持沉底，不遮挡日常工作窗口。
+- **控制面 `pet.*` 白名单修复**：补齐 `app/src/control-plane/method-policy.ts` 中漏登的 `pet.get`（只读）与 `pet.update` / `pet.skins.refresh` / `pet.action.play`（写操作），与 Tauri 壳 `ALLOWED_METHODS` 及 `web-console-service.ts` 对齐。
+
 2026-12-27 已落地能力（模块一）：
 
 - **控制面管道主动推送**：`WebConsoleProcess` 新增 `publishEvent(topic, payload)` 与 `attachWebConsoleEvents` 事件桥（覆盖 `approvals.changed`、`execution-control.changed`、`sessions.changed`、`dispatches.changed`、`watch.changed`、`storage.warning`），Tauri 壳校验白名单后通过 `kotana:event` / `kotana:connected` 转发给 WebView；前端移除 4 处常驻 1s/3s 轮询与自动派单 2.5s 轮询，仅保留首屏拉取、重连/切回前台校对、60s 低频一致性保底以及采集页（独立进程）3s 状态拉取。
