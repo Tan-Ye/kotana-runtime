@@ -142,7 +142,9 @@ fn resolve_pet_dir(
     root: &Path,
     environment: Environment,
 ) -> Option<PathBuf> {
-    if let Some(value) = non_empty(lookup("KOTANA_PET_BUNDLED_DIR")) {
+    if let Some(value) = non_empty(lookup("KOTANA_PET_DIR"))
+        .or_else(|| non_empty(lookup("KOTANA_PET_BUNDLED_DIR")))
+    {
         return Some(absolute_from(root, Path::new(&value)));
     }
 

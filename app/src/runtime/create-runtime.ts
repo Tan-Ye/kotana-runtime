@@ -743,9 +743,18 @@ function assembleToolingAndCapabilities(input: {
       collectorPath: toolPaths.collectorExe,
       collectorDataDir: toolPaths.collectorDataDir,
     });
+  // 正式环境必须显式走 <installDir>/tools/<tool>/src/main.ts，避免 Node 24 拒绝在
+  // node_modules/ 下剥离 .ts 类型；开发环境或未打包副本存在时也优先使用该入口。
+  const useAgentScannerEntry =
+    config.environment === "production" ||
+    Boolean(process.env.KOTANA_AGENT_SCANNER_ENTRY?.trim()) ||
+    existsSync(toolPaths.agentScannerEntry);
   const agentScanner =
     options.agentScanner ??
-    new AgentScanner({ pathPrepend: [privateAgentsBin] });
+    new AgentScanner({
+      ...(useAgentScannerEntry ? { entryPath: toolPaths.agentScannerEntry } : {}),
+      pathPrepend: [privateAgentsBin],
+    });
   const agentRoleStore =
     options.agentRoleStore ??
     new FileAgentRoleStore({
@@ -762,9 +771,18 @@ function assembleToolingAndCapabilities(input: {
     });
   // 软件清单独立于 agent 清单：前者回答“派出去的活能用什么工具”，
   // 后者回答“活派给谁”。两者都只在需要时工作。
+  const useSoftwareScannerEntry =
+    config.environment === "production" ||
+    Boolean(process.env.KOTANA_SOFTWARE_SCANNER_ENTRY?.trim()) ||
+    existsSync(toolPaths.softwareScannerEntry);
   const softwareScanner =
     options.softwareScanner ??
-    new SoftwareScanner({ registeredExecutors: ["windows-shell", "browser"] });
+    new SoftwareScanner({
+      ...(useSoftwareScannerEntry
+        ? { entryPath: toolPaths.softwareScannerEntry }
+        : {}),
+      registeredExecutors: ["windows-shell", "browser"],
+    });
   // Agents 页与能力分工共用同一份扫描结果；能力视图不再另写状态判断。
   const agentsService =
     options.agentsService ??

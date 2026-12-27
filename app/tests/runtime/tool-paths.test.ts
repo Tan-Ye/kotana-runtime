@@ -72,6 +72,12 @@ describe("resolveToolPaths", () => {
       path.join(tempDir, ".kotana-dev", "collector"),
     );
     expect(paths.agentDesktopExe).toBe(agentDesktopExe);
+    expect(paths.agentScannerEntry).toBe(
+      path.join(tempDir, "tools", "agent-scanner", "src", "main.ts"),
+    );
+    expect(paths.softwareScannerEntry).toBe(
+      path.join(tempDir, "tools", "software-scanner", "src", "main.ts"),
+    );
     expect(paths.agentDesktopStateDir).toBe(
       path.join(tempDir, ".kotana-dev", "agent-desktop"),
     );
@@ -152,6 +158,12 @@ describe("resolveToolPaths", () => {
     expect(paths.agentDesktopExe).toBe(
       path.join(tempDir, "tools", "agent-desktop", agentDesktopBinary()),
     );
+    expect(paths.agentScannerEntry).toBe(
+      path.join(tempDir, "tools", "agent-scanner", "src", "main.ts"),
+    );
+    expect(paths.softwareScannerEntry).toBe(
+      path.join(tempDir, "tools", "software-scanner", "src", "main.ts"),
+    );
     expect(paths.agentDesktopStateDir).toBe(
       path.join(tempDir, "data", "agent-desktop"),
     );
@@ -162,6 +174,8 @@ describe("resolveToolPaths", () => {
       KOTANA_BUTLER_LIB: path.join("relative", "butler", "lib.js"),
       KOTANA_COLLECTOR_EXE: path.join("relative", "collector.exe"),
       KOTANA_COLLECTOR_DATA_DIR: path.join("relative", "collector-data"),
+      KOTANA_AGENT_SCANNER_ENTRY: path.join("relative", "agent-scanner", "main.ts"),
+      KOTANA_SOFTWARE_SCANNER_ENTRY: path.join("relative", "software-scanner", "main.ts"),
       KOTANA_AGENT_DESKTOP_EXE: path.join("relative", "agent-desktop.exe"),
     });
 
@@ -169,6 +183,12 @@ describe("resolveToolPaths", () => {
     expect(paths.collectorExe).toBe(path.resolve("relative", "collector.exe"));
     expect(paths.collectorDataDir).toBe(
       path.resolve("relative", "collector-data"),
+    );
+    expect(paths.agentScannerEntry).toBe(
+      path.resolve("relative", "agent-scanner", "main.ts"),
+    );
+    expect(paths.softwareScannerEntry).toBe(
+      path.resolve("relative", "software-scanner", "main.ts"),
     );
     expect(paths.agentDesktopExe).toBe(
       path.resolve("relative", "agent-desktop.exe"),

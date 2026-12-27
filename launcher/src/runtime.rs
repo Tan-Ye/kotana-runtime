@@ -180,7 +180,7 @@ pub fn start(layout: &Layout, options: &StartOptions<'_>) -> Result<RuntimeStatu
     }
     if layout.environment == Environment::Production {
         if let Some(pet_dir) = &layout.pet_dir {
-            command.env("KOTANA_PET_BUNDLED_DIR", pet_dir);
+            command.env("KOTANA_PET_DIR", pet_dir);
         }
     }
 
@@ -267,11 +267,9 @@ fn preflight(layout: &Layout) -> Result<(), String> {
             ));
         };
 
-        if !pet_dir.join("win-unpacked").join("dsh-pet.exe").is_file()
-            || !pet_dir.join("version.json").is_file()
-        {
+        if !pet_dir.join("kotana-pet.exe").is_file() || !pet_dir.join("skins").is_dir() {
             return Err(format!(
-                "便携包内的桌宠不完整：{}。请重新运行 `pnpm pack:portable`。",
+                "便携包内的桌宠不完整（缺少 kotana-pet.exe 或 skins/）：{}。请重新运行 `pnpm pack:portable`。",
                 pet_dir.display()
             ));
         }
@@ -604,13 +602,25 @@ mod tests {
         fs::create_dir_all(layout.runtime_entry.parent().unwrap()).unwrap();
         fs::write(&layout.runtime_entry, "").unwrap();
         let pet_dir = layout.root.join("pet");
-        fs::create_dir_all(pet_dir.join("win-unpacked")).unwrap();
-        fs::write(pet_dir.join("win-unpacked").join("dsh-pet.exe"), "").unwrap();
-        fs::write(pet_dir.join("version.json"), "{}").unwrap();
+        fs::create_dir_all(pet_dir.join("skins")).unwrap();
+        fs::write(pet_dir.join("kotana-pet.exe"), "").unwrap();
         layout.pet_dir = Some(pet_dir);
 
         let error = preflight(&layout).unwrap_err();
         assert!(error.contains("PORTABLE_MANIFEST_MISSING"));
+    }
+
+    #[test]
+    fn production_preflight_rejects_incomplete_kotana_pet_dir() {
+        let mut layout = layout_with_meta("pet-incomplete");
+        fs::create_dir_all(layout.runtime_entry.parent().unwrap()).unwrap();
+        fs::write(&layout.runtime_entry, "").unwrap();
+        let pet_dir = layout.root.join("pet");
+        fs::create_dir_all(&pet_dir).unwrap();
+        layout.pet_dir = Some(pet_dir);
+
+        let error = preflight(&layout).unwrap_err();
+        assert!(error.contains("kotana-pet.exe"));
     }
 
     #[test]

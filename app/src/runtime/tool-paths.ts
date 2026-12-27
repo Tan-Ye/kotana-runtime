@@ -29,6 +29,10 @@ export interface ToolPaths {
   readonly collectorDataDir: string;
   /** host-actions 进程入口；用于启动软件和打开 URL。 */
   readonly hostActionsEntry: string;
+  /** agent-scanner 进程入口；用于探测本机 CLI 智能体与服务。 */
+  readonly agentScannerEntry: string;
+  /** software-scanner 进程入口；用于探测本机可调用软件。 */
+  readonly softwareScannerEntry: string;
   /** agent-desktop 原生可执行文件；用于桌面观察与操作。 */
   readonly agentDesktopExe: string;
   /** agent-desktop 状态目录（AGENT_DESKTOP_HOME）。 */
@@ -55,6 +59,8 @@ export function resolveToolPaths(
   const explicitCollector = nonEmpty(env.KOTANA_COLLECTOR_EXE);
   const explicitCollectorDataDir = nonEmpty(env.KOTANA_COLLECTOR_DATA_DIR);
   const explicitHostActions = nonEmpty(env.KOTANA_HOST_ACTIONS_ENTRY);
+  const explicitAgentScanner = nonEmpty(env.KOTANA_AGENT_SCANNER_ENTRY);
+  const explicitSoftwareScanner = nonEmpty(env.KOTANA_SOFTWARE_SCANNER_ENTRY);
   const explicitAgentDesktop = nonEmpty(env.KOTANA_AGENT_DESKTOP_EXE);
 
   // agent-desktop 的状态属于运行数据，跟随当前环境的数据目录。
@@ -84,6 +90,14 @@ export function resolveToolPaths(
         explicitHostActions === undefined
           ? path.join(root, "tools", "host-actions", "src", "main.ts")
           : path.resolve(explicitHostActions),
+      agentScannerEntry:
+        explicitAgentScanner === undefined
+          ? path.join(root, "tools", "agent-scanner", "src", "main.ts")
+          : path.resolve(explicitAgentScanner),
+      softwareScannerEntry:
+        explicitSoftwareScanner === undefined
+          ? path.join(root, "tools", "software-scanner", "src", "main.ts")
+          : path.resolve(explicitSoftwareScanner),
       agentDesktopExe:
         explicitAgentDesktop === undefined
           ? path.join(root, "tools", "agent-desktop", agentDesktopBinary)
@@ -108,6 +122,14 @@ export function resolveToolPaths(
       explicitHostActions === undefined
         ? path.join(toolsRoot, "host-actions", "main.ts")
         : path.resolve(explicitHostActions),
+    agentScannerEntry:
+      explicitAgentScanner === undefined
+        ? path.join(toolsRoot, "agent-scanner", "src", "main.ts")
+        : path.resolve(explicitAgentScanner),
+    softwareScannerEntry:
+      explicitSoftwareScanner === undefined
+        ? path.join(toolsRoot, "software-scanner", "src", "main.ts")
+        : path.resolve(explicitSoftwareScanner),
     agentDesktopExe:
       explicitAgentDesktop === undefined
         ? path.join(toolsRoot, "agent-desktop", agentDesktopBinary)

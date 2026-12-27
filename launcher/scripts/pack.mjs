@@ -391,6 +391,17 @@ cpSync(
   { recursive: true },
 );
 
+// Node 24 不允许在 node_modules/ 下直接剥离 .ts 类型；将依赖原生 TS 剥离的
+// 独立工具复制到 tools/<name>/{package.json,src}，由 formal layout 的 tool-paths 指向。
+for (const toolName of ["agent-scanner", "software-scanner"]) {
+  const srcToolDir = join(repoRoot, "tools", toolName);
+  const dstToolDir = join(outDir, "tools", toolName);
+  rmSync(dstToolDir, { recursive: true, force: true });
+  mkdirSync(dstToolDir, { recursive: true });
+  copyFileSync(join(srcToolDir, "package.json"), join(dstToolDir, "package.json"));
+  cpSync(join(srcToolDir, "src"), join(dstToolDir, "src"), { recursive: true });
+}
+
 // agent-desktop 是随包内置的私有原生工具：只使用 agent-desktop.source.json
 // 锁定的官方 win-x64 release 二进制，逐字节校验 sha256 后复制到 tools/。
 // 缺失或哈希不一致都直接失败，避免打出没有桌面能力或版本不明的包。
