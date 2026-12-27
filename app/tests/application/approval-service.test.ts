@@ -291,4 +291,33 @@ describe("ApprovalService", () => {
       reason: "shutdown",
     });
   });
+
+  it("onPendingChange 在新增、答复、过期与取消订阅时正确通知", async () => {
+    const store = new MemoryApprovalStore();
+    let seq = 0;
+    const service = new ApprovalService({
+      store,
+      now: () => NOW,
+      generateId: () => `approval-watch-${++seq}`,
+    });
+    const counts: number[] = [];
+    const unsubscribe = service.onPendingChange((count) => counts.push(count));
+
+    const first = await service.request({ origin: "cli", title: "动作一" });
+    expect(service.pendingCount).toBe(1);
+    const second = await service.request({ origin: "cli", title: "动作二" });
+    expect(service.pendingCount).toBe(2);
+
+    await service.respond(first.id, true, { origin: "cli" });
+    await first.result;
+    await service.expireAll("shutdown");
+    await second.result;
+    expect(counts).toEqual([1, 2, 1, 0]);
+
+    unsubscribe();
+    const third = await service.request({ origin: "cli", title: "动作三" });
+    await service.dispose();
+    await third.result;
+    expect(counts).toEqual([1, 2, 1, 0]);
+  });
 });

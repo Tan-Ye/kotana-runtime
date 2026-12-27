@@ -12,6 +12,9 @@ import type {
   SoftwareScanResult,
 } from "../adapters/software/software-scanner.js";
 import type { RuntimeComponents } from "./create-runtime.js";
+import type { PetRuntime } from "./pet-runtime.js";
+import { PetSettingsStore } from "../adapters/pet/pet-settings-store.js";
+import type { PetSettingsPatch } from "../adapters/pet/kotana-pet-process.js";
 
 /** 处理一条值班台请求；source 由传输层给出，用于来源限流与审计。 */
 export type WebConsoleRequestHandler = (
@@ -59,6 +62,8 @@ export interface WebConsoleServiceOptions {
   readonly handleMessage?: (
     text: string,
   ) => Promise<WebConsoleChatResult | string>;
+  /** 可选注入当前桌宠运行时，供值班台读写形象与偏好设置。 */
+  readonly getPetRuntime?: () => PetRuntime | undefined;
 }
 
 /** 创建值班台接口层；软件扫描结果只在本次 Kotana 进程内缓存。 */
@@ -179,6 +184,76 @@ export function createWebConsoleService(
       }
       case "proactive.trigger":
         return { text: await runtime.proactiveService.triggerNow() };
+      case "pet.get": {
+        const pet = options.getPetRuntime?.();
+        const settings = pet
+          ? await pet.getSettings()
+          : await new PetSettingsStore(runtime.config.dataDir).load();
+        const petStatus = pet?.getStatus();
+        return {
+          running: pet?.running ?? false,
+          skinId: pet?.skinId ?? settings.skinId,
+          hasSkins: petStatus?.hasSkins ?? true,
+          ...(petStatus?.hint === undefined ? {} : { skinsHint: petStatus.hint }),
+          settings,
+          skins: pet?.skins ?? [],
+        };
+      }
+      case "pet.update": {
+        const object = readObject(payload);
+        const patch: PetSettingsPatch = {
+          ...(typeof object.skinId === "string" ? { skinId: object.skinId } : {}),
+          ...(object.skinMode === "manual" || object.skinMode === "follow-provider"
+            ? { skinMode: object.skinMode }
+            : {}),
+          ...(typeof object.scale === "number" ? { scale: object.scale } : {}),
+          ...(typeof object.locked === "boolean" ? { locked: object.locked } : {}),
+          ...(typeof object.confineToScreen === "boolean"
+            ? { confineToScreen: object.confineToScreen }
+            : {}),
+          ...(typeof object.casualEnabled === "boolean"
+            ? { casualEnabled: object.casualEnabled }
+            : {}),
+          ...(typeof object.walkEnabled === "boolean"
+            ? { walkEnabled: object.walkEnabled }
+            : {}),
+          ...(typeof object.sleepAfterMinutes === "number"
+            ? { sleepAfterMinutes: object.sleepAfterMinutes }
+            : {}),
+          ...(typeof object.muted === "boolean" ? { muted: object.muted } : {}),
+          ...(typeof object.volume === "number" ? { volume: object.volume } : {}),
+        };
+        const pet = options.getPetRuntime?.();
+        const next = pet
+          ? await pet.updateSettings(patch)
+          : await new PetSettingsStore(runtime.config.dataDir).update(patch);
+        const petStatus = pet?.getStatus();
+        return {
+          running: pet?.running ?? false,
+          skinId: pet?.skinId ?? next.skinId,
+          hasSkins: petStatus?.hasSkins ?? true,
+          ...(petStatus?.hint === undefined ? {} : { skinsHint: petStatus.hint }),
+          settings: next,
+          skins: pet?.skins ?? [],
+        };
+      }
+      case "pet.skins.refresh": {
+        const pet = options.getPetRuntime?.();
+        pet?.refreshSkins();
+        return { ok: true, skins: pet?.skins ?? [] };
+      }
+      case "pet.action.play": {
+        const object = readObject(payload);
+        const actionId = readString(object, "actionId");
+        const pet = options.getPetRuntime?.();
+        if (!pet?.running) {
+          throw new Error("桌宠未运行，无法播放动作");
+        }
+        pet.playAction(actionId, {
+          ...(typeof object.loop === "boolean" ? { loop: object.loop } : {}),
+        });
+        return { ok: true };
+      }
       case "activity.digest":
         return { digest: (await runtime.activityContext.getDigest()) ?? null };
       case "activity.remember":

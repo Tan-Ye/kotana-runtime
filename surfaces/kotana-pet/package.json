@@ -1,0 +1,18 @@
+{
+  "name": "kotana-pet",
+  "version": "0.1.0",
+  "description": "Kotana 自研轻量原生桌宠（纯 Rust + Win32 分层窗口 + VP9-alpha 实时解码 + stdio 命令/事件流）",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "typecheck": "cargo check --manifest-path Cargo.toml",
+    "sync:skins": "node scripts/sync-skins.mjs",
+    "build": "cargo build --release --manifest-path Cargo.toml",
+    "build:debug": "cargo build --manifest-path Cargo.toml",
+    "test:rust": "cargo test --manifest-path Cargo.toml"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

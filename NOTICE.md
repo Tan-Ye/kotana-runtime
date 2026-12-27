@@ -59,12 +59,14 @@
 
 ---
 
-## 4. dsh-pet 桌宠
+## 4. Kotana Pet 与上游桌宠素材（aboutme-pets / dsh-pet）
 
-- **源码**：[PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)，代码采用 MIT 许可。
-- **随包分发**：Kotana 目前没有桌面安装包；桌宠构建产物暂存到 `app/resources/pet`，供后续打包使用。分发时 Electron 及其依赖的许可文本需一并附带。
-- **素材**：dsh-pet 自带的角色形象与素材可能沿用第 1 节大肥鱼形象的 **CC BY-NC-SA 4.0** 限制；商用前必须单独确认并替换不可商用素材。
-- **修改**：本项目只负责构建、复制和启动，不修改 dsh-pet 的画面内容。
+- **自有运行时**：`surfaces/kotana-pet`（纯 Rust + Win32 原生桌宠）自有代码采用 **MIT** 许可。
+- **外部素材汇总源**：[hunmer/aboutme-pets](https://github.com/hunmer/aboutme-pets)（仓库代码 MIT，**素材明确禁止商用**）。
+  - 本项目**不将** `aboutme-pets` 的角色素材提交进主仓库，仅通过 `surfaces/kotana-pet/scripts/sync-skins.mjs` 按需拉取到被 `.gitignore` 忽略的 `surfaces/kotana-pet/skins-upstream/` 目录。
+  - 上游包含多个社区模型娘角色包（如 `dsh` / `dsh1` / `gpt` / `claude` / `gemini` / `qwen` / `glm` / `grok` / `kimi`），底层来源涉及 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) 与 [lokicorvus/crosspet](https://github.com/lokicorvus/crosspet) 等，多数角色形象遵循 **CC BY-NC-SA 4.0**（署名 · 非商业性使用 · 相同方式共享）。
+  - **对使用与分发的约束**：严禁用于任何商业用途；公开二创或再分发必须保留署名、注明原仓库与许可协议；不得声称是对应模型厂商官方发行；商业化前必须替换或移除全部外部非商用素材。
+- **历史引用**：旧版 Electron 桌宠源码参考 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（代码 MIT，大肥鱼形象 CC BY-NC-SA 4.0），已由自研纯 Rust + Win32 版替代。
 
 ---
 

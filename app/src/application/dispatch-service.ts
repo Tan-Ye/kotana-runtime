@@ -94,6 +94,9 @@ export interface DesktopTaskRunInput {
   readonly signal?: AbortSignal;
 }
 
+/** 派活整体活动状态（供桌宠联动 `busy` / `idle` / `error` 动画）。 */
+export type DispatchActivityState = "idle" | "busy" | "error";
+
 /** 派活服务依赖。 */
 export interface DispatchServiceOptions {
   readonly hostActions: HostActionExecutor;
@@ -271,6 +274,9 @@ export class DispatchService {
   /** 已经送达终态通知的派活 ID；防止同一条任务重复通知。 */
   private readonly notifiedTerminal = new Set<string>();
   private readonly runs = new Map<string, DispatchRunState>();
+  /** 当前执行中的派活数量与活动状态监听者。 */
+  private activeRunCount = 0;
+  private readonly activityListeners = new Set<(state: DispatchActivityState) => void>();
   /** 同一失败任务的并发重试共享一个新派活 ID。 */
   private readonly retries = new Map<string, Promise<{ readonly id: string }>>();
 
@@ -358,6 +364,24 @@ export class DispatchService {
   private assertAccepting(): void {
     if (this.control?.isPaused() === true) {
       throw new ExecutionPausedError();
+    }
+  }
+
+  /** 订阅派活活动状态变化（首个任务开始发 `busy`，全部结束后发 `idle`/`error`）。 */
+  onActivityChange(listener: (state: DispatchActivityState) => void): () => void {
+    this.activityListeners.add(listener);
+    return () => {
+      this.activityListeners.delete(listener);
+    };
+  }
+
+  private emitActivity(state: DispatchActivityState): void {
+    for (const listener of this.activityListeners) {
+      try {
+        listener(state);
+      } catch (error) {
+        this.onError(error);
+      }
     }
   }
 
@@ -712,6 +736,12 @@ export class DispatchService {
       return { id, plan, status };
     }
 
+    this.activeRunCount += 1;
+    if (this.activeRunCount === 1) {
+      this.emitActivity("busy");
+    }
+    let finalState: DispatchActivityState = "idle";
+
     try {
       let outcome: DispatchRunOutcome;
 
@@ -725,8 +755,13 @@ export class DispatchService {
         outcome = await this.executeAgentJob(id, plan, text, hooks, executionController);
       }
 
-      return this.reconcileOutcome(outcome);
+      const reconciled = await this.reconcileOutcome(outcome);
+      if (reconciled.status === "failed") {
+        finalState = "error";
+      }
+      return reconciled;
     } catch (error) {
+      finalState = "error";
       const message = error instanceof Error ? error.message : String(error);
       const actionable = toActionableError(error, { dispatchId: id });
       const status = await this.append({
@@ -746,6 +781,10 @@ export class DispatchService {
       };
     } finally {
       this.runs.delete(id);
+      this.activeRunCount = Math.max(0, this.activeRunCount - 1);
+      if (this.activeRunCount === 0) {
+        this.emitActivity(finalState);
+      }
     }
   }
 

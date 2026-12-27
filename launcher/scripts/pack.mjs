@@ -65,7 +65,7 @@ function parseArgs(argv) {
   --skip-build             跳过 pnpm build
   --launcher-exe <路径>    指定启动器 exe
   --web-console-exe <路径> 指定值班台 exe
-  --pet-dir <路径>         指定桌宠目录（包含 win-unpacked 与 version.json）
+  --pet-dir <路径>         指定桌宠目录（包含 kotana-pet.exe 与 skins/）
   --agent-desktop-exe <路径>
                            指定 agent-desktop 原生可执行文件（必须与
                            agent-desktop.source.json 的 sha256 一致）`);
@@ -282,16 +282,54 @@ if (!webConsoleExe || !existsSync(webConsoleExe)) {
   );
 }
 
-const petDir = options.petDir
-  ? resolve(repoRoot, options.petDir)
-  : join(appDir, "resources", "pet");
+const petSurfaceDir = join(repoRoot, "surfaces", "kotana-pet");
+let petExePath;
+let petSkinsDir;
 
-if (
-  !existsSync(join(petDir, "win-unpacked", "dsh-pet.exe")) ||
-  !existsSync(join(petDir, "version.json"))
-) {
+if (options.petDir) {
+  const customPetDir = resolve(repoRoot, options.petDir);
+  petExePath = join(customPetDir, "kotana-pet.exe");
+  petSkinsDir = join(customPetDir, "skins");
+} else {
+  const releaseExe = join(petSurfaceDir, "target", "release", "kotana-pet.exe");
+  const debugExe = join(petSurfaceDir, "target", "debug", "kotana-pet.exe");
+  petExePath = existsSync(releaseExe) ? releaseExe : debugExe;
+  const upstreamPets = join(petSurfaceDir, "skins-upstream", "pets");
+  petSkinsDir = existsSync(upstreamPets)
+    ? upstreamPets
+    : join(petSurfaceDir, "skins");
+}
+
+function hasUsablePetSkins(dir) {
+  if (!existsSync(dir)) return false;
+  const mediaExts = [".webp", ".webm", ".png", ".jpg", ".jpeg", ".gif", ".svg"];
+  const hasFile = (sub, exts) => {
+    if (!existsSync(sub)) return false;
+    return readdirSync(sub, { withFileTypes: true }).some(
+      (e) => e.isFile() && exts.some((ext) => e.name.toLowerCase().endsWith(ext)),
+    );
+  };
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    const petDir = join(dir, entry.name);
+    if (existsSync(join(petDir, "manifest.json"))) {
+      if (hasFile(join(petDir, "spritesheet"), [".webp"])) return true;
+    } else if (existsSync(join(petDir, "skin.json"))) {
+      if (
+        hasFile(petDir, mediaExts) ||
+        hasFile(join(petDir, "webm"), mediaExts) ||
+        hasFile(join(petDir, "images"), mediaExts)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+if (!existsSync(petExePath) || !hasUsablePetSkins(petSkinsDir)) {
   fail(
-    `桌宠目录不完整：${petDir}（需要 win-unpacked/dsh-pet.exe 和 version.json）。请先执行 \`pnpm pet:build\` 与 \`pnpm pet:stage\`，或通过 --pet-dir 指定。`,
+    `自研桌宠产物不完整或无可用素材（exe=${petExePath}，skins=${petSkinsDir}）。请先执行 \`pnpm pet:sync-skins\` 与 \`pnpm pet:build\`（或 \`pnpm pet:build:debug\`），或通过 --pet-dir 指定。`,
   );
 }
 
@@ -403,7 +441,9 @@ writeFileSync(
   "utf8",
 );
 
-cpSync(petDir, join(outDir, "pet"), { recursive: true });
+mkdirSync(join(outDir, "pet"), { recursive: true });
+copyFileSync(petExePath, join(outDir, "pet", "kotana-pet.exe"));
+cpSync(petSkinsDir, join(outDir, "pet", "skins"), { recursive: true });
 copyFileSync(webConsoleExe, join(outDir, "web-console", "kotana-web-console.exe"));
 copyFileSync(launcherExe, join(outDir, "kotana-launcher.exe"));
 copyFileSync(process.execPath, join(outDir, "node.exe"));

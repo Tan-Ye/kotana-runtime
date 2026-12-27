@@ -1,0 +1,8 @@
+/target/
+/skins-upstream/
+/node_modules/
+/.pet-dev/
+*.log
+*.part
+Thumbs.db
+.DS_Store

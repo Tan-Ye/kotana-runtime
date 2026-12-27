@@ -1,34 +1,40 @@
 import { CompanionPresenceError } from "../../domain/errors.js";
 import type { ProactiveChannel } from "../../ports/proactive-channel.js";
 
-/** 桌宠气泡渠道配置。 */
+/** 桌宠气泡渠道配置（支持原生回调模式与旧 HTTP 端口兼容模式）。 */
 export interface PetBubbleChannelOptions {
-  /** 桌宠本机端口；未启动时返回 undefined，渠道即不可用。 */
-  readonly getPort: () => number | undefined;
-  /** 桌宠 id，默认 main。 */
+  /** 原生自研桌宠模式：判断是否可用。 */
+  readonly isAvailable?: () => boolean;
+  /** 原生自研桌宠模式：直接下发气泡文本（走 stdio 命令通道）。 */
+  readonly sendBubble?: (text: string) => void | Promise<void>;
+  /** 兼容旧版桌宠本机 HTTP 端口；未启动时返回 undefined。 */
+  readonly getPort?: () => number | undefined;
+  /** 桌宠 id，默认 main（仅旧版 HTTP 模式使用）。 */
   readonly petId?: string;
-  /** 注入 fetch，便于测试。 */
+  /** 注入 fetch，便于测试（仅旧版 HTTP 模式使用）。 */
   readonly fetch?: typeof fetch;
-  /** 占用锁的 TTL；默认 30 秒。 */
+  /** 占用锁的 TTL；默认 30 秒（仅旧版 HTTP 模式使用）。 */
   readonly lockTtlMs?: number;
-  /** 单次请求超时；默认 5 秒。 */
+  /** 单次请求超时；默认 5 秒（仅旧版 HTTP 模式使用）。 */
   readonly timeoutMs?: number;
 }
 
-/** 桌宠 API 路由前缀。 */
+/** 旧版桌宠 API 路由前缀。 */
 const ROUTE_PREFIX = "dsh-pet-7340";
 
 /**
  * 桌宠气泡渠道。
  *
- * 通过桌宠第三方 API 的 `/lock` → `/broadcast` → `/lock/release`
- * 把外部文本写进气泡；不生成新内容，也不碰其他桌宠状态。
+ * - 当提供 `sendBubble` 时，直接通过自研桌宠的 `bubble.show` 命令投递；
+ * - 否则回落到旧版 HTTP `/lock` → `/broadcast` → `/lock/release` 协议保持兼容。
  */
 export class PetBubbleChannel implements ProactiveChannel {
   /** 渠道标识。 */
   readonly id = "pet" as const;
 
-  private readonly getPort: () => number | undefined;
+  private readonly isAvailableFn: (() => boolean) | undefined;
+  private readonly sendBubbleFn: ((text: string) => void | Promise<void>) | undefined;
+  private readonly getPort: (() => number | undefined) | undefined;
   private readonly petId: string;
   private readonly fetchImpl: typeof fetch;
   private readonly lockTtlMs: number;
@@ -53,6 +59,8 @@ export class PetBubbleChannel implements ProactiveChannel {
       );
     }
 
+    this.isAvailableFn = options.isAvailable;
+    this.sendBubbleFn = options.sendBubble;
     this.getPort = options.getPort;
     this.petId = options.petId?.trim() || "main";
     this.fetchImpl = options.fetch ?? fetch;
@@ -60,13 +68,24 @@ export class PetBubbleChannel implements ProactiveChannel {
     this.timeoutMs = timeoutMs;
   }
 
-  /** 桌宠已启动且端口合法时可用。 */
+  /** 桌宠已启动且可用时返回 true。 */
   isAvailable(): boolean {
+    if (this.sendBubbleFn !== undefined) {
+      return this.isAvailableFn ? this.isAvailableFn() : true;
+    }
     return this.resolveValidPort() !== undefined;
   }
 
-  /** 投递到桌宠气泡；先取占用锁，失败也保证释放。 */
+  /** 投递到桌宠气泡。 */
   async send(text: string): Promise<void> {
+    if (this.sendBubbleFn !== undefined) {
+      if (this.isAvailableFn && !this.isAvailableFn()) {
+        throw new Error("桌宠未启动，无法投递气泡");
+      }
+      await this.sendBubbleFn(text);
+      return;
+    }
+
     const baseUrl = this.baseUrl();
     const pet = this.petId;
     const lock = await this.postJson(
@@ -104,7 +123,7 @@ export class PetBubbleChannel implements ProactiveChannel {
     }
   }
 
-  /** 组合本机 API 基址。 */
+  /** 组合旧版 HTTP 本机 API 基址。 */
   private baseUrl(): string {
     const port = this.resolveValidPort();
 
@@ -117,7 +136,7 @@ export class PetBubbleChannel implements ProactiveChannel {
 
   /** 读取并校验桌宠监听端口（1~65535 的整数）。 */
   private resolveValidPort(): number | undefined {
-    const port = this.getPort();
+    const port = this.getPort?.();
     return port !== undefined &&
       Number.isInteger(port) &&
       port >= 1 &&

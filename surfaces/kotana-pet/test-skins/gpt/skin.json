@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "gpt",
+  "name": "GPT（占位模板）",
+  "provider": "openai",
+  "author": "Kotana",
+  "license": "MIT",
+  "preview": "preview.svg",
+  "baseSize": { "width": 200, "height": 200 },
+  "bubbleTheme": {
+    "accent": "#10a37f",
+    "background": "rgba(244, 253, 250, 0.95)",
+    "text": "#142c26"
+  },
+  "slots": {
+    "idle": [{ "file": "preview.svg", "label": "待机", "type": "image", "loop": true }]
+  }
+}

@@ -12,29 +12,14 @@ Kotana 是一个本地优先、模型解耦、有长期记忆和人格的个人�
 
 ## 仓库结构
 
-> 仓库顶层已按分层蓝图归口（代码、工作区配置与构建脚本引用路径已同步适配）：`app/`（核心运行时与 CLI）、`launcher/`（Windows 启动器）、`packages/`（6 个 Workspace 领域库）、`tools/`（7 个独立工具）、`surfaces/`（`web-console`、`qq-channel`、`dsh-pet-main`）、`docs/`、`dist-portable/`、`.kotana-dev/`；`.git`/`.vscode`/`node_modules`/`.pnpm-store` 保持最上层不动。
+> 仓库顶层已按分层蓝图归口（代码、工作区配置与构建脚本引用路径已同步适配）：`app/`（核心运行时与 CLI）、`launcher/`（Windows 启动器）、`packages/`（6 个 Workspace 领域库）、`tools/`（7 个独立工具）、`surfaces/`（`web-console`、`qq-channel`、`kotana-pet`）、`docs/`、`dist-portable/`、`.kotana-dev/`；`.git`/`.vscode`/`node_modules`/`.pnpm-store` 保持最上层不动。
 
 ```text
 app/                   Kotana Runtime 核心（骨架拼接、CLI 共享消息处理、SDK、值班台接口层）
 launcher/              轻量 Rust 启动器（纯 Win32 托盘、本机控制 API、便携包）
 packages/              Workspace 领域库（persistent-memory、companion-presence、usage-metering、watch-dispatch、data-backup、runtime-doctor）
 tools/                 被 Kotana 调用的独立工具（agent-desktop、agent-scanner、behavior-collector、butler、host-actions、software-scanner、task-analyzer）
-surfaces/              对外表达出口（web-console、qq-channel、dsh-pet-main[按 pet.source.json 拉取，不入库]）
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-pet.source.json        桌宠源码固定仓库与 tag
+surfaces/              对外表达出口（web-console、qq-channel、kotana-pet）
 docs/                  工具 API 暴露规范
 ```
 
@@ -156,7 +141,7 @@ NODE_OPTIONS="--require <仓库绝对路径>/app/.kotana-dev/scripts/vitest-sand
 - 桌面操作：普通输入由模型判断是否需要观察或操作本机界面，命中后通过私有 agent-desktop 执行；
   MCP stdio 优先、CLI 回退，
   只暴露 9 个白名单工具，写操作逐次确认，确认方式与通道一致
-- PetRuntime：桌宠版本检测、开发环境自动拉源码打包、启动失败退出、生产环境在线更新
+- PetRuntime：管理自研轻量桌宠 `surfaces/kotana-pet`（纯 Rust + Win32 分层窗口 + `vp9dec` 实时 VP9-alpha 解码，零 WebView2 / 单进程），遵循 `docs/TOOLS_API.md` 进程型契约（显式传入 `--runtime-dir` 与 `--skins-dir`、无业务落盘，业务偏好由宿主持久化到 `<dataDir>/pet.json`），动态扫描多模型形象皮肤包（默认全量抽取 `deepseek`，预留 `claude`/`gemini`/`gpt` 扩展），支持「宿主命令下发 + 事件流监听（含原生多级右键菜单与 `custom` 事件通道）」、Per-Monitor DPI V2 双线性高清渲染、GDI+ 抗锯齿气泡以及阶段 5 玩法（桌面散步、定时睡眠、点戳/连击与拖拽惯性物理反馈），不再依赖 `dsh-pet` Electron 壳或 WebView2
 - SDK 稳定门面、LocalKotanaTransport
 - `web-console` 独立值班台工具（Tauri 壳 + React 页面，任务、记忆、日志、采集、软件、对话历史与发送）
 - `/web start|stop|status`：Kotana 负责值班台启停；`WebConsoleService` 通过子进程 JSONL 提供业务数据接口（含派活记录），`chat.send` 复用 CLI / QQ 的共享消息处理并带回派活结果
@@ -186,8 +171,7 @@ NODE_OPTIONS="--require <仓库绝对路径>/app/.kotana-dev/scripts/vitest-sand
 - 值班台是独立工具：业务数据不读文件、不直接调用 collector/butler/software-scanner；数据由 Kotana 的 `WebConsoleService` 从 Runtime 端口提供，对话发送交给同一套共享消息处理，启停由 CLI `/web` 或启动器控制。设置中心与采集页只通过 Tauri 壳的 `launcher_request` 访问启动器，不直接读写 `config.json` 或凭据。
 - 工具的运行数据统一放在当前环境的数据目录：采集器实例数据为 `<dataDir>/collector`（启动器下开发环境即仓库根 `.kotana-dev/collector`，正式环境即 `<installDir>/data/collector`），工具源码与可执行文件不放进数据目录。
 - 桌宠默认随 Kotana 启动；设置中心即时关闭只影响本次进程，不会阻止下次启动。启动失败仍让整个 Kotana 退出。被 Kotana 拉起的桌宠不再创建自己的系统托盘图标，托盘统一由 Kotana 管理。
-- 桌宠源码不入库，只保留 `pet.source.json` 的固定仓库与 tag；开发环境缺失或版本不一致时自动拉源码打包，生产环境只使用随包版本或随 Kotana 整包升级。生产便携包模式下禁用桌宠独立在线更新，避免更新 `pet/` 后破坏根 `portable-manifest.json` 完整性校验。
-- 值班台一级菜单由 `app/scripts/pet.mjs` 在打包时给 dsh-pet 注入补丁；同一脚本还会关闭桌宠自己的托盘。带 `kotana-patches.json` 的定制构建默认跳过上游在线更新，避免补丁被覆盖；配置 `KOTANA_PET_UPDATE_API` 指向自有源时仍可更新。
+- 桌宠源码与素材分离：surfaces/kotana-pet 不随仓库提交上游素材，默认通过 surfaces/kotana-pet/scripts/sync-skins.mjs 将 hunmer/aboutme-pets 形象同步到 gitignore 的 surfaces/kotana-pet/skins-upstream/；无可用素材时不拉起桌宠进程。代码遵循本项目 MIT 许可，第三方形象素材仍受 CC BY-NC-SA 4.0 非商用限制，详见 NOTICE.md 与 surfaces/kotana-pet/README.md。
 - 能力分工与派活路由：简单确定性动作（打开/关闭软件、跑简单命令行等）可由 Kotana 自己做；复杂任务（代码编辑、办公文档处理等）全部交由其他 agent（如 `dsh`、豆包等）执行，并按本机已安装软件与执行者能力动态调整；桌面 GUI 由 Kotana 经 agent-desktop 执行；向第三方发消息属于不可执行动作，不再作为能力声明。没有任何声明该能力且可真实调用的执行者时明确拒绝，不回退 dsh。岗位设置只用于展示，不再决定能力路由；软件清单随工单下发。真实调用目前覆盖 dsh、Claude Code、Antigravity、豆包。对于具有外部副作用或取消中的任务，在值班台发起重试前应进行二次确认。
 - dsh `0.2.2-rc.1` 不提供终止会话/任务的 API：`dsh headless` 一次只跑一个任务且没有控制通道，SDK/JSON-RPC 文档也明确没有 cancel 或 session-close。现有 `/stop`、值班台急停与 QQ 急停只能通过 `AbortSignal → DshHeadlessExecutor.onAbort → killTree` 结束 Kotana 自己拉起的 dsh 子进程树；不属于该进程的 dsh 会话无法从 Kotana 侧停止，只能由用户手动停止。
 - 连接测试只验证命令或服务可达，不发起模型对话；真实调用只发生在 `/agents test <id>`，执行前必须在 CLI 确认，不能自动触发。Antigravity 的 `agentapi new-conversation` 是否返回文本取决于客户端版本；Gemini 桌面版只展示，不可通过 CLI 调用。

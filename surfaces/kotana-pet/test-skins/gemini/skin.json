@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "gemini",
+  "name": "Gemini（占位模板）",
+  "provider": "google",
+  "author": "Kotana",
+  "license": "MIT",
+  "preview": "preview.svg",
+  "baseSize": { "width": 200, "height": 200 },
+  "bubbleTheme": {
+    "accent": "#4285f4",
+    "background": "rgba(246, 250, 255, 0.95)",
+    "text": "#1a2538"
+  },
+  "slots": {
+    "idle": [{ "file": "preview.svg", "label": "待机", "type": "image", "loop": true }]
+  }
+}

@@ -28,6 +28,7 @@
 
 - `surfaces/qq-channel/`：长驻进程型表达通道，提供 `new QqChannelServer(options).start()` 与 stdio JSONL 协议，不裁剪 Kotana 能力。
 - `surfaces/web-console/`：Tauri 壳 + React 控制台，由 `app/` 通过 `WebConsoleService`（stdio JSONL）供数，配置写操作经 `launcher/` 控制面。
+- `surfaces/kotana-pet/`：自研轻量原生桌宠（纯 Rust + Win32 单进程，无 WebView2），无业务落盘；由宿主显式传入 `--runtime-dir`（仅隔离单实例锁）与 `--skins-dir`（动态扫描生成多皮肤形象与动作列表），采用「宿主下发命令（stdin）+ 桌宠发射事件流（stdout，含 `custom` 自定义事件）」的单向解耦协议。
 - `launcher/`：Win32 托盘启动器，负责 Runtime 启停、凭据管理与便携包完整性校验。
 
 `app/` 不是工具，而是 Kotana 的核心与集成方：它决定工具的数据目录、程序路径与生命周期，并按本规范调用工具。采集器和分析器都不能在自身实现里持有默认数据目录、程序路径或端口。

@@ -58,6 +58,8 @@ export class ApprovalService {
   private readonly reservedIds = new Set<string>();
   /** 同一审批 ID 的答复、超时、恢复动作串行执行。 */
   private readonly transitions = new Map<string, Promise<unknown>>();
+  /** 待审批数量变化订阅者（如桌宠状态联动）。 */
+  private readonly pendingListeners = new Set<(pendingCount: number) => void>();
 
   constructor(options: ApprovalServiceOptions) {
     this.store = options.store;
@@ -141,6 +143,7 @@ export class ApprovalService {
       }, timeoutMs);
       timer.unref?.();
       this.pending.set(request.id, { request, resolve, timer });
+      this.notifyPendingChange();
     });
 
     try {
@@ -209,6 +212,14 @@ export class ApprovalService {
   /** 是否有等待中的审批。 */
   get pendingCount(): number {
     return this.pending.size;
+  }
+
+  /** 订阅待审批数量变化；返回取消订阅函数。 */
+  onPendingChange(listener: (pendingCount: number) => void): () => void {
+    this.pendingListeners.add(listener);
+    return () => {
+      this.pendingListeners.delete(listener);
+    };
   }
 
   /** 由 Runtime 退出或渠道关闭调用；不受渠道身份限制。 */
@@ -357,7 +368,20 @@ export class ApprovalService {
     };
 
     pending.resolve(outcome);
+    this.notifyPendingChange();
     return outcome;
+  }
+
+  /** 通知外部订阅者当前待审批数量；回调异常不能破坏审批状态机。 */
+  private notifyPendingChange(): void {
+    const count = this.pending.size;
+    for (const listener of this.pendingListeners) {
+      try {
+        listener(count);
+      } catch (error) {
+        this.report(error);
+      }
+    }
   }
 
   /** 记住有限数量的终态；长时间运行不能因重复答复无限增长。 */

@@ -9,6 +9,8 @@ import {
   Save,
   Square,
 } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import { hasTauriIpc } from "@/lib/ipc";
 import {
   createLauncherTransport,
   type LauncherStatus,
@@ -986,8 +988,300 @@ function PetCard({
             随 Kotana 启动
           </label>
         </div>
+
+        <PetAppearancePanel runtimeRunning={runtimeRunning} petRunning={running} />
       </div>
     </section>
+  );
+}
+
+interface PetSkinSummaryView {
+  readonly id: string;
+  readonly name: string;
+  readonly provider?: string;
+  readonly actions: readonly { readonly id: string; readonly label: string }[];
+}
+
+interface PetPreferenceStateView {
+  readonly running: boolean;
+  readonly skinId: string;
+  readonly hasSkins?: boolean;
+  readonly skinsHint?: string;
+  readonly settings: {
+    readonly skinId: string;
+    readonly skinMode: "manual" | "follow-provider";
+    readonly scale: number;
+    readonly locked: boolean;
+    readonly confineToScreen: boolean;
+    readonly casualEnabled: boolean;
+    readonly walkEnabled: boolean;
+    readonly sleepAfterMinutes: number;
+    readonly muted: boolean;
+    readonly volume: number;
+  };
+  readonly skins: readonly PetSkinSummaryView[];
+}
+
+/** 桌宠形象（多皮肤包）与运行偏好面板；通过 Kotana `pet.*` 接口热更新。 */
+function PetAppearancePanel({
+  runtimeRunning,
+  petRunning,
+}: {
+  runtimeRunning: boolean;
+  petRunning: boolean;
+}) {
+  const [petState, setPetState] = useState<PetPreferenceStateView | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [hint, setHint] = useState<string | null>(null);
+
+  const loadPetState = async () => {
+    if (!hasTauriIpc() || !runtimeRunning) return;
+    try {
+      const data = await invoke<PetPreferenceStateView>("kotana_request", {
+        method: "pet.get",
+        payload: {},
+      });
+      setPetState(data);
+    } catch {
+      // 主程序未就绪时静默忽略
+    }
+  };
+
+  useEffect(() => {
+    void loadPetState();
+  }, [runtimeRunning, petRunning]);
+
+  const applyPatch = async (patch: Record<string, unknown>, message?: string) => {
+    if (!hasTauriIpc() || !runtimeRunning) return;
+    setSaving(true);
+    setHint(null);
+    try {
+      const next = await invoke<PetPreferenceStateView>("kotana_request", {
+        method: "pet.update",
+        payload: patch,
+      });
+      setPetState(next);
+      if (message) setHint(message);
+    } catch (cause) {
+      setHint(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const refreshSkins = async () => {
+    if (!hasTauriIpc() || !runtimeRunning) return;
+    setSaving(true);
+    try {
+      await invoke("kotana_request", { method: "pet.skins.refresh", payload: {} });
+      setTimeout(() => {
+        void loadPetState();
+      }, 200);
+      setHint("已重新扫描皮肤目录。");
+    } catch (cause) {
+      setHint(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!petState) return null;
+
+  const { settings, skins } = petState;
+
+  return (
+    <div className="space-y-3 border-t border-desk-line pt-3">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h3 className="text-[12.5px] font-semibold text-desk-ink">
+            形象与偏好（多皮肤包）
+          </h3>
+          <p className="text-[11px] text-desk-muted">
+            将 DeepSeek / Claude / Gemini / GPT 等皮肤包放入皮肤目录后点击刷新即可自动识别。
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={saving || !petRunning}
+          onClick={() => void refreshSkins()}
+          className="inline-flex h-7 items-center gap-1 rounded-lg border border-desk-line-2 bg-desk-surface px-2.5 text-[11.5px] text-desk-ink-2 hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
+        >
+          <RefreshCw className="size-3" aria-hidden="true" />
+          刷新形象
+        </button>
+      </div>
+
+      {petState.hasSkins === false ? (
+        <NoticeBanner tone="warn">
+          {petState.skinsHint ??
+            "未检测到可用桌宠素材，请先运行 `pnpm pet:sync-skins` 拉取角色素材后再启动桌宠。"}
+        </NoticeBanner>
+      ) : null}
+
+      {skins.length > 0 ? (
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          {skins.map((skin) => {
+            const active = skin.id === settings.skinId;
+            return (
+              <button
+                key={skin.id}
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  void applyPatch(
+                    { skinId: skin.id },
+                    `已切换桌宠形象为「${skin.name}」。`,
+                  )
+                }
+                className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                  active
+                    ? "border-desk-teal bg-desk-teal/10 text-desk-ink"
+                    : "border-desk-line-2 bg-desk-surface-2 text-desk-ink-2 hover:border-desk-teal"
+                }`}
+              >
+                <div className="text-[12px] font-medium">{skin.name}</div>
+                <div className="mt-0.5 text-[10.5px] text-desk-muted">
+                  {skin.provider ? `${skin.provider} · ` : ""}
+                  {skin.actions.length} 个动作
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="text-[11.5px] text-desk-muted">
+          当前形象：{settings.skinId}（启动桌宠后可查看动态扫描的形象与动作列表）
+        </p>
+      )}
+
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <label className="flex flex-col gap-1 text-[11.5px] text-desk-ink-2">
+          <span>形象切换模式</span>
+          <select
+            value={settings.skinMode}
+            disabled={saving}
+            onChange={(event) =>
+              void applyPatch({
+                skinMode: event.target.value as "manual" | "follow-provider",
+              })
+            }
+            className="h-8 rounded-lg border border-desk-line-2 bg-desk-surface px-2.5 text-[12px] text-desk-ink"
+          >
+            <option value="manual">手动指定形象</option>
+            <option value="follow-provider">跟随当前模型自动切换</option>
+          </select>
+        </label>
+
+        <label className="flex flex-col gap-1 text-[11.5px] text-desk-ink-2">
+          <span>缩放倍率：{settings.scale.toFixed(2)}x</span>
+          <input
+            type="range"
+            min={0.5}
+            max={2.0}
+            step={0.05}
+            value={settings.scale}
+            disabled={saving}
+            onChange={(event) =>
+              void applyPatch({ scale: Number(event.target.value) })
+            }
+            className="accent-desk-teal"
+          />
+        </label>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-desk-ink">
+          <input
+            type="checkbox"
+            checked={settings.locked}
+            disabled={saving}
+            onChange={(event) => void applyPatch({ locked: event.target.checked })}
+            className="size-3.5 accent-desk-teal"
+          />
+          锁定位置
+        </label>
+
+        <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-desk-ink">
+          <input
+            type="checkbox"
+            checked={settings.casualEnabled}
+            disabled={saving}
+            onChange={(event) =>
+              void applyPatch({ casualEnabled: event.target.checked })
+            }
+            className="size-3.5 accent-desk-teal"
+          />
+          空闲休闲动作
+        </label>
+
+        <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-desk-ink">
+          <input
+            type="checkbox"
+            checked={settings.walkEnabled}
+            disabled={saving || settings.locked}
+            onChange={(event) =>
+              void applyPatch(
+                { walkEnabled: event.target.checked },
+                event.target.checked
+                  ? "已开启桌面自主散步。"
+                  : "已关闭桌面自主散步。",
+              )
+            }
+            className="size-3.5 accent-desk-teal"
+          />
+          桌面自主散步
+        </label>
+
+        <label className="inline-flex items-center gap-1.5 text-[12px] text-desk-ink">
+          <span>定时睡眠</span>
+          <select
+            value={settings.sleepAfterMinutes ?? 0}
+            disabled={saving}
+            onChange={(event) =>
+              void applyPatch({
+                sleepAfterMinutes: Number(event.target.value),
+              })
+            }
+            className="h-7 rounded-lg border border-desk-line-2 bg-desk-surface px-2 text-[11.5px] text-desk-ink"
+          >
+            <option value={0}>关闭</option>
+            <option value={5}>5 分钟无交互</option>
+            <option value={15}>15 分钟无交互</option>
+            <option value={30}>30 分钟无交互</option>
+            <option value={60}>60 分钟无交互</option>
+          </select>
+        </label>
+
+        <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-desk-ink">
+          <input
+            type="checkbox"
+            checked={settings.muted}
+            disabled={saving}
+            onChange={(event) => void applyPatch({ muted: event.target.checked })}
+            className="size-3.5 accent-desk-teal"
+          />
+          静音
+        </label>
+
+        <label className="inline-flex items-center gap-2 text-[11.5px] text-desk-ink-2">
+          <span>音量 {Math.round(settings.volume * 100)}%</span>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={settings.volume}
+            disabled={saving || settings.muted}
+            onChange={(event) =>
+              void applyPatch({ volume: Number(event.target.value) })
+            }
+            className="w-24 accent-desk-teal"
+          />
+        </label>
+      </div>
+
+      {hint ? <p className="text-[11.5px] text-desk-teal">{hint}</p> : null}
+    </div>
   );
 }
 

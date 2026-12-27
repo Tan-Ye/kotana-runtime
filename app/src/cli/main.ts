@@ -4,6 +4,7 @@ import QRCode from "qrcode";
 import { DELETE_CONFIRMATION } from "data-backup";
 import { formatSelfCheckReport } from "runtime-doctor";
 import { ChannelRouter } from "../application/channel-router.js";
+import type { DispatchActivityState } from "../application/dispatch-service.js";
 import { QqChannelProcess } from "../adapters/channels/qq-channel-process.js";
 import { WebConsoleProcess } from "../adapters/web-console/web-console-process.js";
 import { createRuntime, type RuntimeComponents } from "../runtime/create-runtime.js";
@@ -24,7 +25,6 @@ import { loadRuntimeConfig } from "../runtime/config.js";
 import { loadDotEnv } from "../runtime/dotenv.js";
 import { acquireInstanceLock } from "../runtime/instance-lock.js";
 import { PetRuntime } from "../runtime/pet-runtime.js";
-import { PetMenuClient } from "../runtime/pet-menu-client.js";
 import { CLI_HELP, parseCliArgs } from "./options.js";
 import { formatAgentInvoke, getErrorMessage } from "./format.js";
 import {
@@ -61,7 +61,12 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
           await qq.sendOwner(text);
         },
       }),
-      new PetBubbleChannel({ getPort: () => petRuntime.port }),
+      new PetBubbleChannel({
+        isAvailable: () => petRuntime.running,
+        sendBubble: (text) => {
+          petRuntime.showBubble({ text });
+        },
+      }),
       new WebInboxChannel({
         isAvailable: async () =>
           (await webConsole.status().catch(() => undefined))?.running ?? false,
@@ -80,12 +85,26 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   petRuntime = new PetRuntime({
     dataDir: runtime.config.dataDir,
     environment: runtime.config.environment,
+    provider: runtime.providerConfig.provider,
     log: (_level, message) => output.write(`桌宠：${message}\n`),
     onFatal: (error) => {
       output.write(`桌宠：${error.message}\n`);
       process.exitCode = 1;
       readline.close();
     },
+  });
+  let currentDispatchState: DispatchActivityState = "idle";
+  let pendingApprovals = runtime.approvalService.pendingCount;
+  const syncPetWorkState = (): void => {
+    petRuntime.setState(pendingApprovals > 0 ? "waiting" : currentDispatchState);
+  };
+  const detachPetDispatchState = runtime.dispatchService.onActivityChange((state) => {
+    currentDispatchState = state;
+    syncPetWorkState();
+  });
+  const detachPetApprovalState = runtime.approvalService.onPendingChange((count) => {
+    pendingApprovals = count;
+    syncPetWorkState();
   });
   let sessionId: string | undefined;
   qq = new QqChannelProcess({
@@ -103,6 +122,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   });
   const webConsoleService = createWebConsoleService(runtime, {
     handleMessage: webMessageHandler,
+    getPetRuntime: () => petRuntime,
   });
   webConsole = new WebConsoleProcess({
     dataDir: runtime.config.dataDir,
@@ -139,15 +159,21 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     .catch((error: unknown) => {
       output.write(`清理上次遗留审批失败：${getErrorMessage(error)}\n`);
     });
-  // 桌宠右键一级菜单里的值班台开关：文案随运行状态切换，点击即开/关。
-  let petMenu: PetMenuClient | undefined;
+  // 桌宠右键一级菜单里的值班台开关：通过自定义事件 `console.toggle` 触发。
+  let detachPetMenuListener: (() => void) | undefined;
   let webMenuBusy = false;
 
   /** 把当前值班台状态同步到桌宠菜单文案。 */
   const syncWebMenu = async (): Promise<void> => {
-    if (petMenu === undefined) return;
+    if (!petRuntime.running) return;
     const status = await webConsole.status();
-    await petMenu.setLabels([status.running ? "关闭值班台" : "打开值班台"]);
+    petRuntime.setMenuItems([
+      {
+        id: "toggle-console",
+        label: status.running ? "关闭值班台" : "打开值班台",
+        event: "console.toggle",
+      },
+    ]);
   };
 
   /** 桌宠菜单点击：按真实状态切换，不依赖菜单文案。 */
@@ -220,18 +246,12 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       }
     }
 
-    // 桌宠启动后注册右键一级菜单项；桌宠未启动（如 KOTANA_PET_AUTOSTART=off）时跳过。
-    const petPort = petRuntime.port;
-    if (petPort !== undefined) {
-      petMenu = new PetMenuClient({
-        port: petPort,
-        ...(petRuntime.token === undefined ? {} : { token: petRuntime.token }),
-        log: (level, message) => {
-          if (level !== "info") output.write(`值班台：${message}\n`);
-        },
-      });
+    // 桌宠启动后注册右键自定义菜单并订阅 `console.toggle` 事件。
+    if (petRuntime.running) {
+      detachPetMenuListener = petRuntime.onCustom("console.toggle", () =>
+        handleWebMenuClick(),
+      );
       await syncWebMenu().catch(() => undefined);
-      petMenu.start(() => handleWebMenuClick());
     }
 
     output.write("Kotana 已启动。输入 /help 查看命令，输入 /exit 退出。\n");
@@ -412,8 +432,9 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     runtime.proactiveService.stop();
     await runtime.watchService.stop().catch(() => undefined);
 
-    // 先注销菜单再关桌宠：桌宠退出后注销请求必然失败。
-    await petMenu?.stop();
+    detachPetDispatchState();
+    detachPetApprovalState();
+    detachPetMenuListener?.();
     await petRuntime.stop();
 
     if (qqRouter !== null) {

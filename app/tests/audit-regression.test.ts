@@ -17,7 +17,6 @@ import {
 } from "../src/domain/approval.js";
 import { assessBlockedAction } from "../src/domain/risk-policy.js";
 import { createSession } from "../src/domain/session.js";
-import { isValidPetVersion } from "../src/runtime/pet-version.js";
 import { mergeProviderSettings } from "../src/sdk/local-client.js";
 
 let tempDir: string;
@@ -116,13 +115,6 @@ describe("app/ 审计回归测试", () => {
     expect(redactControlText('{"password":"mySuperSecret123"}')).not.toContain(
       "mySuperSecret123",
     );
-  });
-
-  it("isValidPetVersion 拒绝路径穿越版本号", () => {
-    expect(isValidPetVersion("v0.4.9")).toBe(true);
-    expect(isValidPetVersion("0.4.9-beta.1")).toBe(true);
-    expect(isValidPetVersion("v999.0.0/../../../target")).toBe(false);
-    expect(isValidPetVersion("..\\evil")).toBe(false);
   });
 
   it("mergeProviderSettings 切换 Provider 时不透传旧 apiKey 与 baseUrl", () => {

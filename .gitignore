@@ -18,6 +18,12 @@ coverage/
 surfaces/web-console/src-tauri/target/
 surfaces/web-console/src-tauri/gen/
 surfaces/web-console/dist-web/
+surfaces/kotana-pet/src-tauri/target/
+surfaces/kotana-pet/src-tauri/gen/
+surfaces/kotana-pet/dist-web/
+surfaces/kotana-pet/skins/deepseek/
+surfaces/kotana-pet/skins-upstream/
+surfaces/kotana-pet/target/
 launcher/target/
 launcher/.test-tmp/
 

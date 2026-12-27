@@ -16,7 +16,7 @@
     "test:usage": "pnpm --filter usage-metering test",
     "test:backup": "pnpm --filter data-backup test",
     "test:watch": "pnpm --dir app test:watch",
-    "typecheck": "pnpm build:packages && pnpm --filter companion-presence typecheck && pnpm --filter usage-metering typecheck && pnpm --filter data-backup typecheck && pnpm --filter runtime-doctor typecheck && pnpm --filter watch-dispatch typecheck && pnpm --dir app typecheck && pnpm --dir surfaces/web-console typecheck",
+    "typecheck": "pnpm build:packages && pnpm --filter companion-presence typecheck && pnpm --filter usage-metering typecheck && pnpm --filter data-backup typecheck && pnpm --filter runtime-doctor typecheck && pnpm --filter watch-dispatch typecheck && pnpm --dir app typecheck && pnpm --dir surfaces/web-console typecheck && pnpm --dir surfaces/kotana-pet typecheck",
     "web:dev": "pnpm --dir surfaces/web-console web:dev",
     "web:build": "pnpm --dir surfaces/web-console web:build",
     "console:dev": "pnpm --dir surfaces/web-console tauri:dev",
@@ -31,9 +31,10 @@
     "launcher:test": "pnpm --dir launcher test && pnpm --dir launcher test:manifest",
     "pack:portable": "node launcher/scripts/pack.mjs",
     "launcher:install": "node launcher/scripts/install-portable.mjs",
-    "pet:build": "pnpm --dir app pet:build",
-    "pet:stage": "pnpm --dir app pet:stage",
-    "pet:check": "pnpm --dir app pet:check"
+    "pet:sync-skins": "pnpm --dir surfaces/kotana-pet sync:skins",
+    "pet:build": "pnpm --dir surfaces/kotana-pet build",
+    "pet:build:debug": "pnpm --dir surfaces/kotana-pet build:debug",
+    "pet:test": "pnpm --dir surfaces/kotana-pet test:rust"
   },
   "engines": {
     "node": ">=22"

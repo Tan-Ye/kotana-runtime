@@ -2,6 +2,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import QRCode from "qrcode";
 import { ChannelRouter } from "../application/channel-router.js";
+import type { DispatchActivityState } from "../application/dispatch-service.js";
 import { QqChannelProcess } from "../adapters/channels/qq-channel-process.js";
 import {
   WebConsoleProcess,
@@ -28,7 +29,6 @@ import {
 } from "../runtime/control-server.js";
 import { loadDotEnv } from "../runtime/dotenv.js";
 import { acquireInstanceLock } from "../runtime/instance-lock.js";
-import { PetMenuClient } from "../runtime/pet-menu-client.js";
 import { PetRuntime } from "../runtime/pet-runtime.js";
 import { loadPetAutostart } from "../runtime/settings.js";
 import { formatSelfCheckReport } from "runtime-doctor";
@@ -82,7 +82,12 @@ export async function runHeadless(
           await qq.sendOwner(text);
         },
       }),
-      new PetBubbleChannel({ getPort: () => petRuntime?.port }),
+      new PetBubbleChannel({
+        isAvailable: () => petRuntime?.running ?? false,
+        sendBubble: (text) => {
+          petRuntime?.showBubble({ text });
+        },
+      }),
       new WebInboxChannel({
         isAvailable: async () =>
           (await webConsole?.status().catch(() => undefined))?.running ?? false,
@@ -141,7 +146,6 @@ export async function runHeadless(
     return 0;
   });
 
-  let petMenu: PetMenuClient | undefined;
   // 桌宠是否随 Kotana 启动来自 config.json；即时的启动/停止只影响本次进程。
   // 配置文件损坏时必须在退出前释放单实例锁，避免残留锁文件阻塞下次启动。
   let petAutostart: boolean;
@@ -179,9 +183,15 @@ export async function runHeadless(
 
   /** 把当前值班台状态同步到桌宠菜单文案。 */
   const syncWebMenu = async (): Promise<void> => {
-    if (petMenu === undefined || webConsole === undefined) return;
+    if (petRuntime === undefined || webConsole === undefined) return;
     const status = await webConsole.status();
-    await petMenu.setLabels([status.running ? "关闭值班台" : "打开值班台"]);
+    petRuntime.setMenuItems([
+      {
+        id: "toggle-console",
+        label: status.running ? "关闭值班台" : "打开值班台",
+        event: "console.toggle",
+      },
+    ]);
   };
 
   /** 桌宠菜单点击：按真实状态切换值班台。 */
@@ -271,27 +281,23 @@ export async function runHeadless(
   /** 桌宠控制状态：enabled 表示随 Kotana 启动的偏好，running 表示本次进程。 */
   const readPetStatus = (): PetControlStatus => ({
     enabled: petAutostart,
-    running: petRuntime?.port !== undefined,
-    ...(petRuntime?.port === undefined ? {} : { port: petRuntime.port }),
+    running: petRuntime?.running ?? false,
   });
 
-  /** 创建并注册桌宠菜单；重复调用先注销旧客户端，避免端口失效后残留。 */
+  let detachPetMenuListener: (() => void) | undefined;
+  let detachPetDispatchState: (() => void) | undefined;
+  let detachPetApprovalState: (() => void) | undefined;
+
+  /** 绑定桌宠右键自定义事件并同步菜单文案。 */
   const startPetMenu = async (): Promise<void> => {
-    await petMenu?.stop().catch(() => undefined);
-    petMenu = undefined;
+    detachPetMenuListener?.();
+    detachPetMenuListener = undefined;
+    if (!petRuntime?.running) return;
 
-    const port = petRuntime?.port;
-    if (port === undefined) return;
-
-    petMenu = new PetMenuClient({
-      port,
-      ...(petRuntime?.token === undefined ? {} : { token: petRuntime.token }),
-      log: (level, message) => {
-        if (level !== "info") log(level, `值班台：${message}`);
-      },
-    });
+    detachPetMenuListener = petRuntime.onCustom("console.toggle", () =>
+      handleWebMenuClick(),
+    );
     await syncWebMenu().catch(() => undefined);
-    petMenu.start(() => handleWebMenuClick());
   };
 
   /** 立即启动桌宠并重新注册 Kotana 菜单。 */
@@ -300,15 +306,15 @@ export async function runHeadless(
       throw new Error("桌宠尚未初始化");
     }
 
-    await petRuntime.start();
+    await petRuntime.start({ allowSkipWhenNoSkins: false });
     await startPetMenu();
     return readPetStatus();
   };
 
-  /** 立即停止桌宠并注销菜单；只影响本次进程，不修改随启动偏好。 */
+  /** 立即停止桌宠并解绑菜单监听；只影响本次进程，不修改随启动偏好。 */
   const disablePet = async (): Promise<PetControlStatus> => {
-    await petMenu?.stop().catch(() => undefined);
-    petMenu = undefined;
+    detachPetMenuListener?.();
+    detachPetMenuListener = undefined;
     await petRuntime?.stop();
     return readPetStatus();
   };
@@ -413,6 +419,7 @@ export async function runHeadless(
     petRuntime = new PetRuntime({
       dataDir: config.dataDir,
       environment: config.environment,
+      provider: runtime.providerConfig.provider,
       log,
       onFatal: (error) => {
         log("error", error.message);
@@ -434,6 +441,7 @@ export async function runHeadless(
     });
     const webConsoleService = createWebConsoleService(runtime, {
       handleMessage: webMessageHandler,
+      getPetRuntime: () => petRuntime,
     });
     webConsole = new WebConsoleProcess({
       dataDir: config.dataDir,
@@ -443,6 +451,20 @@ export async function runHeadless(
           log(level, `值班台：${message}`);
         }
       },
+    });
+
+    let currentDispatchState: DispatchActivityState = "idle";
+    let pendingApprovals = runtime.approvalService.pendingCount;
+    const syncPetWorkState = (): void => {
+      petRuntime?.setState(pendingApprovals > 0 ? "waiting" : currentDispatchState);
+    };
+    detachPetDispatchState = runtime.dispatchService.onActivityChange((state) => {
+      currentDispatchState = state;
+      syncPetWorkState();
+    });
+    detachPetApprovalState = runtime.approvalService.onPendingChange((count) => {
+      pendingApprovals = count;
+      syncPetWorkState();
     });
 
     // 桌宠由「随 Kotana 启动」偏好决定；启动失败时整个 Runtime 退出。
@@ -563,8 +585,9 @@ export async function runHeadless(
 
     await control?.stop().catch(() => undefined);
 
-    // 先注销菜单再关桌宠：桌宠退出后注销请求必然失败。
-    await petMenu?.stop().catch(() => undefined);
+    detachPetDispatchState?.();
+    detachPetApprovalState?.();
+    detachPetMenuListener?.();
     await petRuntime?.stop().catch(() => undefined);
 
     if (qqState.router !== null) {

@@ -17,10 +17,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "eval:dialog": "tsx scripts/eval-dialog.ts",
-    "typecheck": "tsc --noEmit",
-    "pet:build": "node scripts/pet.mjs build",
-    "pet:stage": "node scripts/pet.mjs stage",
-    "pet:check": "node scripts/pet.mjs check"
+    "typecheck": "tsc --noEmit"
   },
   "engines": {
     "node": ">=22"
