@@ -17,10 +17,16 @@ import {
   WebInboxChannel,
 } from "companion-presence/adapters";
 import { publishProactiveToSession } from "../adapters/companion/web-session-inbox.js";
-import { loadRuntimeConfig } from "../runtime/config.js";
+import { loadRuntimeConfig, resolvePetStrictExit } from "../runtime/config.js";
 import { loadDotEnv } from "../runtime/dotenv.js";
 import { acquireInstanceLock } from "../runtime/instance-lock.js";
-import { PetRuntime } from "../runtime/pet-runtime.js";
+import {
+  PetRuntime,
+  handlePetUnexpectedExit,
+  shouldStartPetForMode,
+  startPetWithPolicy,
+} from "../runtime/pet-runtime.js";
+import { loadPetAutostart, loadPetStrictExit } from "../runtime/settings.js";
 import { CLI_HELP, parseCliArgs } from "./options.js";
 import { formatAgentInvoke, getErrorMessage } from "./format.js";
 import {
@@ -40,7 +46,22 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
 
   loadDotEnv({ path: options.envFile });
 
-  const config = loadRuntimeConfig();
+  const config = loadRuntimeConfig({
+    ...(options.mode === undefined ? {} : { mode: options.mode }),
+  });
+  let petAutostart = true;
+  let petStrictExit = false;
+  try {
+    petAutostart = loadPetAutostart(config.dataDir);
+    petStrictExit = resolvePetStrictExit(
+      process.env,
+      loadPetStrictExit(config.dataDir),
+    );
+  } catch (error) {
+    output.write(`读取设置失败：${getErrorMessage(error)}\n`);
+    process.exitCode = 1;
+    return;
+  }
   const readline = createInterface({ input, output });
   let qq!: QqChannelProcess;
   let petRuntime!: PetRuntime;
@@ -83,10 +104,20 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     environment: runtime.config.environment,
     provider: runtime.providerConfig.provider,
     log: (_level, message) => output.write(`桌宠：${message}\n`),
-    onFatal: (error) => {
-      output.write(`桌宠：${error.message}\n`);
-      process.exitCode = 1;
-      readline.close();
+    onUnexpectedExit: (error) => {
+      handlePetUnexpectedExit({
+        error,
+        strictExit: petStrictExit,
+        log: (_level, message) => output.write(`桌宠：${message}\n`),
+        onDegraded: () => {
+          detachPetMenuListener?.();
+          detachPetMenuListener = undefined;
+        },
+        onStrictExit: () => {
+          process.exitCode = 1;
+          readline.close();
+        },
+      });
     },
   });
   let currentDispatchState: DispatchActivityState = "idle";
@@ -136,6 +167,13 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   // 单实例：第二个 Kotana（哪怕来自另一个终端）直接退出，避免重复连接 QQ。
   // 放在外部进程启动之前获取，前面的组装失败不会留下锁文件。
   const instanceLock = await acquireInstanceLock({ dataDir: config.dataDir });
+  // 初始化个体核心并开始活跃时间计时（异常时释放单实例锁）。
+  try {
+    await runtime.individualService.onRuntimeStart();
+  } catch (error) {
+    await instanceLock.release().catch(() => undefined);
+    throw error;
+  }
   // 启动自检：阻塞项失败直接退出；其余失败打印逐项修复建议后继续。
   const selfCheck = await runtime.selfCheckService.run().catch((error: unknown) => {
     output.write(`启动自检未能完成：${getErrorMessage(error)}\n`);
@@ -230,22 +268,21 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     await runtime.dispatchService.recover();
     // 事实日志容量阈值巡检：启动异步巡检一次，之后按周期提醒用户前往值班台清理。
     runtime.storageHealthService.start();
-    // 正式环境桌宠为必要表达出口，启动失败直接退出；开发环境支持 --no-pet，
-    // 且桌宠启动失败时只提示并继续运行 CLI，不阻断本地调试。
-    if (options.noPet) {
-      output.write("桌宠：已通过 --no-pet 跳过桌宠启动。\n");
+    // 按运行模式与偏好决定是否拉起桌宠；desktop / development 默认失败降级继续运行，
+    // 仅在显式开启 strictExit 时按旧行为退出。
+    const petPlan = shouldStartPetForMode({
+      mode: runtime.config.mode,
+      petAutostart,
+      ...(options.noPet === undefined ? {} : { noPet: options.noPet }),
+    });
+    if (!petPlan.start) {
+      output.write(`桌宠：${petPlan.reason ?? "本次不启动桌宠。"}\n`);
     } else {
-      try {
-        await petRuntime.start();
-      } catch (error) {
-        if (runtime.config.environment === "development") {
-          output.write(
-            `桌宠：开发环境未启动（${getErrorMessage(error)}），CLI 将继续运行。\n`,
-          );
-        } else {
-          throw error;
-        }
-      }
+      await startPetWithPolicy({
+        pet: petRuntime,
+        strictExit: petStrictExit,
+        log: (_level, message) => output.write(`桌宠：${message}\n`),
+      });
     }
 
     // 桌宠启动后注册右键自定义菜单并订阅 `console.toggle` 事件。
@@ -449,6 +486,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
 
     // 退出前收敛所有等待中的审批，避免调用方永久挂起。
     await runtime.approvalService.dispose().catch(() => undefined);
+    await runtime.individualService.onRuntimeStop().catch(() => undefined);
 
     await instanceLock.release();
   }

@@ -9,30 +9,30 @@ Kotana 把「长期陪伴」和「可控派活」合在同一套本地运行时�
 区别于“给模型开裸 shell 全权接管电脑”的做法，Kotana 默认按以下边界运行：
 
 - **本地优先，原始文件是事实来源**：会话、记忆、工单、审批与日志全部以带 `schemaVersion` 的 JSON / JSONL 落在本地数据目录；索引和向量缓存只是可丢弃重建的派生数据。
-- **可控与可审计**：删文件、支付转账、向第三方发消息、修改系统设置、安装卸载、关机重启由领域规则与模型风控直接阻断；桌面 GUI 操作走白名单工具且写操作逐次确认；全局急停可随时中断新任务与子进程树。
+- **可控与可审计**：删文件、支付转账、向第三方发消息、修改系统设置、安装卸载、关机重启由领域规则与模型风控直接阻断；内置轻动作执行，复杂与桌面 GUI 任务交由具备对应能力的外部执行者承接，无可用执行者时明确拒绝；全局急停可随时中断新任务与子进程树。
 - **宁可明确拒绝，也不瞎兜底**：能力路由只选择「声明该能力、已安装且可真实调用」的执行者，找不到就明确拒绝并说明原因，不静默回退到其他 agent。
 - **凭据不落盘，外发先脱敏**：Provider API Key 保存在 Windows 凭据管理器，不写入 `config.json` 或运行数据；桌面快照与远程嵌入文本外发前均经过密钥与用户路径脱敏。
 - **多端共享同一份大脑**：CLI、QQ 私聊、值班台（`web-console`）与桌宠共用同一份活动会话、记忆与审批状态，渠道只是表达与输入出口，不裁剪能力。
 
 ## 仓库结构
 
-> 架构分层：`app/` 是唯一核心（Runtime + CLI），调用 `tools/`（独立工具）与 `packages/`（Workspace 领域库）；`web-console`、`qq-channel`、`dsh-pet-main` 均作为对外表达出口（`surfaces/`）；`launcher/` 管理启停、凭据与便携包；`.kotana-dev/` 统一归口开发期缓存与运行数据。
+> 架构分层：`app/` 是唯一核心（Runtime + CLI），调用 `tools/`（独立工具）与 `packages/`（Workspace 领域库）；`web-console`、`qq-channel`、`kotana-pet` 均作为对外表达出口（`surfaces/`）；`launcher/` 管理启停、凭据与便携包；`.kotana-dev/` 统一归口开发期缓存与运行数据。
 
 ```text
 app/                        Kotana Runtime 核心与 CLI（骨架拼接、消息处理、SDK、值班台接口层）
 launcher/                   轻量启动器（Rust + 纯 Win32 托盘，管理 Runtime、设置、凭据与便携包）
 packages/                   Workspace 领域库（persistent-memory、companion-presence、usage-metering、watch-dispatch、data-backup、runtime-doctor）
 tools/                      被 Kotana 调用的独立工具（agent-scanner、behavior-collector、butler、host-actions、software-scanner、task-analyzer）
-surfaces/                   对外表达出口（web-console、qq-channel、dsh-pet-main[按 pet.source.json 拉取，不入库]）
+surfaces/                   对外表达出口（web-console、qq-channel、kotana-pet）
 docs/                       设计文档、审计记录与工具 API 暴露规范
-pet.source.json             桌宠源码固定仓库与 tag
+pet.source.json             历史归档（旧 Electron 桌宠源码记录，现已停用）
 ```
 
 - `app/` 只负责骨架拼接：解析配置、构造端口与适配器、组装应用服务、管理生命周期，并提供 CLI、SDK 与值班台接口层；采集、分析、扫描、QQ 传输与领域库实现均不并入核心。
 - `launcher/` 是独立的轻量启动器：纯 Win32 托盘，不使用 Tauri/WebView2；负责设置、Windows 凭据与 Runtime 启停，并向值班台提供本机控制 API。
 - `surfaces/web-console/` 是独立的值班台控制台（Tauri 壳 + React 页面），由 Kotana 的 `/web` 命令或启动器启停；业务数据与控制操作由 `WebConsoleService` 通过子进程 JSONL 提供，设置中心与采集页写操作经启动器控制面。
 - `packages/` 存放本地 Workspace 领域包（`persistent-memory`、`companion-presence`、`usage-metering`、`watch-dispatch`、`data-backup`、`runtime-doctor`），`app/` 通过 workspace 依赖直接使用。
-- `surfaces/dsh-pet-main/` 是桌宠 Electron 源码；桌宠是 Kotana 的桌面表达出口，可在值班台设置中心开关，并由启动器托盘统一管理（被 Kotana 拉起时不再创建第二个托盘图标）。构建产物暂存到 `app/resources/pet`，源码与产物均不入库，Git 中只保留 `pet.source.json`。
+- `surfaces/kotana-pet/` 是自研轻量原生桌宠（纯 Rust + Win32 分层窗口 + VP9-alpha 实时解码，零 WebView2）；皮肤素材不入 Git，通过 `pnpm pet:sync-skins` 同步至 gitignore 目录。桌宠支持 `desktop` / `headless` / `development` 运行模式，启动失败或异常退出时默认记录诊断并继续运行核心（严格退出仅作可选兼容配置）。根目录 `pet.source.json` 仅作旧 Electron 桌宠历史归档，不再参与自动拉取。
 - `tools/` 下的独立工具与 `surfaces/qq-channel/` 均由 `app/` 按 [工具 API 暴露规范](docs/TOOLS_API.md) 接入。工具不拥有数据目录、程序路径或端口的默认值，由 `app/` 显式传入。
 - 根目录 `package.json` 只做 workspace 脚本转发；也可以直接进入 `app/` 执行同样的 pnpm 命令。
 
@@ -42,7 +42,7 @@ pet.source.json             桌宠源码固定仓库与 tag
 
 - **操作系统**：Windows 10 / 11（启动器、桌面操作、行为采集与系统通知面向 Windows 设计）
 - **最小核心体验（CLI）**：Node.js >= 22、pnpm
-- **完整桌面形态（启动器 / 值班台 / 桌宠）**：另需 Rust 工具链（构建 `launcher` 与 `web-console`）；桌宠会在开发环境按 `pet.source.json` 自动拉取并打包
+- **完整桌面形态（启动器 / 值班台 / 桌宠）**：另需 Rust 工具链（构建 `launcher`、`web-console` 与 `kotana-pet`）；桌宠形象素材通过 `pnpm pet:sync-skins` 同步
 
 ### 方式一：最轻核心体验（仅 Node，适合开发调试）
 
@@ -64,7 +64,7 @@ pnpm build
 pnpm launcher:dev        # 构建并启动调试版启动器；首次运行自动打开设置中心
 ```
 
-桌宠默认随 Runtime 启动，可在值班台设置中心即时开关或配置是否随 Kotana 启动。开发环境首次启动发现桌宠缺失或源码版本变化时，会按 `pet.source.json` 拉取固定 tag 的源码并自动打包一次；生产便携包模式只使用随包版本并禁用桌宠独立在线更新，避免破坏 `portable-manifest.json` 完整性校验。当前约定下，桌宠开启且最终启动失败时 Kotana 会带可读原因退出；需要换源码地址时直接修改 `pet.source.json` 的 `repo` 与 `tag`。
+桌宠支持三种运行模式（`--mode <desktop|headless|development>`、`--headless` 或 `KOTANA_MODE`）：`headless` 模式不拉起桌宠；`desktop` / `development` 模式默认随 Runtime 启动（可在值班台设置中心开关），启动失败或异常退出时默认记录诊断并降级继续运行核心，不强制杀死核心（仅在显式设置 `KOTANA_PET_STRICT_EXIT=1` 或 `config.json` 中 `pet.strictExit: true` 时保留旧严格退出行为）。生产便携包模式只使用随包版本。
 
 ## 启动器与便携包
 
@@ -122,8 +122,10 @@ pnpm web:build            # 构建值班台前端资产
 pnpm web:dev              # 只预览值班台前端（无 Kotana 实时数据）
 pnpm console:build:debug  # 构建值班台调试 exe，供 Kotana /web start 使用
 pnpm console:build        # 打包值班台安装包
-pnpm pet:build            # 一次性打包桌宠并暂存到 app/resources/pet
-pnpm pet:check            # 检查桌宠构建版本是否与源码一致
+pnpm pet:sync-skins       # 同步桌宠皮肤素材到 gitignore 目录
+pnpm pet:build            # 构建 release 版自研桌宠（surfaces/kotana-pet）
+pnpm pet:build:debug      # 构建 debug 版自研桌宠
+pnpm pet:test             # 运行自研桌宠 Rust 测试
 ```
 
 值班台的数据来自 Kotana，单独预览前端只会看到未连接提示。真实联调流程：
@@ -137,13 +139,13 @@ pnpm kotana cli
 
 ## 配置
 
-配置从 `app/.env` 读取，示例见 `app/.env.example`。主要配置项：
+配置默认从**当前工作目录的 `.env`** 读取（可通过 CLI `--env-file <path>` 显式指定）；示例模板见 `app/.env.example`。优先级：系统环境变量 > `.env` > `<dataDir>/config.json`（仅非敏感字段）。主要配置项：
 
 - **Provider**：`KOTANA_PROVIDER`、`KOTANA_MODEL`、`KOTANA_API_KEY`、`KOTANA_BASE_URL`
 - **数据目录**：`KOTANA_DATA_DIR`，开发环境默认为启动目录下的 `.kotana-dev/`（启动器从仓库根启动，即仓库根 `.kotana-dev/`），正式环境为 `<installDir>/data/`
 - **记忆嵌入检索**：`KOTANA_EMBEDDING_*`，默认启用 SiliconFlow `BAAI/bge-m3` 混合排序（缺少 Key 时告警并自动降级本地主题词排序，显式设为 `none`/`off` 可关闭）；外发 `/embeddings` 前默认执行密钥与本机用户路径脱敏
 - **外部工具**：`KOTANA_COLLECTOR_EXE`、`KOTANA_COLLECTOR_DATA_DIR`、`KOTANA_BUTLER_LIB`
-- **桌宠**：`KOTANA_PET_EXE` 可显式指定可执行文件；`KOTANA_PET_AUTOBUILD=off` 关闭开发环境自动打包；`KOTANA_PET_UPDATE=off` 关闭在线更新
+- **桌宠**：`KOTANA_MODE`（`desktop` / `headless` / `development`）、`KOTANA_PET_EXE`、`KOTANA_PET_DIR`、`KOTANA_PET_SKINS_DIR`、`KOTANA_PET_AUTOSTART=off`、`KOTANA_PET_STRICT_EXIT=1`（可选严格退出回滚开关）
 
 Provider 的非敏感设置也可写在 `<dataDir>/config.json`（`provider`、`model`、`baseUrl`），环境变量优先级更高。API Key 由启动器写入 Windows 凭据管理器（目标名 `Kotana/provider/<provider>`），不会写入 `config.json` 或其他运行数据，启动 Runtime 时仅通过环境变量注入。
 

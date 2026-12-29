@@ -18,6 +18,7 @@ import {
   type DispatchUsageRecord,
   type ModelCallUsageRecord,
   type UsageChannel,
+  type UsageCognitionLevel,
   type UsageRecord,
 } from "../domain/usage.js";
 import type { PricingStore } from "../ports/pricing-store.js";
@@ -33,6 +34,8 @@ export interface RecordModelCallInput {
   readonly channel?: UsageChannel;
   readonly sessionId?: string;
   readonly purpose?: string;
+  readonly cognitionLevel?: UsageCognitionLevel;
+  readonly budgetCategory?: string;
   readonly durationMs: number;
   readonly usage?: {
     readonly inputTokens?: number;
@@ -124,6 +127,12 @@ export class UsageService {
         ? {}
         : { sessionId: input.sessionId }),
       ...(input.purpose === undefined ? {} : { purpose: input.purpose }),
+      ...(input.cognitionLevel === undefined
+        ? {}
+        : { cognitionLevel: input.cognitionLevel }),
+      ...(input.budgetCategory === undefined
+        ? {}
+        : { budgetCategory: input.budgetCategory }),
       durationMs: input.durationMs,
       ...(input.usage === undefined ? {} : { usage: input.usage }),
       ...(input.error === undefined ? {} : { error: input.error }),

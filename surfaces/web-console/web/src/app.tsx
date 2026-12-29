@@ -459,7 +459,7 @@ export function App({
           ? "doctor"
           : "settings";
 
-  const personaName = persona?.name?.trim() || "大肥鱼";
+  const personaName = persona?.name?.trim() || "Kotana";
 
   return (
     <div
@@ -807,10 +807,17 @@ export function App({
               ) : systemTab === "usage" && UI_FEATURE_FLAGS.showUsageTab ? (
                 <UsageView
                   usage={snapshot.usage}
+                  budgetStatus={snapshot.budgetStatus}
                   onRefresh={() => store.refreshUsage()}
                   onExport={(days) => store.exportUsage(days)}
                   getPricing={() => store.getUsagePricing()}
                   updatePricing={(input) => store.updateUsagePricing(input)}
+                  getBudgetConfig={() => store.getBudgetConfig()}
+                  updateBudgetConfig={(input) => store.updateBudgetConfig(input)}
+                  getCognitionRouting={() => store.getCognitionRouting()}
+                  updateCognitionRouting={(roles) =>
+                    store.updateCognitionRouting(roles)
+                  }
                 />
               ) : systemTab === "data" && UI_FEATURE_FLAGS.showDataTab ? (
                 <DataView

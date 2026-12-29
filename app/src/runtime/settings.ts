@@ -1,5 +1,12 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 
 /** Settings 文件中的 Provider 配置；不包含认证密钥。 */
 export interface ProviderSettings {
@@ -22,6 +29,26 @@ export interface PetSettings {
   readonly autostart?: boolean;
   /** 旧版本字段；保留解析但不参与启动判断。 */
   readonly enabled?: boolean;
+  /**
+   * 桌宠启动失败或异常退出时是否严格退出核心运行时；默认 false（降级继续运行）。
+   * 仅作旧行为回滚兼容配置。
+   */
+  readonly strictExit?: boolean;
+}
+
+/** 认知模型角色键。 */
+export type CognitionRoleKey = "chat" | "lightweight" | "reasoning" | "vision";
+
+/** 单个模型角色的路由设置；不包含认证密钥。 */
+export interface ModelRoleRouteSettings {
+  /** 该角色使用的模型名称；未填时回退主模型。 */
+  readonly model?: string;
+}
+
+/** Settings 文件中的认知分级与模型角色路由设置。 */
+export interface CognitionSettings {
+  /** 各认知角色对应的模型覆写。 */
+  readonly roles?: Partial<Record<CognitionRoleKey, ModelRoleRouteSettings>>;
 }
 
 /** `<dataDir>/config.json` 的内容。 */
@@ -32,6 +59,8 @@ export interface KotanaSettings {
   readonly provider?: ProviderSettings;
   /** 桌宠设置。 */
   readonly pet?: PetSettings;
+  /** 认知模型角色映射设置。 */
+  readonly cognition?: CognitionSettings;
 }
 
 /** 设置文件格式错误。 */
@@ -89,11 +118,13 @@ export function loadSettingsFile(dataDir: string): KotanaSettings {
 
   const provider = readProviderSettings(parsed["provider"], filePath);
   const pet = readPetSettings(parsed["pet"], filePath);
+  const cognition = readCognitionSettings(parsed["cognition"], filePath);
 
   return {
     schemaVersion: 1,
     ...(provider === undefined ? {} : { provider }),
     ...(pet === undefined ? {} : { pet }),
+    ...(cognition === undefined ? {} : { cognition }),
   };
 }
 
@@ -109,6 +140,72 @@ export function loadProviderSettings(dataDir: string): ProviderSettings {
  */
 export function loadPetAutostart(dataDir: string): boolean {
   return loadSettingsFile(dataDir).pet?.autostart !== false;
+}
+
+/** 读取桌宠严格退出兼容开关；缺省为 false（默认降级运行不杀核心）。 */
+export function loadPetStrictExit(dataDir: string): boolean {
+  return loadSettingsFile(dataDir).pet?.strictExit === true;
+}
+
+/** 只读取认知模型角色路由设置；文件不存在或未配置时返回空对象。 */
+export function loadCognitionSettings(dataDir: string): CognitionSettings {
+  return loadSettingsFile(dataDir).cognition ?? {};
+}
+
+/**
+ * 原子保存认知模型角色路由到 `<dataDir>/config.json`。
+ *
+ * 只更新 `cognition` 字段，保留 `provider` 与 `pet` 设置，绝不写入 API 密钥。
+ */
+export async function saveCognitionSettings(
+  dataDir: string,
+  cognition: CognitionSettings,
+): Promise<CognitionSettings> {
+  const filePath = settingsFilePath(dataDir);
+  const current = loadSettingsFile(dataDir);
+  const normalizedRoles: Partial<Record<CognitionRoleKey, ModelRoleRouteSettings>> = {};
+  const allowedRoles: readonly CognitionRoleKey[] = [
+    "chat",
+    "lightweight",
+    "reasoning",
+    "vision",
+  ];
+
+  if (cognition.roles !== undefined) {
+    for (const role of allowedRoles) {
+      const entry = cognition.roles[role];
+      const model = entry?.model?.trim();
+      if (model) {
+        normalizedRoles[role] = { model };
+      }
+    }
+  }
+
+  const nextCognition: CognitionSettings =
+    Object.keys(normalizedRoles).length > 0 ? { roles: normalizedRoles } : {};
+  const next: KotanaSettings = {
+    schemaVersion: 1,
+    ...(current.provider === undefined ? {} : { provider: current.provider }),
+    ...(current.pet === undefined ? {} : { pet: current.pet }),
+    ...(Object.keys(nextCognition).length > 0
+      ? { cognition: nextCognition }
+      : {}),
+  };
+
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tempPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+    renameSync(tempPath, filePath);
+  } finally {
+    try {
+      unlinkSync(tempPath);
+    } catch {
+      // 临时文件已原子替换完成时忽略。
+    }
+  }
+
+  return nextCognition;
 }
 
 /** 解析并校验 Provider 设置。 */
@@ -150,6 +247,7 @@ function readPetSettings(
 
   const autostart = value["autostart"];
   const enabled = value["enabled"];
+  const strictExit = value["strictExit"];
 
   if (autostart !== undefined && typeof autostart !== "boolean") {
     throw new SettingsFileError(filePath, "设置文件 pet.autostart 必须是布尔值");
@@ -159,10 +257,67 @@ function readPetSettings(
     throw new SettingsFileError(filePath, "设置文件 pet.enabled 必须是布尔值");
   }
 
+  if (strictExit !== undefined && typeof strictExit !== "boolean") {
+    throw new SettingsFileError(filePath, "设置文件 pet.strictExit 必须是布尔值");
+  }
+
   return {
     ...(autostart === undefined ? {} : { autostart }),
     ...(enabled === undefined ? {} : { enabled }),
+    ...(strictExit === undefined ? {} : { strictExit }),
   };
+}
+
+/** 解析并校验认知模型角色路由设置。 */
+function readCognitionSettings(
+  value: unknown,
+  filePath: string,
+): CognitionSettings | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  if (!isRecord(value)) {
+    throw new SettingsFileError(filePath, "设置文件里的认知模型路由配置必须是对象。");
+  }
+
+  const rawRoles = value["roles"];
+  if (rawRoles === undefined) {
+    return {};
+  }
+
+  if (!isRecord(rawRoles)) {
+    throw new SettingsFileError(filePath, "设置文件里的模型角色配置必须是对象。");
+  }
+
+  const allowedRoles: readonly CognitionRoleKey[] = [
+    "chat",
+    "lightweight",
+    "reasoning",
+    "vision",
+  ];
+  const roles: Partial<Record<CognitionRoleKey, ModelRoleRouteSettings>> = {};
+
+  for (const role of allowedRoles) {
+    const entry = rawRoles[role];
+    if (entry === undefined) continue;
+    if (!isRecord(entry)) {
+      throw new SettingsFileError(
+        filePath,
+        `设置文件里的模型角色 ${role} 必须是对象。`,
+      );
+    }
+    const model = readOptionalString(
+      entry["model"],
+      `cognition.roles.${role}.model`,
+      filePath,
+    );
+    if (model !== undefined) {
+      roles[role] = { model };
+    }
+  }
+
+  return Object.keys(roles).length > 0 ? { roles } : {};
 }
 
 /** 读取可选的非空字符串字段。 */
@@ -176,7 +331,10 @@ function readOptionalString(
   }
 
   if (typeof value !== "string" || !value.trim()) {
-    throw new SettingsFileError(filePath, `设置文件 provider.${field} 必须是非空字符串`);
+    throw new SettingsFileError(
+      filePath,
+      `设置文件 provider.${field} 必须是非空字符串`,
+    );
   }
 
   return value.trim();

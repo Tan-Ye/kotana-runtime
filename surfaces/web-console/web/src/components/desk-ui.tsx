@@ -178,7 +178,9 @@ export function SectionTabs<T extends string>({
     <div
       role="tablist"
       aria-label={label}
-      className="mb-3.5 flex gap-1 overflow-x-auto border-b border-desk-line"
+      // shrink-0：页签栏带 overflow-x-auto，flex 列里最小高度会被算成 0，
+      // 下面内容较高时（如「人格与关心」）会被挤没，必须禁止收缩。
+      className="mb-3.5 flex shrink-0 gap-1 overflow-x-auto border-b border-desk-line"
     >
       {items.map((item) => {
         const active = item.value === value;

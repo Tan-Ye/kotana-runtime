@@ -12,6 +12,7 @@
 - 聚合：今天与近 7 天的调用次数、token、渠道分布、模型分布与 agent 分布
 - 费用估算：按用户配置的模型单价（每百万 token）换算金额；未配置或 usage 不完整时只给次数与 token，并说明原因
 - 导出：按时间范围导出原始 JSONL
+- 月度预算硬控（Stage 3）：支持默认 ¥100 月度上限、7 类参考配比、五段水位判定（`normal` / `warning` / `throttle` / `chat_only` / `exhausted`）、请求前同步临界区原子预留防并发超支、真实 `usage` 结算退差额、失败/缺 `usage` 保守保留、前置配置缺失全额释放、跨自然月自动重置与重启精确恢复
 
 不负责：
 
@@ -29,14 +30,14 @@
 
 ```text
 src/
-  domain/        用量记录、单价、聚合与费用视图的领域模型
-  ports/         用量存储与单价存储端口
-  application/   UsageService：记录、聚合、导出、单价读写
+  domain/        用量记录、单价、聚合、费用视图与月度预算的领域模型
+  ports/         用量存储、单价存储与预算配置/账本存储端口
+  application/   UsageService（记录/聚合/导出/单价）与 BudgetService（原子预留/结算/水位）
   adapters/
-    persistence/ 按天 JSONL 用量存储、usage-pricing.json 单价存储
+    persistence/ 按天 JSONL 用量存储、usage-pricing.json 单价存储、budget/ 月度配置与账本存储
   index.ts       稳定的库入口（领域/端口/用例）
   adapters.ts    适配器入口（供宿主装配）
-tests/           领域、服务、文件存储与滚动清理测试
+tests/           领域、服务、预算、文件存储与滚动清理测试
 ```
 
 依赖方向：
@@ -55,20 +56,23 @@ application → ports/domain
 | 用量记录 | `UsageRecord`、`ModelCallUsageRecord`、`DispatchUsageRecord`、`UsageChannel`、`createModelCallUsageRecord`、`createDispatchUsageRecord`、`parseUsageRecord`、`localDateKey` |
 | 单价 | `UsagePricing`、`ModelPrice`、`DEFAULT_USAGE_PRICING`、`updateUsagePricing`、`findModelPrice`、`calculateCost` |
 | 聚合 | `UsageSummary`、`UsageWindow`、`UsageTotals`、`UsageChannelRow`、`UsageModelRow`、`UsageAgentRow`、`UsageCostView`、`aggregateUsage` |
-| 端口 | `UsageStore`、`UsageRange`、`PricingStore`、`UsageStoreError`、`WriteQueue` |
-| 用例 | `UsageService`、`DEFAULT_USAGE_RETENTION_DAYS`、`RecordModelCallInput`、`RecordDispatchUsageInput`、`UsageExportResult` |
+| 端口 | `UsageStore`、`UsageRange`、`PricingStore`、`BudgetConfigStore`、`BudgetLedgerStore`、`UsageStoreError`、`WriteQueue` |
+| 用例 | `UsageService`、`DEFAULT_USAGE_RETENTION_DAYS`、`RecordModelCallInput`、`RecordDispatchUsageInput`、`UsageExportResult`、`BudgetService`、`BudgetStatusSnapshot`、`BudgetReserveResult` |
+| 月度预算 | `BudgetConfig`、`BudgetCategory`、`BUDGET_CATEGORIES`、`BUDGET_CATEGORY_LABELS`、`DEFAULT_BUDGET_CONFIG`、`BudgetWaterline`、`BudgetLedgerRecord`、`evaluateWaterline`、`evaluateBudgetPolicy`、`estimateConservativeCost`、`updateBudgetConfig` |
 
 `usage-metering/adapters`（仅供装配层使用）：
 
 | 分类 | 导出 |
 | --- | --- |
-| 文件存储 | `FileUsageStore`、`FilePricingStore` |
+| 文件存储 | `FileUsageStore`、`FilePricingStore`、`FileBudgetConfigStore`、`FileBudgetLedgerStore` |
 
 ## 数据文件
 
 ```text
-<dataDir>/usage/usage-YYYY-MM-DD.jsonl  每行一条模型调用或派活记录（本地日期分文件）
+<dataDir>/usage/usage-YYYY-MM-DD.jsonl  每行一条模型调用或派活记录（本地日期分文件，默认保留 30 天）
 <dataDir>/usage-pricing.json            { schemaVersion, type: "usage-pricing", currency, models }
+<dataDir>/budget/config.json            { schemaVersion, type: "usage-budget-config", monthlyLimit, currency, allocations, fallbackPricing, thresholds }
+<dataDir>/budget/ledger-YYYY-MM.jsonl   每行一条月度预算结算记录（按本地自然月独立持久化，不受 30 天日清理影响）
 ```
 
 模型调用示例：
@@ -139,10 +143,12 @@ pnpm --filter usage-metering build
 
 ## 测试覆盖
 
-- `tests/domain/usage.test.ts`：缺 usage 的 unknown、部分 usage、日期键、记录校验。
+- `tests/domain/usage.test.ts`：缺 usage 的 unknown、部分 usage、日期键、记录校验与可选认知分级字段兼容解析。
+- `tests/domain/budget.test.ts`：预算配置校验、等比缩放、五段水位阈值边界、政策矩阵、兜底单价保守估算与账本记录校验。
 - `tests/domain/aggregate.test.ts`：按渠道/模型/agent 聚合、未配置单价、usage 不完整、金额计算。
 - `tests/adapters/persistence/file-usage-store.test.ts`：按天写入、范围读取、损坏行报错、滚动清理、导出。
 - `tests/application/usage-service.test.ts`：记录写入、聚合、导出、单价读写与清理触发。
+- `tests/application/budget-service.test.ts`：请求前原子预留、并发防超支、真实结算退差额、失败/缺 usage 保守保留、released 释放、跨自然月重置与重启精确恢复。
 
 ## 许可
 

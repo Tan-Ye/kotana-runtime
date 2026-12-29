@@ -196,7 +196,7 @@ export function ChatView({
 
   const approvalPending = approvals.length > 0;
   const paused = executionControl?.paused === true;
-  const personaName = persona?.name?.trim() || "大肥鱼";
+  const personaName = persona?.name?.trim() || "Kotana";
   const canSend =
     draft.trim() !== "" &&
     !sending &&

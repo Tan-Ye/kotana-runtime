@@ -16,6 +16,7 @@ import {
   DEFAULT_CONTROL_RATE_LIMIT_WINDOW_MS,
   RequestRateLimiter,
 } from "../control-plane/rate-limiter.js";
+import type { RuntimeMode } from "./config.js";
 import type {
   AgentActionView,
   AgentInstallScope,
@@ -28,6 +29,10 @@ export interface PetControlStatus {
   readonly enabled: boolean;
   /** 桌宠进程是否在运行。 */
   readonly running: boolean;
+  /** 桌宠是否因启动失败或异常退出处于降级状态。 */
+  readonly degraded?: boolean;
+  /** 最近一次启动失败或异常退出的诊断信息。 */
+  readonly lastError?: string;
   /** 桌宠控制端口；未运行时省略。 */
   readonly port?: number;
 }
@@ -76,6 +81,8 @@ export interface ControlStatusPayload {
   readonly pid: number;
   /** Runtime 启动时间。 */
   readonly startedAt: string;
+  /** 当前运行模式（desktop / headless / development）。 */
+  readonly mode?: RuntimeMode;
   /** 当前 Provider（不含密钥）。 */
   readonly provider: {
     readonly name: string;

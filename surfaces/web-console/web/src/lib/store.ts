@@ -5,9 +5,14 @@ import type {
   ApprovalRespondResult,
   BackupInspectionView,
   BackupResultView,
+  BudgetConfigUpdateInput,
+  BudgetConfigView,
   CapabilitiesView,
   ClearPreviewView,
   ClearResultView,
+  CognitionGatewayStatusView,
+  CognitionModelRole,
+  CognitionRoutingView,
   CollectorStatus,
   DiagnosticsExportView,
   DiagnosticsPreviewView,
@@ -79,6 +84,8 @@ export interface KotanaSnapshot {
   readonly onboarding: OnboardingStatusView | null;
   /** 今天与近 7 天的真实用量摘要；读取失败时保留上一次数据。 */
   readonly usage: UsageSummaryView | null;
+  /** 月度预算水位、分项消耗与认知路由状态。 */
+  readonly budgetStatus: CognitionGatewayStatusView | null;
   /** 最近一次启动自检；从未运行时为 null。 */
   readonly doctor: SelfCheckResultView | null;
   /** JSONL 事实日志容量健康报告。 */
@@ -138,6 +145,7 @@ export class KotanaStore {
     executionControl: { paused: false },
     onboarding: null,
     usage: null,
+    budgetStatus: null,
     doctor: null,
     storageHealth: null,
     streamingReply: null,
@@ -221,6 +229,7 @@ export class KotanaStore {
       memories,
       control,
       usage,
+      budgetStatus,
       doctor,
       storageHealth,
     ] = await Promise.all([
@@ -236,6 +245,7 @@ export class KotanaStore {
       load("长期记忆", () => this.bridge.listMemories(), warnings),
       load("急停状态", () => this.bridge.getExecutionControl(), warnings),
       load("成本与用量", () => this.bridge.getUsageSummary(), warnings),
+      load("月度预算", () => this.bridge.getBudgetStatus(), warnings),
       load("启动自检", () => this.bridge.getDoctorSelfCheck(), warnings),
       load("事实日志容量", () => this.bridge.getStorageHealth(), warnings),
     ]);
@@ -256,6 +266,7 @@ export class KotanaStore {
       ...(memories === undefined ? {} : { memories: sortMemories(memories) }),
       ...(control === undefined ? {} : { executionControl: control }),
       ...(usage === undefined ? {} : { usage }),
+      ...(budgetStatus === undefined ? {} : { budgetStatus }),
       ...(doctor === undefined ? {} : { doctor }),
       ...(storageHealth === undefined ? {} : { storageHealth }),
       refreshedAt: new Date().toISOString(),
@@ -268,13 +279,45 @@ export class KotanaStore {
     void this.loadSoftware(false);
   }
 
-  /** 只刷新成本与用量；打开用量页时重新读一次，避免依赖首屏快照。 */
+  /** 只刷新成本与用量及月度预算状态；打开用量页时重新读一次，避免依赖首屏快照。 */
   async refreshUsage(): Promise<void> {
     try {
-      this.set({ usage: await this.bridge.getUsageSummary() });
+      const [usage, budgetStatus] = await Promise.all([
+        this.bridge.getUsageSummary(),
+        this.bridge.getBudgetStatus(),
+      ]);
+      this.set({ usage, budgetStatus });
     } catch (error) {
       this.addWarning(`成本与用量：${describeError(error)}`);
     }
+  }
+
+  /** 读取月度预算配置。 */
+  getBudgetConfig(): Promise<BudgetConfigView> {
+    return this.bridge.getBudgetConfig();
+  }
+
+  /** 保存月度预算配置并刷新水位快照。 */
+  async updateBudgetConfig(
+    input: BudgetConfigUpdateInput,
+  ): Promise<BudgetConfigView> {
+    const config = await this.bridge.updateBudgetConfig(input);
+    await this.refreshUsage();
+    return config;
+  }
+
+  /** 读取认知模型角色路由配置。 */
+  getCognitionRouting(): Promise<CognitionRoutingView> {
+    return this.bridge.getCognitionRouting();
+  }
+
+  /** 保存认知模型角色路由并刷新状态快照。 */
+  async updateCognitionRouting(
+    roles: Partial<Record<CognitionModelRole, string | null>>,
+  ): Promise<CognitionRoutingView> {
+    const routing = await this.bridge.updateCognitionRouting(roles);
+    await this.refreshUsage();
+    return routing;
   }
 
   /** 导出最近若干天的原始用量记录。 */

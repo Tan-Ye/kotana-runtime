@@ -33,6 +33,7 @@ import type {
   RuntimeService,
   RuntimeStreamEvent,
 } from "./runtime-service.js";
+import type { IndividualService } from "./individual-service.js";
 import type { ModeTaskService } from "./mode-task-service.js";
 import type { SessionService } from "./session-service.js";
 import type {
@@ -83,6 +84,8 @@ export interface RuntimeFacadeOptions {
   readonly providerConfig?: ProviderConfig;
   /** 管家编排服务；提供时允许从 SDK 派活并拿到验收报告。 */
   readonly stewardService?: StewardService;
+  /** 个体核心应用服务；提供时对外暴露只读个体与人格审计查询。 */
+  readonly individualService?: IndividualService;
 }
 
 /**
@@ -294,6 +297,22 @@ export class RuntimeFacade {
       rateLimitMaxRequests: config?.rateLimitMaxRequests ?? 0,
       rateLimitWindowMs: config?.rateLimitWindowMs ?? 0,
     };
+  }
+
+  /** 读取当前个体身份、三套时间与人格只读快照。 */
+  async getIndividual() {
+    if (!this.options.individualService) {
+      throw new Error("Kotana 主程序没有启用个体核心服务。");
+    }
+    return this.options.individualService.getSnapshot();
+  }
+
+  /** 查询后天人格变更与回滚审计记录。 */
+  async listPersonalityAudits(options?: { readonly limit?: number; readonly since?: string }) {
+    if (!this.options.individualService) {
+      return [];
+    }
+    return this.options.individualService.listPersonalityAudits(options);
   }
 }
 

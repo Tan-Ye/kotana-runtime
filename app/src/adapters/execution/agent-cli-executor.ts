@@ -4,7 +4,9 @@ import type {
   AgentOutcome,
   AgentResult,
   AgentTask,
+  CancellationState,
 } from "../../ports/agent-executor.js";
+import { evaluateExecutionResult } from "./result-classification.js";
 
 /** 一次 agent 真实调用的结果（结构类型，匹配 agent-scanner 适配器）。 */
 export interface AgentInvokeOutput {
@@ -76,6 +78,12 @@ export class AgentCliExecutor implements AgentExecutor {
         events,
         exitCode: null,
         durationMs: 0,
+        resultLayers: evaluateExecutionResult({
+          timedOut: false,
+          ok: false,
+          exitCode: null,
+          text,
+        }),
       };
     }
 
@@ -86,7 +94,14 @@ export class AgentCliExecutor implements AgentExecutor {
     });
 
     if (task.signal?.aborted === true) {
-      return cancelledResult(events, startedAt, this.now(), "任务已取消", emit);
+      return cancelledResult(
+        events,
+        startedAt,
+        this.now(),
+        "任务在启动前已取消",
+        "confirmed",
+        emit,
+      );
     }
 
 
@@ -98,7 +113,16 @@ export class AgentCliExecutor implements AgentExecutor {
       const result = await raceWithAbort(invocation, task.signal);
 
       if (result === undefined) {
-        return cancelledResult(events, startedAt, this.now(), "任务已取消", emit);
+        // 外部调用无法中途注入 AbortSignal，吞掉后续迟到异常以免变成未处理的 Promise 拒绝。
+        void invocation.catch(() => undefined);
+        return cancelledResult(
+          events,
+          startedAt,
+          this.now(),
+          "已停止等待该任务，但未能确认外部执行者已终止（termination-unconfirmed）",
+          "termination-unconfirmed",
+          emit,
+        );
       }
 
       const text = result.text.trim() === ""
@@ -116,17 +140,20 @@ export class AgentCliExecutor implements AgentExecutor {
       });
 
       const conclusion = firstLine(text);
+      const resultLayers = evaluateExecutionResult({
+        timedOut: isTimeoutError(result.error),
+        ok: result.ok,
+        exitCode: result.exitCode,
+        text,
+      });
 
       return {
-        outcome: classifyAgentResult({
-          ok: result.ok,
-          text,
-          timedOut: isTimeoutError(result.error),
-        }),
+        outcome: resultLayers.acceptance,
         text,
         events,
         exitCode: result.exitCode,
         durationMs: result.durationMs,
+        resultLayers,
         stdout: result.stdout ?? result.text,
         stderr: result.stderr ?? result.error ?? "",
         toolCalls: [],
@@ -141,6 +168,12 @@ export class AgentCliExecutor implements AgentExecutor {
         events,
         exitCode: null,
         durationMs: Date.now() - startedAt,
+        resultLayers: evaluateExecutionResult({
+          timedOut: false,
+          ok: false,
+          exitCode: null,
+          text,
+        }),
         stderr: text,
         toolCalls: [],
       };
@@ -153,16 +186,14 @@ export function classifyAgentResult(input: {
   readonly ok: boolean;
   readonly text: string;
   readonly timedOut: boolean;
+  readonly exitCode?: number | null;
 }): AgentOutcome {
-  if (input.timedOut) return "timed-out";
-  if (!input.ok) return "failed";
-
-  const firstLine = (input.text.split(/\r?\n/u)[0] ?? "").trim();
-  if (firstLine.startsWith("需要授权")) return "needs-approval";
-  if (firstLine.startsWith("未完成")) return "failed";
-  if (firstLine.startsWith("完成")) return "done";
-
-  return "failed";
+  return evaluateExecutionResult({
+    timedOut: input.timedOut,
+    ok: input.ok,
+    exitCode: input.exitCode ?? (input.ok ? 0 : null),
+    text: input.text,
+  }).acceptance;
 }
 
 /** 判断错误文本是否表示超时。 */
@@ -171,23 +202,31 @@ function isTimeoutError(error: string | undefined): boolean {
   return /超时|timed?\s*out/iu.test(error);
 }
 
-/** 取消时返回统一的验收结果。 */
+/** 取消时返回统一的验收结果，并明确标注是否确认外部执行者已终止。 */
 function cancelledResult(
   events: AgentEvent[],
   startedAt: number,
   at: string,
   text: string,
+  cancellationState: CancellationState,
   emit: (event: AgentEvent) => void,
 ): AgentResult {
   const event: AgentEvent = {
     kind: "final",
-    raw: { type: "final", text, ok: false, cancelled: true },
+    raw: { type: "final", text, ok: false, cancelled: true, cancellationState },
     at,
   };
   emit(event);
 
   return {
     outcome: "cancelled",
+    cancellationState,
+    resultLayers: evaluateExecutionResult({
+      timedOut: false,
+      cancelled: true,
+      exitCode: null,
+      text: "",
+    }),
     text,
     events,
     exitCode: null,

@@ -18,7 +18,7 @@ import {
   WebInboxChannel,
 } from "companion-presence/adapters";
 import { publishProactiveToSession } from "../adapters/companion/web-session-inbox.js";
-import { loadRuntimeConfig } from "../runtime/config.js";
+import { loadRuntimeConfig, resolvePetStrictExit } from "../runtime/config.js";
 import {
   startControlServer,
   type ControlStatusPayload,
@@ -30,8 +30,13 @@ import {
 } from "../runtime/control-server.js";
 import { loadDotEnv } from "../runtime/dotenv.js";
 import { acquireInstanceLock } from "../runtime/instance-lock.js";
-import { PetRuntime } from "../runtime/pet-runtime.js";
-import { loadPetAutostart } from "../runtime/settings.js";
+import {
+  PetRuntime,
+  handlePetUnexpectedExit,
+  shouldStartPetForMode,
+  startPetWithPolicy,
+} from "../runtime/pet-runtime.js";
+import { loadPetAutostart, loadPetStrictExit } from "../runtime/settings.js";
 import { formatSelfCheckReport } from "runtime-doctor";
 import {
   createChannelMessageHandler,
@@ -64,7 +69,9 @@ export async function runHeadless(
 
   loadDotEnv({ path: options.envFile });
 
-  const config = loadRuntimeConfig();
+  const config = loadRuntimeConfig({
+    ...(options.mode === undefined ? {} : { mode: options.mode }),
+  });
   let qq: QqChannelProcess | undefined;
   let petRuntime: PetRuntime | undefined;
   let webConsole: WebConsoleProcess | undefined;
@@ -103,6 +110,13 @@ export async function runHeadless(
   // 单实例：启动器与命令行共用同一把锁，第二个进程直接退出。
   const instanceLock = await acquireInstanceLock({ dataDir: config.dataDir });
   const log = createHeadlessLogger(config.dataDir);
+  try {
+    await runtime.individualService.onRuntimeStart();
+  } catch (error) {
+    log("error", `个体核心初始化失败：${formatError(error)}`);
+    await instanceLock.release().catch(() => undefined);
+    throw error;
+  }
   // 启动自检必须在拉起桌宠、QQ 与控制接口之前完成：阻塞项失败直接退出，
   // 非阻塞项失败只记录多行可操作报告，Runtime 继续运行以便值班台展示。
   const selfCheck = await runtime.selfCheckService.run().catch((error: unknown) => {
@@ -150,8 +164,13 @@ export async function runHeadless(
   // 桌宠是否随 Kotana 启动来自 config.json；即时的启动/停止只影响本次进程。
   // 配置文件损坏时必须在退出前释放单实例锁，避免残留锁文件阻塞下次启动。
   let petAutostart: boolean;
+  let petStrictExit: boolean;
   try {
     petAutostart = loadPetAutostart(config.dataDir);
+    petStrictExit = resolvePetStrictExit(
+      process.env,
+      loadPetStrictExit(config.dataDir),
+    );
   } catch (error) {
     await instanceLock.release().catch(() => undefined);
     throw error;
@@ -279,10 +298,14 @@ export async function runHeadless(
     exePath: status.exePath,
   });
 
-  /** 桌宠控制状态：enabled 表示随 Kotana 启动的偏好，running 表示本次进程。 */
+  /** 桌宠控制状态：enabled 表示随 Kotana 启动的偏好，running 表示本次进程，degraded/lastError 为降级诊断。 */
   const readPetStatus = (): PetControlStatus => ({
     enabled: petAutostart,
     running: petRuntime?.running ?? false,
+    ...(petRuntime === undefined ? {} : { degraded: petRuntime.degraded }),
+    ...(petRuntime?.lastError === undefined
+      ? {}
+      : { lastError: petRuntime.lastError }),
   });
 
   let detachPetMenuListener: (() => void) | undefined;
@@ -403,6 +426,7 @@ export async function runHeadless(
       running: true,
       pid: process.pid,
       startedAt,
+      mode: config.mode,
       provider: {
         name: runtime.providerConfig.provider,
         ...(runtime.providerConfig.model === undefined
@@ -423,9 +447,19 @@ export async function runHeadless(
       environment: config.environment,
       provider: runtime.providerConfig.provider,
       log,
-      onFatal: (error) => {
-        log("error", error.message);
-        requestStop(1);
+      onUnexpectedExit: (error) => {
+        handlePetUnexpectedExit({
+          error,
+          strictExit: petStrictExit,
+          log,
+          onDegraded: () => {
+            detachPetMenuListener?.();
+            detachPetMenuListener = undefined;
+          },
+          onStrictExit: () => {
+            requestStop(1);
+          },
+        });
       },
     });
     qq = new QqChannelProcess({
@@ -473,12 +507,24 @@ export async function runHeadless(
       syncPetWorkState();
     });
 
-    // 桌宠由「随 Kotana 启动」偏好决定；启动失败时整个 Runtime 退出。
-    if (petAutostart) {
-      await petRuntime.start();
-      await startPetMenu();
+    // 按运行模式与偏好决定是否拉起桌宠：headless 模式跳过；desktop / development
+    // 默认启动失败时记录诊断并降级运行，仅在显式开启 strictExit 时退出核心。
+    const petPlan = shouldStartPetForMode({
+      mode: config.mode,
+      petAutostart,
+      ...(options.noPet === undefined ? {} : { noPet: options.noPet }),
+    });
+    if (petPlan.start) {
+      const petStart = await startPetWithPolicy({
+        pet: petRuntime,
+        strictExit: petStrictExit,
+        log,
+      });
+      if (petStart.started) {
+        await startPetMenu();
+      }
     } else {
-      log("info", "设置里已关闭桌宠，本次不启动；可在值班台设置中心开启。");
+      log("info", petPlan.reason ?? "本次不启动桌宠。");
     }
 
     // QQ 工具按需常驻：未绑定时也留着进程，等控制接口发起绑定。
@@ -609,6 +655,7 @@ export async function runHeadless(
     await webConsole?.dispose().catch(() => undefined);
     // 退出前收敛所有等待中的审批，避免调用方永久挂起。
     await runtime.approvalService.dispose().catch(() => undefined);
+    await runtime.individualService.onRuntimeStop().catch(() => undefined);
     await instanceLock.release();
   }
 }

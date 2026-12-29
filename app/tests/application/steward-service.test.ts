@@ -104,6 +104,38 @@ describe("StewardService", () => {
     expect(report.speech).toBe("到时间没干完，我先把它停了。");
   });
 
+  it("KRT-218/219：透传 cancellationState 与 resultLayers 并提示未确认终止", async () => {
+    const executor: AgentExecutor = {
+      run: async () => ({
+        outcome: "cancelled",
+        cancellationState: "termination-unconfirmed",
+        resultLayers: {
+          processExit: "cancelled",
+          selfReport: "empty",
+          acceptance: "cancelled",
+        },
+        text: "已停止等待",
+        events: [],
+        exitCode: null,
+        durationMs: 12,
+      }),
+    };
+    const service = new StewardService({
+      executor,
+      cwd: "D:/code-tasks",
+      generateId: () => "task-cancel-unconfirmed",
+    });
+
+    const report = await service.dispatch(service.submit({ text: "取消任务" }));
+    expect(report.cancellationState).toBe("termination-unconfirmed");
+    expect(report.resultLayers).toEqual({
+      processExit: "cancelled",
+      selfReport: "empty",
+      acceptance: "cancelled",
+    });
+    expect(report.speech).toContain("可能仍在后台运行");
+  });
+
   it("工单里带人格、任务原文与回传格式", () => {
     const task = {
       id: "task-6",

@@ -1,4 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  FileIndividualStateStore,
+  FilePersonalityAuditStore,
+} from "../../src/adapters/persistence/file-individual-store.js";
+import { IndividualService } from "../../src/application/individual-service.js";
 import {
   createChannelMessageHandler,
   handleMessage,
@@ -740,5 +748,62 @@ describe("createChannelMessageHandler", () => {
 
     expect(handler.takeLastDispatch()?.id).toBe("dispatch-test");
     expect(handler.takeLastDispatch()).toBeNull();
+  });
+
+  it("Stage 1：/individual 查看、命名、切换模板、风格调整、审计与回滚", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-cli-individual-"));
+    try {
+      const individualService = new IndividualService({
+        stateStore: new FileIndividualStateStore({ dataDir }),
+        auditStore: new FilePersonalityAuditStore({ dataDir }),
+        heartbeatIntervalMs: 0,
+      });
+      const base = createFakeRuntime().runtime;
+      const runtime: MessageHandlerRuntime = { ...base, individualService };
+
+      const out: string[] = [];
+      const write = (text: string) => {
+        out.push(text);
+      };
+
+      await handleMessage({ line: "/individual", runtime, sessionId: "s1", origin: "cli", write });
+      expect(out.join("")).toContain("名称：未命名");
+      expect(out.join("")).toContain("存在时长：");
+
+      out.length = 0;
+      await handleMessage({ line: "/individual name 澄风", runtime, sessionId: "s1", origin: "cli", write });
+      expect(out.join("")).toContain("已将个体名称设为「澄风」");
+
+      out.length = 0;
+      await handleMessage({ line: "/individual template dafeiyu", runtime, sessionId: "s1", origin: "cli", write });
+      expect(out.join("")).toContain("已切换模板为 legacy_dafeiyu");
+
+      out.length = 0;
+      await handleMessage({ line: "/individual style directness 0.8", runtime, sessionId: "s1", origin: "cli", write });
+      expect(out.join("")).toContain("已更新表达风格字段 directness");
+
+      const evolved = await individualService.evolvePersonality({
+        actor: "experience_reflection",
+        reason: "测试反思演化",
+        evidenceIds: ["exp-cli-1"],
+        deltas: { curiosity: 0.01 },
+      });
+
+      out.length = 0;
+      await handleMessage({ line: "/individual audit", runtime, sessionId: "s1", origin: "cli", write });
+      expect(out.join("")).toContain("测试反思演化");
+
+      out.length = 0;
+      await handleMessage({
+        line: `/individual rollback ${evolved.audit.changeId.slice(0, 8)} CLI撤销`,
+        runtime,
+        sessionId: "s1",
+        origin: "cli",
+        write,
+      });
+      expect(out.join("")).toContain("已回滚变更");
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
   });
 });

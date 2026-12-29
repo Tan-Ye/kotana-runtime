@@ -404,6 +404,9 @@ export type DispatchStatus =
 export type KotanaErrorCode =
   | "PROVIDER_NOT_CONFIGURED"
   | "PROVIDER_AUTH_FAILED"
+  | "PROVIDER_UNAVAILABLE"
+  | "BUDGET_EXHAUSTED"
+  | "BUDGET_THROTTLED"
   | "AGENT_NOT_INSTALLED"
   | "AGENT_NEEDS_LOGIN"
   | "AGENT_NOT_INVOKABLE"
@@ -428,7 +431,8 @@ export type ErrorView =
   | "software"
   | "orders"
   | "chat"
-  | "collector";
+  | "collector"
+  | "usage";
 
 /** 错误卡片上的直接动作。 */
 export type ErrorAction =
@@ -910,6 +914,126 @@ export interface UsageExportResult {
   readonly recordCount: number;
   readonly from: string;
   readonly to: string;
+}
+
+/** 预算分项类别。 */
+export type BudgetCategory =
+  | "chat"
+  | "autonomous_decision"
+  | "memory"
+  | "learning"
+  | "reflection"
+  | "multimodal"
+  | "reserve";
+
+/** 五段月度预算水位。 */
+export type BudgetWaterline =
+  | "normal"
+  | "warning"
+  | "throttle"
+  | "chat_only"
+  | "exhausted";
+
+/** 五段水位阈值。 */
+export interface BudgetThresholdsView {
+  readonly warn: number;
+  readonly throttle: number;
+  readonly chatOnly: number;
+  readonly hardStop: number;
+}
+
+/** 分项预算消耗行。 */
+export interface BudgetCategoryRow {
+  readonly category: BudgetCategory;
+  readonly label: string;
+  readonly allocated: number;
+  readonly spent: number;
+  readonly reserved: number;
+  readonly ratio: number;
+}
+
+/** 月度预算状态快照。 */
+export interface BudgetStatusView {
+  readonly month: string;
+  readonly currency: string;
+  readonly monthlyLimit: number;
+  readonly settledAmount: number;
+  readonly reservedAmount: number;
+  readonly effectiveSpent: number;
+  readonly remainingAmount: number;
+  readonly usageRatio: number;
+  readonly waterline: BudgetWaterline;
+  readonly activeReservations: number;
+  readonly conservativeSettlementCount: number;
+  readonly totalSettlementCount: number;
+  readonly byCategory: readonly BudgetCategoryRow[];
+  readonly thresholds: BudgetThresholdsView;
+}
+
+/** 月度预算配置。 */
+export interface BudgetConfigView {
+  readonly schemaVersion: 1;
+  readonly monthlyLimit: number;
+  readonly currency: string;
+  readonly allocations: Readonly<Record<BudgetCategory, number>>;
+  readonly fallbackPricing: UsagePricingModel;
+  readonly thresholds: BudgetThresholdsView;
+}
+
+/** 更新月度预算配置输入。 */
+export interface BudgetConfigUpdateInput {
+  readonly monthlyLimit?: number;
+  readonly currency?: string;
+  readonly allocations?: Partial<Record<BudgetCategory, number>>;
+  readonly fallbackPricing?: UsagePricingModel;
+  readonly thresholds?: Partial<BudgetThresholdsView>;
+}
+
+/** 认知模型角色。 */
+export type CognitionModelRole = "chat" | "lightweight" | "reasoning" | "vision";
+
+/** 单个模型角色路由视图。 */
+export interface CognitionRoleRouteView {
+  readonly role: CognitionModelRole;
+  readonly label: string;
+  readonly provider: string;
+  readonly model: string | null;
+  readonly configuredModel: string | null;
+}
+
+/** 模型角色路由整体视图。 */
+export interface CognitionRoutingView {
+  readonly defaultProvider: string;
+  readonly defaultModel: string | null;
+  readonly roles: readonly CognitionRoleRouteView[];
+}
+
+/** 认知分级累计计数。 */
+export interface CognitionLevelCountersView {
+  readonly L0: number;
+  readonly L1: number;
+  readonly L2: number;
+  readonly L3: number;
+  readonly L4: number;
+}
+
+/** 最近一次网络或超时错误摘要。 */
+export interface CognitionNetworkErrorView {
+  readonly at: string;
+  readonly message: string;
+  readonly level: string;
+  readonly model: string;
+}
+
+/** 认知网关综合状态快照。 */
+export interface CognitionGatewayStatusView {
+  readonly paused: boolean;
+  readonly budget: BudgetStatusView;
+  readonly routing: CognitionRoutingView;
+  readonly counters: CognitionLevelCountersView;
+  readonly blockedByBudgetCount: number;
+  readonly blockedByPauseCount: number;
+  readonly lastNetworkError: CognitionNetworkErrorView | null;
 }
 
 /** 备份里被排除或被跳过的条目。 */

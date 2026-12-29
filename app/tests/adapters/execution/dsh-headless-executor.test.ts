@@ -8,6 +8,7 @@ import {
   readDshCredential,
   resolveHeadlessEnv,
 } from "../../../src/adapters/execution/dsh-headless-executor.js";
+import { evaluateExecutionResult } from "../../../src/adapters/execution/result-classification.js";
 
 describe("parseHeadlessEvent", () => {
   it("解析 final 事件", () => {
@@ -104,6 +105,32 @@ describe("classifyHeadlessResult", () => {
         exitCode: 1,
       }),
     ).toBe("failed");
+  });
+
+  it("KRT-219：三层结果区分进程退出、自述与验收（非零退出即使自述完成也判失败）", () => {
+    expect(
+      evaluateExecutionResult({
+        timedOut: false,
+        exitCode: 1,
+        text: "完成：其实进程崩了",
+      }),
+    ).toEqual({
+      processExit: "exited-nonzero",
+      selfReport: "done",
+      acceptance: "failed",
+    });
+    expect(
+      evaluateExecutionResult({
+        timedOut: false,
+        exitCode: 0,
+        text: "无格式但正常结束",
+        acceptUnformattedOnCompleted: true,
+      }),
+    ).toEqual({
+      processExit: "exited-zero",
+      selfReport: "unformatted",
+      acceptance: "done",
+    });
   });
 });
 

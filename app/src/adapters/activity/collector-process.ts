@@ -40,6 +40,12 @@ export type CollectorRun = (args: readonly string[]) => Promise<{
   code: number;
   stdout: string;
   stderr: string;
+  /** 进程启动或系统调用错误码（如 ENOENT、EACCES）。 */
+  readonly errorCode?: string;
+  /** 命令是否因超时被终止。 */
+  readonly timedOut?: boolean;
+  /** 底层错误信息。 */
+  readonly errorMessage?: string;
 }>;
 
 /**
@@ -96,6 +102,15 @@ export class CollectorProcess implements ActivityCollector {
       return;
     }
 
+    // 仅在明确确认「未运行」时拉起进程；探测失败时中止启动，避免误触发重复拉起。
+    if (status.probeState !== undefined && status.probeState !== "stopped") {
+      throw new Error(
+        `无法确认采集器运行状态（${status.probeState}${
+          status.probeError ? `：${status.probeError}` : ""
+        }），为避免重复拉起已中止启动。`,
+      );
+    }
+
     // 托盘程序独立于 Kotana 存活：detached + unref，父进程退出它也不退。
     // 等 spawn 事件落地再返回，启动失败（路径错误、无执行权限）直接抛给调用方；
     // 未监听的 'error' 事件会变成未捕获异常，把整个 Kotana 拖下去。
@@ -143,25 +158,122 @@ export class CollectorProcess implements ActivityCollector {
   }
 
   async status(): Promise<CollectorStatus> {
-    const { code, stdout } = await this.run(["--status", ...this.dataDirArgs]);
-    if (code !== 0 || stdout.trim() === "") {
-      return { ...NOT_RUNNING_STATUS, paused: false, dataDir: "", dbPath: "" };
+    const result = await this.run(["--status", ...this.dataDirArgs]);
+    const { code, stdout, stderr, errorCode, timedOut, errorMessage } = result;
+    const detail = (stderr.trim() || errorMessage || "").trim();
+
+    if (
+      timedOut === true ||
+      errorCode === "ENOENT" ||
+      errorCode === "EACCES" ||
+      errorCode === "EPERM"
+    ) {
+      const probeError = detail || "采集器不可达";
+      this.log("warn", `采集器状态探测不可达：${probeError}`);
+      return {
+        ...NOT_RUNNING_STATUS,
+        paused: false,
+        dataDir: "",
+        dbPath: "",
+        probeState: "unreachable",
+        probeError,
+      };
+    }
+
+    if (code !== 0) {
+      if (/未在运行|not running|未启动|stopped/iu.test(`${stderr}\n${stdout}`)) {
+        return {
+          ...NOT_RUNNING_STATUS,
+          paused: false,
+          dataDir: "",
+          dbPath: "",
+          probeState: "stopped",
+        };
+      }
+
+      if (detail !== "") {
+        this.log("warn", `采集器状态探测失败：${detail}`);
+        return {
+          ...NOT_RUNNING_STATUS,
+          paused: false,
+          dataDir: "",
+          dbPath: "",
+          probeState: "unreachable",
+          probeError: detail,
+        };
+      }
+
+      const probeError = `采集器 --status 退出码 ${code} 且无输出`;
+      this.log("warn", probeError);
+      return {
+        ...NOT_RUNNING_STATUS,
+        paused: false,
+        dataDir: "",
+        dbPath: "",
+        probeState: "unknown",
+        probeError,
+      };
+    }
+
+    if (stdout.trim() === "") {
+      const probeError = "采集器 --status 返回空输出";
+      this.log("warn", probeError);
+      return {
+        ...NOT_RUNNING_STATUS,
+        paused: false,
+        dataDir: "",
+        dbPath: "",
+        probeState: "invalid-response",
+        probeError,
+      };
     }
 
     try {
-      const snapshot = JSON.parse(stdout) as Partial<CollectorStatus>;
+      const parsed: unknown = JSON.parse(stdout);
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        Array.isArray(parsed) ||
+        typeof (parsed as Record<string, unknown>).running !== "boolean"
+      ) {
+        const probeError = "采集器 --status 输出不是合法状态 JSON";
+        this.log("warn", probeError);
+        return {
+          ...NOT_RUNNING_STATUS,
+          paused: false,
+          dataDir: "",
+          dbPath: "",
+          probeState: "invalid-response",
+          probeError,
+        };
+      }
+
+      const snapshot = parsed as Partial<CollectorStatus> & {
+        readonly running: boolean;
+      };
       return {
-        running: snapshot.running === true,
+        running: snapshot.running,
         paused: snapshot.paused === true,
-        dataDir: snapshot.dataDir ?? "",
-        dbPath: snapshot.dbPath ?? "",
-        todayTotal: snapshot.todayTotal ?? 0,
-        totalEvents: snapshot.totalEvents ?? 0,
-        ...(snapshot.lastEventAt === undefined ? {} : { lastEventAt: snapshot.lastEventAt }),
+        dataDir: typeof snapshot.dataDir === "string" ? snapshot.dataDir : "",
+        dbPath: typeof snapshot.dbPath === "string" ? snapshot.dbPath : "",
+        todayTotal: typeof snapshot.todayTotal === "number" ? snapshot.todayTotal : 0,
+        totalEvents: typeof snapshot.totalEvents === "number" ? snapshot.totalEvents : 0,
+        probeState: snapshot.running ? "running" : "stopped",
+        ...(typeof snapshot.lastEventAt === "string"
+          ? { lastEventAt: snapshot.lastEventAt }
+          : {}),
       };
     } catch {
-      this.log("warn", "采集器 --status 输出不是合法 JSON");
-      return { ...NOT_RUNNING_STATUS, paused: false, dataDir: "", dbPath: "" };
+      const probeError = "采集器 --status 输出不是合法 JSON";
+      this.log("warn", probeError);
+      return {
+        ...NOT_RUNNING_STATUS,
+        paused: false,
+        dataDir: "",
+        dbPath: "",
+        probeState: "invalid-response",
+        probeError,
+      };
     }
   }
 }
@@ -175,7 +287,19 @@ function defaultRun(exePath: string): CollectorRun {
         { windowsHide: true, timeout: 15_000, encoding: "utf8" },
         (error, stdout, stderr) => {
           const code = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
-          resolve({ code, stdout, stderr });
+          const errorCode =
+            error !== null && typeof error.code === "string" ? error.code : undefined;
+          const timedOut =
+            error !== null && error.killed === true && error.signal !== undefined && error.signal !== null;
+          const errorMessage = error !== null ? error.message : undefined;
+          resolve({
+            code,
+            stdout,
+            stderr,
+            ...(errorCode === undefined ? {} : { errorCode }),
+            ...(timedOut ? { timedOut: true } : {}),
+            ...(errorMessage === undefined ? {} : { errorMessage }),
+          });
         },
       );
     });

@@ -1,8 +1,24 @@
-import { describe, expect, it } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { FileSessionStore } from "../../src/adapters/persistence/file-session-store.js";
 import { SessionService } from "../../src/application/session-service.js";
-import { createSession } from "../../src/domain/session.js";
+import { createMessage } from "../../src/domain/message.js";
+import {
+  COMPANION_SESSION_ID,
+  createSession,
+} from "../../src/domain/session.js";
 import type { ActiveSessionStore } from "../../src/ports/active-session-store.js";
 import { InMemorySessionStore } from "../fixtures/in-memory-session-store.js";
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(
+    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
+  );
+});
 
 /** 仅供测试的活动会话指针存储。 */
 class InMemoryActiveSessionStore implements ActiveSessionStore {
@@ -126,5 +142,133 @@ describe("SessionService", () => {
     await expect(service.activate(created.id)).rejects.toThrow(
       "会话已关闭，不能切换",
     );
+  });
+
+  it("KRT-204：伴侣会话直读固定 ID，无关历史文件损坏不阻断 getOrCreateCompanion 和 getActive", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-companion-direct-"));
+    tempDirs.push(dataDir);
+    const fileStore = new FileSessionStore({ dataDir });
+    const activeStore = new InMemoryActiveSessionStore();
+    const service = new SessionService({
+      sessionStore: fileStore,
+      activeSessionStore: activeStore,
+      now: () => "2026-12-29T00:00:00.000Z",
+    });
+
+    // 先创建固定 ID 伴侣会话，再向 sessions/ 写入一份损坏的历史 JSON。
+    const created = await service.getOrCreateCompanion();
+    expect(created.id).toBe(COMPANION_SESSION_ID);
+    await writeFile(
+      join(dataDir, "sessions", "corrupted-legacy.json"),
+      "{not-valid-json",
+      "utf8",
+    );
+
+    const direct = await service.getOrCreateCompanion();
+    const active = await service.getActive();
+    expect(direct.id).toBe(COMPANION_SESSION_ID);
+    expect(active.id).toBe(COMPANION_SESSION_ID);
+  });
+
+  it("KRT-204：固定 ID 不存在时迁移旧非固定 ID 伴侣会话且保留旧文件", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-companion-migrate-"));
+    tempDirs.push(dataDir);
+    const fileStore = new FileSessionStore({ dataDir });
+    const legacy = createSession({
+      id: "legacy-companion-123",
+      title: "旧长期聊天",
+      kind: "companion",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    const legacyWithMsg = {
+      ...legacy,
+      messages: [
+        createMessage({
+          id: "legacy-msg-1",
+          role: "user",
+          content: "很久以前的对话",
+          createdAt: "2026-01-01T00:01:00.000Z",
+        }),
+      ],
+    };
+    await fileStore.create(legacyWithMsg);
+
+    const service = new SessionService({
+      sessionStore: fileStore,
+      activeSessionStore: new InMemoryActiveSessionStore(),
+      now: () => "2026-12-29T00:00:00.000Z",
+    });
+
+    const migrated = await service.getOrCreateCompanion();
+    expect(migrated.id).toBe(COMPANION_SESSION_ID);
+    expect(migrated.kind).toBe("companion");
+    expect(migrated.title).toBe("旧长期聊天");
+    expect(migrated.messages.map((m) => m.content)).toEqual(["很久以前的对话"]);
+    expect(migrated.metadata).toMatchObject({
+      migratedFromSessionId: "legacy-companion-123",
+    });
+    // 旧文件绝不删除。
+    expect(await fileStore.get("legacy-companion-123")).not.toBeNull();
+  });
+
+  it("KRT-201：并发 appendMessage 串行合并且同 message.id 幂等不丢消息", async () => {
+    const store = new InMemorySessionStore();
+    const service = createService(store);
+    const companion = await service.getOrCreateCompanion();
+
+    await Promise.all(
+      Array.from({ length: 10 }, (_, index) =>
+        service.appendMessage(
+          companion.id,
+          createMessage({
+            id: `msg-${index}`,
+            role: index % 2 === 0 ? "user" : "assistant",
+            content: `并发消息 ${index}`,
+            createdAt: "2026-12-29T00:00:00.000Z",
+          }),
+        ),
+      ),
+    );
+    // 重复投递相同 message.id 保持幂等。
+    await service.appendMessage(
+      companion.id,
+      createMessage({
+        id: "msg-0",
+        role: "user",
+        content: "并发消息 0",
+        createdAt: "2026-12-29T00:00:00.000Z",
+      }),
+    );
+
+    const loaded = await service.get(companion.id);
+    expect(loaded?.messages).toHaveLength(10);
+  });
+
+  it("KRT-203：appendMessage 与 updateSummary 不会覆写已关闭会话", async () => {
+    const store = new InMemorySessionStore();
+    const service = createService(store);
+    const standard = await service.create({ id: "work-close-test" });
+    await service.close(standard.id);
+
+    await expect(
+      service.appendMessage(
+        standard.id,
+        createMessage({
+          id: "late-msg",
+          role: "assistant",
+          content: "迟到回复",
+          createdAt: "2026-12-29T00:00:00.000Z",
+        }),
+      ),
+    ).rejects.toThrow("已关闭的会话不能追加消息");
+
+    const updated = await service.updateSummary(standard.id, {
+      text: "迟到摘要",
+      throughMessageId: "none",
+      updatedAt: "2026-12-29T00:00:00.000Z",
+    });
+    expect(updated).toBeNull();
+    expect((await service.get(standard.id))?.status).toBe("closed");
+    expect((await service.get(standard.id))?.messages).toHaveLength(0);
   });
 });

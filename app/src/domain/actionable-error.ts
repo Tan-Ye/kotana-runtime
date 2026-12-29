@@ -12,6 +12,9 @@
 export type KotanaErrorCode =
   | "PROVIDER_NOT_CONFIGURED"
   | "PROVIDER_AUTH_FAILED"
+  | "PROVIDER_UNAVAILABLE"
+  | "BUDGET_EXHAUSTED"
+  | "BUDGET_THROTTLED"
   | "AGENT_NOT_INSTALLED"
   | "AGENT_NEEDS_LOGIN"
   | "AGENT_NOT_INVOKABLE"
@@ -36,7 +39,8 @@ export type ErrorView =
   | "software"
   | "orders"
   | "chat"
-  | "collector";
+  | "collector"
+  | "usage";
 
 /** 一个可以直达或直接执行的动作。 */
 export type ErrorAction =

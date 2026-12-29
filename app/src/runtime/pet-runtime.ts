@@ -14,7 +14,7 @@ import {
   type PetWorkState,
 } from "../adapters/pet/kotana-pet-process.js";
 import { PetSettingsStore } from "../adapters/pet/pet-settings-store.js";
-import type { RuntimeEnvironment } from "./config.js";
+import type { RuntimeEnvironment, RuntimeMode } from "./config.js";
 
 /** 桌宠运行时日志出口。 */
 export type PetLog = (level: "info" | "warn" | "error", message: string) => void;
@@ -38,8 +38,10 @@ export interface PetRuntimeOptions {
   readonly provider?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly log: PetLog;
-  /** 桌宠异常退出时通知上层；启动阶段失败则通过 `start()` 抛错。 */
-  readonly onFatal: (error: Error) => void;
+  /** 桌宠异常退出时通知上层（推荐命名，与宿主是否退出解耦）。 */
+  readonly onUnexpectedExit?: (error: Error) => void;
+  /** 兼容旧调用方的异常退出回调；未提供 `onUnexpectedExit` 时使用。 */
+  readonly onFatal?: (error: Error) => void;
 }
 
 /** 桌宠运行态与素材可用性快照。 */
@@ -48,7 +50,85 @@ export interface PetRuntimeStatus {
   readonly hasSkins: boolean;
   readonly skinsDir?: string;
   readonly skinId?: string;
+  /** 桌宠是否因启动失败或异常退出而处于降级状态。 */
+  readonly degraded?: boolean;
+  /** 最近一次启动失败或异常退出的诊断信息。 */
+  readonly lastError?: string;
   readonly hint?: string;
+}
+
+/** 按运行模式、偏好与参数决定本次启动是否拉起桌宠。 */
+export function shouldStartPetForMode(input: {
+  readonly mode: RuntimeMode;
+  readonly petAutostart: boolean;
+  readonly noPet?: boolean;
+}): { readonly start: boolean; readonly reason?: string } {
+  if (input.mode === "headless") {
+    return {
+      start: false,
+      reason: "运行模式为 headless，不启动桌宠。",
+    };
+  }
+  if (input.noPet) {
+    return {
+      start: false,
+      reason: "已通过 --no-pet 跳过桌宠启动。",
+    };
+  }
+  if (!input.petAutostart) {
+    return {
+      start: false,
+      reason: "设置里已关闭桌宠，本次不启动；可在值班台设置中心开启。",
+    };
+  }
+  return { start: true };
+}
+
+/** 按严格退出兼容策略执行桌宠启动；默认降级记录诊断而不杀死核心。 */
+export async function startPetWithPolicy(input: {
+  readonly pet: Pick<PetRuntime, "start">;
+  readonly strictExit: boolean;
+  readonly log: PetLog;
+}): Promise<{
+  readonly started: boolean;
+  readonly degraded: boolean;
+  readonly error?: Error;
+}> {
+  try {
+    await input.pet.start();
+    return { started: true, degraded: false };
+  } catch (caught) {
+    const error = caught instanceof Error ? caught : new Error(String(caught));
+    if (input.strictExit) {
+      throw error;
+    }
+    input.log(
+      "error",
+      `桌宠启动失败，已降级为无桌宠模式继续运行：${error.message}`,
+    );
+    return { started: false, degraded: true, error };
+  }
+}
+
+/** 按严格退出兼容策略处理桌宠运行中异常退出；默认降级不退出核心。 */
+export function handlePetUnexpectedExit(input: {
+  readonly error: Error;
+  readonly strictExit: boolean;
+  readonly log: PetLog;
+  readonly onStrictExit: (error: Error) => void;
+  readonly onDegraded?: () => void;
+}): { readonly degraded: boolean; readonly exited: boolean } {
+  input.log("error", `桌宠异常退出：${input.error.message}`);
+  input.onDegraded?.();
+  if (input.strictExit) {
+    input.onStrictExit(input.error);
+    return { degraded: true, exited: true };
+  }
+  input.log(
+    "warn",
+    "桌宠已进入降级状态，核心运行时继续运行；可通过控制接口或值班台重新拉起桌宠。",
+  );
+  return { degraded: true, exited: false };
 }
 
 /** 按模型服务商标识归一化匹配皮肤包 ID（兼容 `aboutme-pets` 与自定义 `skin.json`）。 */
@@ -98,6 +178,8 @@ export class PetRuntime {
   private starting: Promise<void> | undefined;
   private cachedSettings: PetSettings | undefined;
   private cachedMenuItems: readonly PetMenuItemSpec[] = [];
+  private degradedState = false;
+  private lastErrorMessage: string | undefined;
   private readonly externalListeners = new Map<
     PetEventName,
     Set<(payload: unknown) => void>
@@ -126,6 +208,16 @@ export class PetRuntime {
   /** 当前生效皮肤 ID。 */
   get skinId(): string | undefined {
     return this.proc?.skinId ?? this.cachedSettings?.skinId;
+  }
+
+  /** 是否因启动失败或异常退出处于降级状态。 */
+  get degraded(): boolean {
+    return this.degradedState;
+  }
+
+  /** 最近一次启动失败或异常退出的诊断信息。 */
+  get lastError(): string | undefined {
+    return this.lastErrorMessage;
   }
 
   /** 订阅桌宠事件流（支持在 `start()` 前提前注册，重启桌宠后自动生效）。 */
@@ -180,6 +272,8 @@ export class PetRuntime {
     }
     const proc = this.proc;
     this.proc = undefined;
+    this.degradedState = false;
+    this.lastErrorMessage = undefined;
     if (proc) {
       await proc.stop();
     }
@@ -230,6 +324,10 @@ export class PetRuntime {
       running: this.running,
       hasSkins,
       skinsDir: resolvedDir,
+      degraded: this.degradedState,
+      ...(this.lastErrorMessage === undefined
+        ? {}
+        : { lastError: this.lastErrorMessage }),
       ...(this.skinId === undefined ? {} : { skinId: this.skinId }),
       ...(hasSkins
         ? {}
@@ -290,6 +388,9 @@ export class PetRuntime {
         this.options.log("warn", `${error.message}，本次跳过启动桌宠。`);
         return;
       }
+      this.degradedState = true;
+      this.lastErrorMessage =
+        error instanceof Error ? error.message : String(error);
       throw error;
     }
 
@@ -305,7 +406,11 @@ export class PetRuntime {
         if (this.proc === proc) {
           this.proc = undefined;
         }
-        this.options.onFatal(error);
+        this.degradedState = true;
+        this.lastErrorMessage = error.message;
+        const notify =
+          this.options.onUnexpectedExit ?? this.options.onFatal;
+        notify?.(error);
       },
     });
 
@@ -382,14 +487,19 @@ export class PetRuntime {
     try {
       await proc.start();
     } catch (error) {
-      throw new PetStartupError(
+      const startupError = new PetStartupError(
         "PET_LAUNCH_FAILED",
         `桌宠启动失败：${error instanceof Error ? error.message : String(error)}`,
         { cause: error },
       );
+      this.degradedState = true;
+      this.lastErrorMessage = startupError.message;
+      throw startupError;
     }
 
     this.proc = proc;
+    this.degradedState = false;
+    this.lastErrorMessage = undefined;
 
     // 启动就绪后下发宿主持久化的初始偏好与缓存菜单项。
     const settings = await this.getSettings().catch(() => undefined);

@@ -45,6 +45,7 @@ describe("CollectorProcess", () => {
       todayTotal: 12,
       totalEvents: 34,
       lastEventAt: "2026-11-27T10:00:00.000Z",
+      probeState: "running",
     });
     expect(calls).toEqual([["--status"]]);
   });
@@ -60,14 +61,64 @@ describe("CollectorProcess", () => {
       dbPath: "",
       todayTotal: 0,
       totalEvents: 0,
+      probeState: "stopped",
     });
   });
 
-  it("status 输出不是 JSON 时按未运行处理", async () => {
+  it("status 输出不是 JSON 时标记 invalid-response 而非 stopped", async () => {
     const { run } = fakeRun(() => ({ code: 0, stdout: "not json" }));
     const collector = new CollectorProcess({ exePath: "C:/fake/collector.exe", run });
 
-    await expect(collector.status()).resolves.toMatchObject({ running: false, paused: false });
+    await expect(collector.status()).resolves.toMatchObject({
+      running: false,
+      paused: false,
+      probeState: "invalid-response",
+    });
+  });
+
+  it("KRT-213：区分 unreachable、unknown、invalid-response 与 stopped，探测失败时 start 中止重拉", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "kotana-collector-probe-"));
+    const fakeExe = path.join(dir, "collector.exe");
+    writeFileSync(fakeExe, "stub", "utf8");
+    try {
+      const unreachable = new CollectorProcess({
+        exePath: fakeExe,
+        run: async () => ({
+          code: 1,
+          stdout: "",
+          stderr: "",
+          timedOut: true,
+          errorMessage: "Command timed out",
+        }),
+      });
+      await expect(unreachable.status()).resolves.toMatchObject({
+        running: false,
+        probeState: "unreachable",
+      });
+      await expect(unreachable.start()).rejects.toThrow("无法确认采集器运行状态（unreachable");
+
+      const unknown = new CollectorProcess({
+        exePath: fakeExe,
+        run: async () => ({ code: 2, stdout: "", stderr: "" }),
+      });
+      await expect(unknown.status()).resolves.toMatchObject({
+        running: false,
+        probeState: "unknown",
+      });
+      await expect(unknown.start()).rejects.toThrow("无法确认采集器运行状态（unknown");
+
+      const missingField = new CollectorProcess({
+        exePath: fakeExe,
+        run: async () => ({ code: 0, stdout: '{"paused":false}', stderr: "" }),
+      });
+      await expect(missingField.status()).resolves.toMatchObject({
+        running: false,
+        probeState: "invalid-response",
+      });
+      await expect(missingField.start()).rejects.toThrow("无法确认采集器运行状态（invalid-response");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("pause / resume / stop 分别发对应命令", async () => {
@@ -109,8 +160,8 @@ describe("CollectorProcess", () => {
     const fakeExe = path.join(dir, "fake.exe");
     writeFileSync(fakeExe, "not an executable", "utf8");
     try {
-      // 伪造 status，避免测试真的去执行这个假 exe。
-      const { run } = fakeRun(() => ({ code: 1 }));
+      // 伪造明确「未在运行」状态，避免测试真的去执行这个假 exe。
+      const { run } = fakeRun(() => ({ code: 1, stderr: "BehaviorCollector 未在运行" }));
       const collector = new CollectorProcess({ exePath: fakeExe, run });
       await expect(collector.start()).rejects.toThrow();
     } finally {

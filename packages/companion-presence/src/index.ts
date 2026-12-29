@@ -10,6 +10,7 @@ export {
 } from "./domain/errors.js";
 export {
   DEFAULT_PERSONA,
+  LEGACY_DAFEIYU_PERSONA,
   isPersona,
   updatePersona,
   type Persona,

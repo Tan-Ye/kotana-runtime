@@ -108,6 +108,29 @@ export class FileEmbeddingCache implements EmbeddingCache {
     });
   }
 
+  /** 批量删除指定记忆 ID 的派生向量缓存条目，并原子落盘。 */
+  async deleteMany(memoryIds: readonly string[]): Promise<void> {
+    if (memoryIds.length === 0) {
+      return;
+    }
+
+    await this.writeQueue.enqueue(async () => {
+      await this.ensureLoaded();
+
+      let changed = false;
+      for (const rawId of memoryIds) {
+        const memoryId = rawId.trim();
+        if (memoryId && this.entries.delete(memoryId)) {
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        await this.persistAtomically();
+      }
+    });
+  }
+
   /** 懒加载磁盘缓存；文件不存在或损坏时安全重置为空。 */
   private async ensureLoaded(): Promise<void> {
     if (this.loaded) {

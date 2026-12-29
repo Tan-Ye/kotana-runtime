@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { RuntimeCommand } from "../domain/runtime-command.js";
+import {
+  guardExperienceWrite,
+  readExperienceMetadata,
+  stripLegacyFlag,
+  withExperienceMetadata,
+} from "../domain/experience.js";
 import type { RunLogger } from "../ports/run-logger.js";
 import type { MemoryService } from "persistent-memory";
 import type { ModeTaskService } from "./mode-task-service.js";
@@ -76,7 +82,12 @@ export class RuntimeCommandService {
     const runId = context.runId ?? randomUUID();
 
     try {
-      const output = await this.executeCommand(command);
+      const output = await this.executeCommand(command, {
+        runId,
+        ...(context.sessionId === undefined
+          ? {}
+          : { sessionId: context.sessionId }),
+      });
       await this.appendCommandLog(runId, context.sessionId, command, {
         eventType: "command.executed",
         payload: { kind: command.kind },
@@ -119,7 +130,10 @@ export class RuntimeCommandService {
   }
 
   /** 将命令映射到受控的领域服务操作。 */
-  private async executeCommand(command: RuntimeCommand): Promise<unknown> {
+  private async executeCommand(
+    command: RuntimeCommand,
+    context: { readonly runId: string; readonly sessionId?: string },
+  ): Promise<unknown> {
     switch (command.kind) {
       case "mode.switch":
         return this.options.modeTaskService.switchMode(command.mode);
@@ -134,25 +148,72 @@ export class RuntimeCommandService {
         return this.options.modeTaskService.pauseTask(command.taskId);
       case "task.resume":
         return this.options.modeTaskService.resumeTask(command.taskId);
-      case "memory.create":
-        return this.requireMemoryService().create({
-          content: command.content,
-          ...(command.type === undefined ? {} : { type: command.type }),
-          ...(command.tags === undefined ? {} : { tags: command.tags }),
+      case "memory.create": {
+        const evidenceIds = [
+          `run:${context.runId}`,
+          ...(context.sessionId ? [`session:${context.sessionId}`] : []),
+        ];
+        const rawKotana = isPlainRecord(command.metadata?.["kotana"])
+          ? (command.metadata["kotana"] as Record<string, unknown>)
+          : undefined;
+        const projected = readExperienceMetadata({
+          type: command.type ?? "note",
+          source: "system",
+          createdAt: this.now(),
           ...(command.metadata === undefined
             ? {}
             : { metadata: command.metadata }),
         });
+        const guarded = guardExperienceWrite({
+          ...stripLegacyFlag(projected),
+          content: command.content,
+          ...(command.type === undefined ? {} : { type: command.type }),
+          subjectType: rawKotana ? projected.subjectType : "unknown",
+          subjectId: rawKotana ? projected.subjectId : "unknown",
+          source: rawKotana ? projected.source : "conversation",
+          verification: rawKotana ? projected.verification : "unverified",
+          evidenceIds: [...projected.evidenceIds, ...evidenceIds],
+          occurredAt: rawKotana ? projected.occurredAt : this.now(),
+        });
+        return this.requireMemoryService().create({
+          content: command.content,
+          ...(command.type === undefined ? {} : { type: command.type }),
+          ...(command.tags === undefined ? {} : { tags: command.tags }),
+          metadata: withExperienceMetadata(command.metadata, guarded.metadata),
+        });
+      }
       case "memory.update": {
         // 提示里给模型看的是 8 位短 ID，这里按前缀还原成完整 ID。
         const memoryId = await this.resolveMemoryId(command.memoryId);
+        let nextMetadata = command.metadata;
+        if (command.metadata !== undefined) {
+          const existing = await this.requireMemoryService().get(memoryId);
+          const projected = readExperienceMetadata({
+            type: command.type ?? existing?.type ?? "note",
+            source: existing?.source ?? "system",
+            createdAt: existing?.createdAt ?? this.now(),
+            metadata: command.metadata,
+          });
+          const guarded = guardExperienceWrite({
+            ...stripLegacyFlag(projected),
+            content: command.content ?? existing?.content ?? "",
+            type: command.type ?? existing?.type ?? "note",
+            evidenceIds: [
+              ...projected.evidenceIds,
+              `run:${context.runId}`,
+              ...(context.sessionId ? [`session:${context.sessionId}`] : []),
+            ],
+          });
+          nextMetadata = withExperienceMetadata(
+            command.metadata,
+            guarded.metadata,
+          );
+        }
         return this.requireMemoryService().update(memoryId, {
           ...(command.type === undefined ? {} : { type: command.type }),
           ...(command.content === undefined ? {} : { content: command.content }),
           ...(command.tags === undefined ? {} : { tags: command.tags }),
-          ...(command.metadata === undefined
-            ? {}
-            : { metadata: command.metadata }),
+          ...(nextMetadata === undefined ? {} : { metadata: nextMetadata }),
         });
       }
       case "memory.archive": {
@@ -255,4 +316,8 @@ function isTaskCommand(
 /** 将未知异常转换为稳定的错误文本。 */
 function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

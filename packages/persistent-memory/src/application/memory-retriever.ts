@@ -1,5 +1,6 @@
 import {
   isMemoryExpired,
+  type Memory,
   type MemoryStatus,
   type MemoryType,
 } from "../domain/memory.js";
@@ -22,6 +23,8 @@ export interface MemoryRetrieverOptions {
   readonly ranker: MemoryRanker;
   /** 降级排序器；未提供时使用本地主题词排序。 */
   readonly fallbackRanker?: MemoryRanker;
+  /** 可选硬排除钩子；在进入主/降级排序器之前剔除记忆。 */
+  readonly excludeMemory?: (memory: Memory) => boolean;
   /** 当前时间函数，用于判定记忆是否过期；测试时可注入固定时间。 */
   readonly now?: () => string;
 }
@@ -62,6 +65,10 @@ export interface RetrieveMemoriesOptions {
    * 审计或回溯历史临时记忆时可显式传 true。
    */
   readonly includeExpired?: boolean;
+  /** 单次检索的附加硬排除钩子（与构造级 excludeMemory 叠加生效）。 */
+  readonly excludeMemory?: (memory: Memory) => boolean;
+  /** 可选宿主扩展查询上下文，透传给 MemoryRankQuery.context。 */
+  readonly context?: Readonly<Record<string, unknown>>;
 }
 
 /** 一次检索的结果。 */
@@ -84,6 +91,7 @@ export class MemoryRetriever {
   private readonly memoryStore: MemoryStore;
   private readonly ranker: MemoryRanker;
   private readonly fallbackRanker: MemoryRanker;
+  private readonly excludeMemory: ((memory: Memory) => boolean) | undefined;
   private readonly now: () => string;
 
   /** 创建记忆检索服务。 */
@@ -91,6 +99,7 @@ export class MemoryRetriever {
     this.memoryStore = options.memoryStore;
     this.ranker = options.ranker;
     this.fallbackRanker = options.fallbackRanker ?? new TopicMemoryRanker();
+    this.excludeMemory = options.excludeMemory;
     this.now = options.now ?? (() => new Date().toISOString());
   }
 
@@ -118,10 +127,18 @@ export class MemoryRetriever {
     const status = options.status ?? "active";
     const listed = await this.memoryStore.list({ status });
     const referenceTime = this.now();
-    const memories =
-      options.includeExpired === true
-        ? listed
-        : listed.filter((memory) => !isMemoryExpired(memory, referenceTime));
+    const memories = listed.filter((memory) => {
+      if (options.includeExpired !== true && isMemoryExpired(memory, referenceTime)) {
+        return false;
+      }
+      if (this.excludeMemory?.(memory)) {
+        return false;
+      }
+      if (options.excludeMemory?.(memory)) {
+        return false;
+      }
+      return true;
+    });
 
     if (memories.length === 0) {
       return { memories: [], degraded: false };
@@ -130,6 +147,7 @@ export class MemoryRetriever {
     const query: MemoryRankQuery = {
       ...(options.text === undefined ? {} : { text: options.text }),
       ...(options.tags === undefined ? {} : { tags: options.tags }),
+      ...(options.context === undefined ? {} : { context: options.context }),
       limit,
     };
     let ranked: readonly RankedMemory[];

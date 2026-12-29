@@ -12,6 +12,10 @@ describe("本地 CLI 参数", () => {
     });
     expect(parseCliArgs(["--help"]).help).toBe(true);
     expect(parseCliArgs(["--no-pet"]).noPet).toBe(true);
+    expect(parseCliArgs(["--headless"]).mode).toBe("headless");
+    expect(parseCliArgs(["--mode", "desktop"]).mode).toBe("desktop");
+    expect(parseCliArgs(["--mode=development"]).mode).toBe("development");
+    expect(() => parseCliArgs(["--mode", "invalid"])).toThrow(CliArgumentError);
     expect(parseCliArgs(["--work-dir", "D:/code-tasks"]).workDir).toBe("D:/code-tasks");
     expect(parseCliArgs(["--work-dir=D:/code-tasks"]).workDir).toBe("D:/code-tasks");
   });

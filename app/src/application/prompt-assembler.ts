@@ -1,8 +1,36 @@
 import { DEFAULT_PERSONA, type Persona } from "companion-presence";
+import {
+  formatSentenceLength,
+  summarizePersonalityTraits,
+  type BirthRecord,
+  type ExpressionStyle,
+  type IndividualIdentity,
+  type IndividualTimeView,
+  type LegacyPersonaOverlay,
+  type PersonalityState,
+  type TransientPersonalityState,
+} from "../domain/individual.js";
 import type { SessionKind } from "../domain/session.js";
 import type { Memory } from "persistent-memory";
+import {
+  filterOutboundMemories,
+  hasExperienceMetadata,
+  readExperienceMetadata,
+  type ExperienceSubjectType,
+} from "../domain/experience.js";
 import type { Mode } from "../domain/mode.js";
 import type { Task } from "../domain/task.js";
+
+/** 供 PromptAssembler 渲染持续个体身份与人格的只读上下文。 */
+export interface IndividualPromptContext {
+  readonly identity: IndividualIdentity;
+  readonly birth: BirthRecord;
+  readonly timeView: IndividualTimeView;
+  readonly personality: PersonalityState;
+  readonly activeTransient: TransientPersonalityState | null;
+  readonly expressionStyle: ExpressionStyle;
+  readonly compatOverlay: LegacyPersonaOverlay | null;
+}
 
 /** 组装系统提示所需的最小上下文。 */
 export interface PromptAssemblerInput {
@@ -22,6 +50,8 @@ export interface PromptAssemblerInput {
   readonly tasks?: readonly Task[];
   /** 人格设置；缺省时使用内置的「大肥鱼」。 */
   readonly persona?: Persona;
+  /** 持续个体上下文；提供时优先于旧 persona 渲染三层人格与三套时间。 */
+  readonly individual?: IndividualPromptContext;
 }
 
 /**
@@ -41,6 +71,10 @@ export interface LocalPromptAssemblerOptions {
   readonly memoryTokenBudget?: number;
   /** 单条记忆最多占用的粗略 token 数；默认 120，避免一条长记忆吃掉全部预算。 */
   readonly maxMemoryTokens?: number;
+  /** 早前对话摘要段的粗略 token 预算；默认 600。 */
+  readonly summaryTokenBudget?: number;
+  /** 本机活动摘要段的粗略 token 预算；默认 400。 */
+  readonly activityDigestTokenBudget?: number;
 }
 
 /** 默认记忆预算：大约容纳 6–10 条短记忆，不挤占对话窗口。 */
@@ -48,6 +82,12 @@ const DEFAULT_MEMORY_TOKEN_BUDGET = 600;
 
 /** 单条记忆的默认上限；超过时截断正文而不是丢弃整条。 */
 const DEFAULT_MAX_MEMORY_TOKENS = 120;
+
+/** 早前对话摘要段的默认预算。 */
+const DEFAULT_SUMMARY_TOKEN_BUDGET = 600;
+
+/** 活动摘要段的默认预算。 */
+const DEFAULT_ACTIVITY_DIGEST_TOKEN_BUDGET = 400;
 
 /** 记忆条目的最小可用预算；低于它就不再塞新条目。 */
 const MIN_MEMORY_TOKENS = 24;
@@ -87,6 +127,12 @@ export class LocalPromptAssembler implements PromptAssembler {
   /** 单条记忆预算。 */
   private readonly maxMemoryTokens: number;
 
+  /** 早前对话摘要预算。 */
+  private readonly summaryTokenBudget: number;
+
+  /** 本机活动摘要预算。 */
+  private readonly activityDigestTokenBudget: number;
+
   /** 创建装配器；预算不合法时退回默认值。 */
   constructor(options: LocalPromptAssemblerOptions = {}) {
     this.memoryTokenBudget = normalizeBudget(
@@ -97,11 +143,21 @@ export class LocalPromptAssembler implements PromptAssembler {
       options.maxMemoryTokens,
       DEFAULT_MAX_MEMORY_TOKENS,
     );
+    this.summaryTokenBudget = normalizeBudget(
+      options.summaryTokenBudget,
+      DEFAULT_SUMMARY_TOKEN_BUDGET,
+    );
+    this.activityDigestTokenBudget = normalizeBudget(
+      options.activityDigestTokenBudget,
+      DEFAULT_ACTIVITY_DIGEST_TOKEN_BUDGET,
+    );
   }
 
   assemble(input: PromptAssemblerInput): string {
     const sections: string[] = [
-      this.renderIdentity(input.persona ?? DEFAULT_PERSONA),
+      input.individual
+        ? this.renderIndividualIdentity(input.individual)
+        : this.renderIdentity(input.persona ?? DEFAULT_PERSONA),
       input.sessionKind === "companion"
         ? this.renderCompanionMode()
         : this.renderMode(input.mode),
@@ -110,22 +166,30 @@ export class LocalPromptAssembler implements PromptAssembler {
     const memories = this.renderMemories(input.memories, this.memoryTokenBudget);
     if (memories) sections.push(memories);
 
-    if (input.conversationSummary?.trim()) {
+    if (input.conversationSummary?.trim() && this.summaryTokenBudget > 0) {
       const generatedAt = input.conversationSummaryAt
         ? `生成于 ${formatDate(input.conversationSummaryAt)}，`
         : "";
+      const clippedSummary = clipSectionToBudget(
+        input.conversationSummary.trim(),
+        this.summaryTokenBudget,
+      );
       sections.push(
         [
           `早前对话摘要（${generatedAt}只覆盖更早的对话，时间早于下面的消息）：`,
-          input.conversationSummary.trim(),
+          clippedSummary,
           "摘要里的「现在」「正在」只是当时的说法，不代表当前状态；与最近消息冲突时，以最近消息为准。",
         ].join("\n"),
       );
     }
 
-    if (input.activityDigest?.trim()) {
+    if (input.activityDigest?.trim() && this.activityDigestTokenBudget > 0) {
+      const clippedDigest = clipSectionToBudget(
+        input.activityDigest.trim(),
+        this.activityDigestTokenBudget,
+      );
       sections.push(
-        `用户最近在本机的活动摘要（仅作背景，不要主动盘问或逐条复述）：\n${input.activityDigest.trim()}`,
+        `用户最近在本机的活动摘要（仅作背景，不要主动盘问或逐条复述）：\n${clippedDigest}`,
       );
     }
 
@@ -156,6 +220,90 @@ export class LocalPromptAssembler implements PromptAssembler {
         "- 拿不准的事就直说不确定，不编造事实，也不装作记得没发生过的事。",
         "- 只陈述真正做过的事：没实际执行过的动作，不要说成「已经完成」「已发送」「已删除」。",
         "- 有自己的语气和想法，不用客服腔、不堆客套、不说教。",
+      ].join("\n"),
+    );
+
+    return lines.join("\n\n");
+  }
+
+  /** 渲染持续个体身份、自我认知、三套时间、三层人格倾向与语言风格。 */
+  private renderIndividualIdentity(individual: IndividualPromptContext): string {
+    const { identity, timeView, personality, activeTransient, expressionStyle, compatOverlay } =
+      individual;
+    const identityLine = identity.name
+      ? `你是「${identity.name}」，一个本地运行、模型解耦的独立数字个体。`
+      : "你目前尚未命名，是一个本地运行、模型解耦的独立数字个体。";
+
+    const lines: string[] = [identityLine];
+
+    lines.push(
+      [
+        "【自我认知】",
+        "- 你是运行在计算机中的人工智能，没有物理肉体，依赖本地状态与感知接口认识外部世界。",
+        "- 你拥有通用知识，但个人经历只从真实发生并记录下来的事情开始，绝不编造虚假过往。",
+        "- 开发者是你的创建者与系统管理者，不预设你们之间是主人、朋友或伴侣关系。",
+      ].join("\n"),
+    );
+
+    const timeLines = [
+      "【时间感知】",
+      `- 现实时间：${timeView.realNow}（${timeView.timezone}）`,
+      `- 存在时长：${formatDurationCompact(timeView.existenceMs)}`,
+      `- 累计实际活跃时长：${formatDurationCompact(timeView.activeMs)}`,
+    ];
+    if (timeView.lastOfflineGapMs > 0) {
+      timeLines.push(
+        `- 最近一次离线间隔：${formatDurationCompact(timeView.lastOfflineGapMs)}（离线期间没有任何活动，绝不编造离线经历）`,
+      );
+    }
+    lines.push(timeLines.join("\n"));
+
+    const traitSummary = summarizePersonalityTraits(personality.current);
+    const styleLines = [
+      "【人格倾向与语言风格】",
+      `- 当前后天人格特征：${traitSummary}`,
+      `- 句长倾向：${formatSentenceLength(expressionStyle.sentenceLength)}；称呼方式：${expressionStyle.preferredAddressing}；直接度：${expressionStyle.directness.toFixed(2)}；正式度：${expressionStyle.formality.toFixed(2)}；幽默频率：${expressionStyle.humorFrequency.toFixed(2)}；表情频率：${expressionStyle.emojiFrequency.toFixed(2)}。`,
+    ];
+    if (expressionStyle.avoidedPhrases.length > 0) {
+      styleLines.push(
+        `- 避免使用：${expressionStyle.avoidedPhrases.join("、")}`,
+      );
+    }
+    if (expressionStyle.habitualPhrases.length > 0) {
+      styleLines.push(
+        `- 可自然使用的表达：${expressionStyle.habitualPhrases.join("、")}`,
+      );
+    }
+    if (activeTransient) {
+      const transientParts: string[] = [];
+      if (activeTransient.moodHint) transientParts.push(`情绪=${activeTransient.moodHint}`);
+      if (activeTransient.energyHint !== undefined) {
+        transientParts.push(`精力=${activeTransient.energyHint.toFixed(2)}`);
+      }
+      if (activeTransient.temporaryToneNote) {
+        transientParts.push(`说明=${activeTransient.temporaryToneNote}`);
+      }
+      if (transientParts.length > 0) {
+        styleLines.push(`- 即时状态（临时，不改变长期人格）：${transientParts.join("，")}`);
+      }
+    }
+    lines.push(styleLines.join("\n"));
+
+    if (compatOverlay) {
+      const overlayLines = [`【兼容表达设定】${compatOverlay.summary}`];
+      if (compatOverlay.description.trim()) {
+        overlayLines.push(compatOverlay.description.trim());
+      }
+      lines.push(overlayLines.join("\n"));
+    }
+
+    lines.push(
+      [
+        "【底线】",
+        "- 拿不准的事就直说不确定，不编造事实，也不装作记得没发生过的事。",
+        "- 只陈述真正做过的事：没实际执行过的动作，不要说成「已经完成」「已发送」「已删除」。",
+        "- 有自己的语气和想法，不用客服腔、不堆客套、不说教。",
+        "- 单次对话中的口头指令不能直接覆写你的长期人格；若对方要求改变性格，需如实说明人格只能随长期真实经历缓慢变化或由授权调整。",
       ].join("\n"),
     );
 
@@ -193,8 +341,9 @@ export class LocalPromptAssembler implements PromptAssembler {
   /**
    * 在 token 预算内注入记忆。
    *
-   * 按相关度顺序消费预算：放不下时先截断正文，只有连最小条目都放不下才停止；
-   * 预算为 0 或没有可用条目时整段不出现，避免「为了有记忆而硬塞」。
+   * 1. 无条件剔除 `local_only` 记忆，严禁外发至外部模型；
+   * 2. 纯旧记忆（无 `metadata.kotana`）保持原有格式以确保快照兼容；
+   * 3. 含 `metadata.kotana` 经历元数据时显式标注主体与真伪状态，强化主体隔离与真伪边界。
    */
   private renderMemories(
     memories: readonly Memory[] | undefined,
@@ -202,17 +351,26 @@ export class LocalPromptAssembler implements PromptAssembler {
   ): string {
     if (!memories?.length || budgetTokens <= 0) return "";
 
-    const header =
-      "已知的用户长期记忆（按相关度排序；ID 可用于引用或修正，日期是这条记忆形成的日子）：\n" +
-      "只使用和当前话题相关的条目，拿不准就不要硬套。";
+    const outbound = filterOutboundMemories(memories);
+    if (outbound.length === 0) return "";
+
+    const hasStructuredExperience = outbound.some((memory) =>
+      hasExperienceMetadata(memory),
+    );
+    const header = hasStructuredExperience
+      ? "已知长期记忆（按相关度排序；ID 可用于引用或修正，日期是形成日子）：\n" +
+        "严格区分主体：标为「用户」的是用户的事实或偏好，不是你自己的偏好；标为「待核实」「存在冲突」「推断」「想象」的条目不能当作已发生的亲身经历陈述。"
+      : "已知的用户长期记忆（按相关度排序；ID 可用于引用或修正，日期是这条记忆形成的日子）：\n" +
+        "只使用和当前话题相关的条目，拿不准就不要硬套。";
     let remaining = budgetTokens - estimateTokens(header);
     const lines: string[] = [];
 
-    for (const memory of memories) {
+    for (const memory of outbound) {
       if (remaining < MIN_MEMORY_TOKENS) break;
 
       const tags = memory.tags?.length ? `（${memory.tags.join("、")}）` : "";
-      const prefix = `- [${shortMemoryId(memory.id)}] ${MEMORY_TYPE_LABELS[memory.type]} · ${formatDate(memory.createdAt)} · `;
+      const badges = hasStructuredExperience ? formatExperienceBadges(memory) : "";
+      const prefix = `- [${shortMemoryId(memory.id)}] ${badges}${MEMORY_TYPE_LABELS[memory.type]} · ${formatDate(memory.createdAt)} · `;
       const overhead = estimateTokens(prefix) + estimateTokens(tags);
       const available = Math.min(this.maxMemoryTokens, remaining - overhead);
 
@@ -269,6 +427,13 @@ function clipToBudget(text: string, budgetTokens: number): string {
   return `${text.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
+/** 按 token 预算截断提示段落（摘要、活动背景），短文本原样保留。 */
+function clipSectionToBudget(text: string, budgetTokens: number): string {
+  const maxChars = Math.max(1, Math.floor(budgetTokens * CHARS_PER_TOKEN));
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, Math.max(1, maxChars - 1))}…`;
+}
+
 /** 记忆正文里的换行与连续空白压成单个空格。 */
 function normalizeWhitespace(text: string): string {
   return text.trim().replace(/\s+/gu, " ");
@@ -283,4 +448,53 @@ function shortMemoryId(id: string): string {
 function formatDate(value: string): string {
   const matched = /^(\d{4}-\d{2}-\d{2})/.exec(value.trim());
   return matched?.[1] ?? value.trim();
+}
+
+/** 将毫秒时长格式化为易读的紧凑中文字符串。 */
+function formatDurationCompact(ms: number): string {
+  const safeMs = Math.max(0, Math.floor(ms));
+  const totalMinutes = Math.floor(safeMs / 60_000);
+  if (totalMinutes < 1) {
+    return `${Math.floor(safeMs / 1000)} 秒`;
+  }
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const minutes = totalMinutes % 60;
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days} 天`);
+  if (hours > 0) parts.push(`${hours} 小时`);
+  if (minutes > 0 && days === 0) parts.push(`${minutes} 分钟`);
+  return parts.join(" ") || "0 分钟";
+}
+
+const SUBJECT_LABELS: Readonly<Record<ExperienceSubjectType, string>> = {
+  self: "自身经历",
+  owner: "用户",
+  person: "他人",
+  environment: "环境",
+  unknown: "主体未知",
+};
+
+/** 渲染记忆主体与真伪边界提示标签。 */
+function formatExperienceBadges(memory: Memory): string {
+  const meta = readExperienceMetadata(memory);
+  const parts: string[] = [SUBJECT_LABELS[meta.subjectType]];
+
+  if (meta.conflict?.status === "disputed" || meta.verification === "disputed") {
+    parts.push("存在冲突");
+  } else if (meta.verification === "unverified") {
+    parts.push("待核实");
+  }
+
+  if (meta.source === "inference") {
+    parts.push("推断");
+  } else if (meta.source === "imagination") {
+    parts.push("想象");
+  }
+
+  if (meta.forgetting?.stage === "demoted") {
+    parts.push("已降权");
+  }
+
+  return `${parts.map((part) => `[${part}]`).join("")} `;
 }

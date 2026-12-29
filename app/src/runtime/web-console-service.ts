@@ -153,8 +153,66 @@ export function createWebConsoleService(
       }
       case "memory.archive":
         return runtime.memoryService.archive(readString(payload, "id"));
-      case "memory.delete":
-        return runtime.memoryService.delete(readString(payload, "id"));
+      case "memory.delete": {
+        const id = readString(payload, "id");
+        const deleted = await runtime.memoryService.delete(id);
+        await runtime.experienceService?.purgeEmbeddingCache([id]);
+        return deleted;
+      }
+      case "memory.deleteConfirmed": {
+        const object = readObject(payload);
+        return runtime.experienceService.deleteWithConfirmation({
+          memoryId: readString(object, "id"),
+          confirm: object.confirm === true,
+        });
+      }
+      case "memory.conflicts.list":
+        return runtime.experienceService.listConflicts();
+      case "memory.demote": {
+        const object = readObject(payload);
+        const weightMultiplier = readOptionalNumber(object, "weightMultiplier");
+        const reason = readOptionalString(object, "reason");
+        return runtime.experienceService.demoteMemory({
+          memoryId: readString(object, "id"),
+          ...(weightMultiplier === undefined ? {} : { weightMultiplier }),
+          ...(reason === undefined ? {} : { reason }),
+        });
+      }
+      case "memory.summarizeArchive": {
+        const object = readObject(payload);
+        const rawIds = object.memoryIds;
+        if (!Array.isArray(rawIds) || !rawIds.every((item) => typeof item === "string")) {
+          throw new Error("memoryIds 必须是字符串数组");
+        }
+        const summaryContent = readOptionalString(object, "summaryContent");
+        const reason = readOptionalString(object, "reason");
+        return runtime.experienceService.archiveWithSummary({
+          memoryIds: rawIds,
+          ...(summaryContent === undefined ? {} : { summaryContent }),
+          ...(reason === undefined ? {} : { reason }),
+        });
+      }
+      case "memory.resolveConflict": {
+        const object = readObject(payload);
+        const rawLosers = object.loserIds;
+        if (!Array.isArray(rawLosers) || !rawLosers.every((item) => typeof item === "string")) {
+          throw new Error("loserIds 必须是字符串数组");
+        }
+        const reason = readOptionalString(object, "reason");
+        return runtime.experienceService.resolveConflict({
+          winnerId: readString(object, "winnerId"),
+          loserIds: rawLosers,
+          ...(reason === undefined ? {} : { reason }),
+        });
+      }
+      case "memory.privacy.set": {
+        const object = readObject(payload);
+        const privacy = object.privacy;
+        if (privacy !== "public" && privacy !== "private" && privacy !== "local_only") {
+          throw new Error("privacy 必须是 public、private 或 local_only");
+        }
+        return runtime.experienceService.setPrivacy(readString(object, "id"), privacy);
+      }
       case "memory.export":
         return runtime.memoryService.exportAll();
       case "persona.get":
@@ -171,6 +229,101 @@ export function createWebConsoleService(
       }
       case "persona.reset":
         return runtime.personaService.reset();
+      case "individual.get":
+        return runtime.individualService.getSnapshot();
+      case "individual.audit.list": {
+        const limit = readOptionalNumber(payload, "limit");
+        const since = readOptionalString(payload, "since");
+        return runtime.individualService.listPersonalityAudits({
+          ...(limit === undefined ? {} : { limit }),
+          ...(since === undefined ? {} : { since }),
+        });
+      }
+      case "individual.name.set": {
+        const object = readObject(payload);
+        const rawName = object.name;
+        if (rawName !== null && typeof rawName !== "string") {
+          throw new Error("name 必须是字符串或 null");
+        }
+        return runtime.individualService.setName(
+          rawName,
+          typeof object.reason === "string" ? object.reason : "值班台命名",
+        );
+      }
+      case "individual.style.update": {
+        const object = readObject(payload);
+        return runtime.individualService.updateExpressionStyle({
+          ...(object.sentenceLength === "concise" ||
+          object.sentenceLength === "balanced" ||
+          object.sentenceLength === "elaborate"
+            ? { sentenceLength: object.sentenceLength }
+            : {}),
+          ...(typeof object.humorFrequency === "number"
+            ? { humorFrequency: object.humorFrequency }
+            : {}),
+          ...(typeof object.emojiFrequency === "number"
+            ? { emojiFrequency: object.emojiFrequency }
+            : {}),
+          ...(typeof object.formality === "number"
+            ? { formality: object.formality }
+            : {}),
+          ...(typeof object.directness === "number"
+            ? { directness: object.directness }
+            : {}),
+          ...(typeof object.preferredAddressing === "string"
+            ? { preferredAddressing: object.preferredAddressing }
+            : {}),
+          ...(Array.isArray(object.habitualPhrases)
+            ? {
+                habitualPhrases: object.habitualPhrases.filter(
+                  (item): item is string => typeof item === "string",
+                ),
+              }
+            : {}),
+          ...(Array.isArray(object.avoidedPhrases)
+            ? {
+                avoidedPhrases: object.avoidedPhrases.filter(
+                  (item): item is string => typeof item === "string",
+                ),
+              }
+            : {}),
+        });
+      }
+      case "individual.template.apply": {
+        const object = readObject(payload);
+        if (
+          object.template !== "fresh_birth" &&
+          object.template !== "legacy_dafeiyu"
+        ) {
+          throw new Error("template 必须是 fresh_birth 或 legacy_dafeiyu");
+        }
+        return runtime.individualService.applyTemplate(object.template);
+      }
+      case "individual.personality.evolve": {
+        const object = readObject(payload);
+        const rawDeltas = readObject(object.deltas);
+        const evidenceIds = Array.isArray(object.evidenceIds)
+          ? object.evidenceIds.filter(
+              (item): item is string => typeof item === "string",
+            )
+          : [];
+        return runtime.individualService.evolvePersonality({
+          actor: "authorized_admin_adjustment",
+          reason: typeof object.reason === "string" ? object.reason : "",
+          evidenceIds,
+          deltas: rawDeltas as Record<string, number>,
+        });
+      }
+      case "individual.personality.rollback": {
+        const object = readObject(payload);
+        return runtime.individualService.rollbackPersonality({
+          targetChangeId: readString(object, "targetChangeId"),
+          reason:
+            typeof object.reason === "string"
+              ? object.reason
+              : "值班台确认回滚人格变更",
+        });
+      }
       case "proactive.get":
         return runtime.proactiveService.status();
       case "proactive.update": {
@@ -194,6 +347,8 @@ export function createWebConsoleService(
           running: pet?.running ?? false,
           skinId: pet?.skinId ?? settings.skinId,
           hasSkins: petStatus?.hasSkins ?? true,
+          ...(petStatus?.degraded === undefined ? {} : { degraded: petStatus.degraded }),
+          ...(petStatus?.lastError === undefined ? {} : { lastError: petStatus.lastError }),
           ...(petStatus?.hint === undefined ? {} : { skinsHint: petStatus.hint }),
           settings,
           skins: pet?.skins ?? [],
@@ -237,6 +392,8 @@ export function createWebConsoleService(
           running: pet?.running ?? false,
           skinId: pet?.skinId ?? next.skinId,
           hasSkins: petStatus?.hasSkins ?? true,
+          ...(petStatus?.degraded === undefined ? {} : { degraded: petStatus.degraded }),
+          ...(petStatus?.lastError === undefined ? {} : { lastError: petStatus.lastError }),
           ...(petStatus?.hint === undefined ? {} : { skinsHint: petStatus.hint }),
           settings: next,
           skins: pet?.skins ?? [],
@@ -321,12 +478,18 @@ export function createWebConsoleService(
         );
       case "control.get":
         return runtime.executionControlService.status();
-      case "control.pause":
-        return runtime.executionControlService.pause(
+      case "control.pause": {
+        const status = await runtime.executionControlService.pause(
           readOptionalString(payload, "reason") ?? "值班台急停",
         );
-      case "control.resume":
-        return runtime.executionControlService.resume();
+        await runtime.individualService.onRuntimePause().catch(() => undefined);
+        return status;
+      }
+      case "control.resume": {
+        const status = await runtime.executionControlService.resume();
+        await runtime.individualService.onRuntimeResume().catch(() => undefined);
+        return status;
+      }
       case "insight.daily": {
         const raw = readOptionalString(payload, "date");
         const dateMs = raw === undefined ? Date.now() : parseLocalDate(raw);
@@ -398,6 +561,21 @@ export function createWebConsoleService(
           ...(currency === undefined ? {} : { currency }),
           models: readPricingModels(payload),
         });
+      }
+      case "budget.status":
+        return runtime.cognitionGateway.getStatus();
+      case "budget.config.get":
+        return runtime.cognitionGateway.getBudgetConfig();
+      case "budget.config.update":
+        return runtime.cognitionGateway.updateBudgetConfig(
+          readBudgetConfigPatch(payload),
+        );
+      case "cognition.routing.get":
+        return runtime.cognitionGateway.getModelRouting();
+      case "cognition.routing.update": {
+        const object = readObject(payload);
+        const rawRoles = readObject(object["roles"]);
+        return runtime.cognitionGateway.updateModelRouting(rawRoles);
       }
       case "backup.create": {
         const outputPath = readOptionalString(payload, "outputPath");
@@ -516,6 +694,40 @@ function readAuditQuery(payload: unknown): ControlAuditQuery {
     ...(to === undefined ? {} : { to }),
     ...(limit === undefined ? {} : { limit }),
   };
+}
+
+/** 读取月度预算配置更新参数；具体范围校验由 BudgetService 负责。 */
+function readBudgetConfigPatch(value: unknown): Record<string, unknown> {
+  const object = readObject(value);
+  const patch: Record<string, unknown> = {};
+  if (typeof object["monthlyLimit"] === "number") {
+    patch["monthlyLimit"] = object["monthlyLimit"];
+  }
+  if (typeof object["currency"] === "string") {
+    patch["currency"] = object["currency"];
+  }
+  if (
+    typeof object["allocations"] === "object" &&
+    object["allocations"] !== null &&
+    !Array.isArray(object["allocations"])
+  ) {
+    patch["allocations"] = object["allocations"];
+  }
+  if (
+    typeof object["fallbackPricing"] === "object" &&
+    object["fallbackPricing"] !== null &&
+    !Array.isArray(object["fallbackPricing"])
+  ) {
+    patch["fallbackPricing"] = object["fallbackPricing"];
+  }
+  if (
+    typeof object["thresholds"] === "object" &&
+    object["thresholds"] !== null &&
+    !Array.isArray(object["thresholds"])
+  ) {
+    patch["thresholds"] = object["thresholds"];
+  }
+  return patch;
 }
 
 /** 读取单价配置里的模型映射，数值由 usage-metering 再做一次校验。 */

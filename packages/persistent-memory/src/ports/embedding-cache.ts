@@ -26,4 +26,7 @@ export interface EmbeddingCache {
 
   /** 批量写入或覆盖缓存条目。 */
   setMany(entries: ReadonlyMap<string, EmbeddingCacheEntry>): Promise<void>;
+
+  /** 可选：批量删除指定记忆 ID 的派生向量缓存条目（删除记忆或改为仅本地时使用）。 */
+  deleteMany?(memoryIds: readonly string[]): Promise<void>;
 }

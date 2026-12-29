@@ -8,6 +8,8 @@ import type {
   AgentNetworkPolicy,
   AgentOutcome,
   AgentResult,
+  AgentResultLayers,
+  CancellationState,
 } from "../ports/agent-executor.js";
 
 /** 任务来源。 */
@@ -50,6 +52,10 @@ export interface StewardReport {
   readonly speech: string;
   readonly durationMs: number;
   readonly eventCount: number;
+  /** 取消时的确认状态（区分已确认终止与仅停止等待）。 */
+  readonly cancellationState?: CancellationState;
+  /** 三层结果契约明细（进程退出、执行者自述、业务验收）。 */
+  readonly resultLayers?: AgentResultLayers;
   /** 下属进程退出码；用于留痕。 */
   readonly exitCode?: number | null;
   /** 下属进程的原始标准输出。 */
@@ -185,6 +191,12 @@ export class StewardService {
       durationMs: result.durationMs,
       eventCount: result.events.length,
       exitCode: result.exitCode,
+      ...(result.cancellationState === undefined
+        ? {}
+        : { cancellationState: result.cancellationState }),
+      ...(result.resultLayers === undefined
+        ? {}
+        : { resultLayers: result.resultLayers }),
       ...(result.stdout === undefined ? {} : { stdout: result.stdout }),
       ...(result.stderr === undefined ? {} : { stderr: result.stderr }),
       ...(result.toolCalls === undefined ? {} : { toolCalls: result.toolCalls }),
@@ -300,7 +312,9 @@ export function buildSpeech(result: AgentResult): string {
     case "timed-out":
       return "到时间没干完，我先把它停了。";
     case "cancelled":
-      return "任务已取消。";
+      return result.cancellationState === "termination-unconfirmed"
+        ? "已停止等待这项任务，但外部执行者可能仍在后台运行，请留意确认。"
+        : "任务已取消。";
   }
 }
 

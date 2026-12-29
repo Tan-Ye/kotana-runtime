@@ -12,7 +12,7 @@ Kotana 是一个本地优先、模型解耦的个人管家运行时。
 - `launcher/`：轻量启动器，纯 Win32 托盘，负责 Runtime 启停、设置与 Windows 凭据，并向值班台提供本机控制 API。见 [launcher/README.md](../../launcher/README.md)。
 - `surfaces/web-console/`：表达出口之一（Tauri 壳 + React 分级权限本地控制台），由 Kotana `/web` 或启动器启停，数据与交互由 `WebConsoleService` 提供，设置写操作经启动器控制面。见 [web-console/README.md](../../surfaces/web-console/README.md)。
 - `surfaces/qq-channel/`：表达出口之一（QQ 外接进程），只负责连接、凭据、扫码、消息收发与主动推送 outbox，与 CLI 共用同一套消息处理。见 [qq-channel/README.md](../../surfaces/qq-channel/README.md)。
-- `surfaces/dsh-pet-main/`：表达出口之一（桌宠 Electron 源码），按根目录 `pet.source.json` 拉取，不入 Git。生产便携包模式下禁用其独立热更新，统一随 Kotana 整包升级。
+- `surfaces/kotana-pet/`：表达出口之一（自研轻量原生桌宠，纯 Rust + Win32 分层窗口 + VP9-alpha 实时解码，零 WebView2）；形象素材通过 `pnpm pet:sync-skins` 同步，不入 Git。支持 `desktop` / `headless` / `development` 模式，异常默认降级运行不杀死核心。
 - 领域库（`packages/`）：`persistent-memory/`、`companion-presence/`、`usage-metering/`、`watch-dispatch/`、`data-backup/`、`runtime-doctor/`，作为纯 TS 库由 `app/` 装配使用。见 [packages/README.md](../../packages/README.md)。
 - 独立工具（`tools/`）：`agent-scanner/`、`software-scanner/`、`task-analyzer/`、`host-actions/`、`behavior-collector/`、`butler/`，遵守 [工具 API 暴露规范](../../docs/TOOLS_API.md)。见 [tools/README.md](../../tools/README.md)。
 
@@ -125,7 +125,7 @@ Runtime 必须先获取单实例锁，再执行 `recoverInterrupted()`。这样�
 
 - 已实现：会话、记忆、模式与任务、Provider、命令、运行日志、CLI、SDK、托管派活、采集与分析的只读接入、QQ 私聊通道（qq-channel 外接工具）、本机 agent 检测（agent-scanner）、agent 真实调用测试、agent 岗位配置、任务文字分析（task-analyzer）、本机软件检测（software-scanner，含 GUI 应用），嵌入语义检索、人格与主动关心（companion-presence）、成本计量（usage-metering）、自动派单（watch-dispatch）、数据备份与清理（data-backup）、启动自检与诊断（runtime-doctor）。
 - 值班台是分级权限的本地控制台（表达出口之一），定位见 [web-console/docs/positioning.md](../../surfaces/web-console/docs/positioning.md)。
-- 桌宠由 PetRuntime 拉起独立的 dsh-pet 可执行文件，是 Kotana 的桌面表达出口；生产便携包下禁独立热更新，随整包升级。
+- 桌宠由 `PetRuntime` 拉起自研 `surfaces/kotana-pet` 可执行文件，是 Kotana 的可选桌面表达出口（支持 `desktop` / `headless` / `development` 模式，异常默认降级运行不杀死核心）；生产便携包下随整包升级。
 - 第一阶段的渠道重点是 QQ；抖音、B 站尚未接入。
 - 会话策略：面向个人单用户，使用全局单一活动会话指针，保证 CLI 消息正确落盘且值班台完整展示即可。
 - 数据与控制面运维：数据清理由用户在值班台触发，但对只增不减的 JSONL 日志（`dispatch-events`、`dispatch-steps`、`approvals`、`audit` 等）应在记录条数或磁盘占用超阈值时主动通知用户建议清理；控制面采用超时分级预算（`/status` 读缓存不阻塞子进程）并预留双向管道主动推送替代多路轮询；有外部副作用或取消中的派活任务在重试前需二次确认。

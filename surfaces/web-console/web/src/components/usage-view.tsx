@@ -9,6 +9,14 @@ import {
 import { PageHeader } from "@/components/page-header";
 import { formatDuration } from "@/lib/format";
 import type {
+  BudgetCategory,
+  BudgetConfigUpdateInput,
+  BudgetConfigView,
+  BudgetStatusView,
+  BudgetWaterline,
+  CognitionGatewayStatusView,
+  CognitionModelRole,
+  CognitionRoutingView,
   UsageAgentRow,
   UsageChannelRow,
   UsageCostView,
@@ -28,21 +36,64 @@ const CHANNEL_LABELS: Record<string, string> = {
   system: "系统内部",
 };
 
-/** 成本与用量视图：只展示真实记录与用户显式配置的单价。 */
+/** 五段月度预算水位中文标签与配色。 */
+const WATERLINE_META: Record<
+  BudgetWaterline,
+  { readonly label: string; readonly tone: "ok" | "warn" | "bad" | "neutral" }
+> = {
+  normal: { label: "正常", tone: "ok" },
+  warning: { label: "趋势告警", tone: "warn" },
+  throttle: { label: "收紧探索与多模态", tone: "warn" },
+  chat_only: { label: "仅保实时对话", tone: "bad" },
+  exhausted: { label: "纯本地维护", tone: "bad" },
+};
+
+const BUDGET_CATEGORY_ORDER: readonly BudgetCategory[] = [
+  "chat",
+  "autonomous_decision",
+  "memory",
+  "learning",
+  "reflection",
+  "multimodal",
+  "reserve",
+];
+
+const MODEL_ROLE_ORDER: readonly CognitionModelRole[] = [
+  "chat",
+  "lightweight",
+  "reasoning",
+  "vision",
+];
+
+/** 成本与用量视图：展示月度预算水位、分项消耗、真实用量与单价/角色模型配置。 */
 export function UsageView({
   usage,
+  budgetStatus,
   onRefresh,
   onExport,
   getPricing,
   updatePricing,
+  getBudgetConfig,
+  updateBudgetConfig,
+  getCognitionRouting,
+  updateCognitionRouting,
 }: {
   usage: UsageSummaryView | null;
+  budgetStatus?: CognitionGatewayStatusView | null;
   onRefresh: () => Promise<void>;
   onExport: (days: number) => Promise<UsageExportResult>;
   getPricing: () => Promise<UsagePricingView>;
   updatePricing: (
     input: UsagePricingUpdateInput,
   ) => Promise<UsagePricingView>;
+  getBudgetConfig?: () => Promise<BudgetConfigView>;
+  updateBudgetConfig?: (
+    input: BudgetConfigUpdateInput,
+  ) => Promise<BudgetConfigView>;
+  getCognitionRouting?: () => Promise<CognitionRoutingView>;
+  updateCognitionRouting?: (
+    roles: Partial<Record<CognitionModelRole, string | null>>,
+  ) => Promise<CognitionRoutingView>;
 }) {
   const [refreshing, setRefreshing] = useState(false);
   const [exportDays, setExportDays] = useState(7);
@@ -54,6 +105,29 @@ export function UsageView({
   const [currencyDraft, setCurrencyDraft] = useState("CNY");
   const [newModel, setNewModel] = useState({ name: "", input: "", output: "" });
   const [savingPricing, setSavingPricing] = useState(false);
+  const [budgetConfig, setBudgetConfig] = useState<BudgetConfigView | null>(null);
+  const [monthlyLimitDraft, setMonthlyLimitDraft] = useState("100");
+  const [allocationDrafts, setAllocationDrafts] = useState<
+    Record<BudgetCategory, string>
+  >({
+    chat: "35",
+    autonomous_decision: "15",
+    memory: "12",
+    learning: "10",
+    reflection: "8",
+    multimodal: "10",
+    reserve: "10",
+  });
+  const [savingBudget, setSavingBudget] = useState(false);
+  const [routingDrafts, setRoutingDrafts] = useState<
+    Record<CognitionModelRole, string>
+  >({
+    chat: "",
+    lightweight: "",
+    reasoning: "",
+    vision: "",
+  });
+  const [savingRouting, setSavingRouting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -70,6 +144,28 @@ export function UsageView({
       .catch((error) => {
         if (active) setActionError(describe(error));
       });
+    if (getBudgetConfig) {
+      void getBudgetConfig()
+        .then((next) => {
+          if (!active) return;
+          setBudgetConfig(next);
+          setMonthlyLimitDraft(String(next.monthlyLimit));
+          setAllocationDrafts(allocationDraftsOf(next));
+        })
+        .catch((error) => {
+          if (active) setActionError(describe(error));
+        });
+    }
+    if (getCognitionRouting) {
+      void getCognitionRouting()
+        .then((next) => {
+          if (!active) return;
+          setRoutingDrafts(routingDraftsOf(next));
+        })
+        .catch((error) => {
+          if (active) setActionError(describe(error));
+        });
+    }
 
     return () => {
       active = false;
@@ -173,6 +269,62 @@ export function UsageView({
     setNewModel({ name: "", input: "", output: "" });
   }
 
+  async function saveBudget(): Promise<void> {
+    if (!updateBudgetConfig) return;
+    setSavingBudget(true);
+    setActionError(null);
+
+    try {
+      const monthlyLimit = Number(monthlyLimitDraft);
+      if (!Number.isFinite(monthlyLimit) || monthlyLimit <= 0) {
+        throw new Error("月度预算上限必须是大于 0 的数字");
+      }
+
+      const allocations: Partial<Record<BudgetCategory, number>> = {};
+      for (const category of BUDGET_CATEGORY_ORDER) {
+        const value = Number(allocationDrafts[category]);
+        if (!Number.isFinite(value) || value < 0) {
+          throw new Error("分项参考配比必须填 0 或正数");
+        }
+        allocations[category] = value;
+      }
+
+      const next = await updateBudgetConfig({
+        monthlyLimit,
+        allocations,
+      });
+      setBudgetConfig(next);
+      setMonthlyLimitDraft(String(next.monthlyLimit));
+      setAllocationDrafts(allocationDraftsOf(next));
+      setNotice("月度预算已保存，水位规则已按新上限生效。");
+    } catch (error) {
+      setActionError(describe(error));
+    } finally {
+      setSavingBudget(false);
+    }
+  }
+
+  async function saveRouting(): Promise<void> {
+    if (!updateCognitionRouting) return;
+    setSavingRouting(true);
+    setActionError(null);
+
+    try {
+      const roles: Partial<Record<CognitionModelRole, string | null>> = {};
+      for (const role of MODEL_ROLE_ORDER) {
+        const trimmed = routingDrafts[role].trim();
+        roles[role] = trimmed === "" ? null : trimmed;
+      }
+      const next = await updateCognitionRouting(roles);
+      setRoutingDrafts(routingDraftsOf(next));
+      setNotice("角色模型路由已保存，下一轮请求按新配置执行。");
+    } catch (error) {
+      setActionError(describe(error));
+    } finally {
+      setSavingRouting(false);
+    }
+  }
+
   return (
     <section className="flex min-h-full flex-col">
       <PageHeader
@@ -270,18 +422,23 @@ export function UsageView({
       {actionError ? <NoticeBanner tone="error">{actionError}</NoticeBanner> : null}
       {notice ? <NoticeBanner tone="success">{notice}</NoticeBanner> : null}
 
-      {usage === null ? (
-        <div
-          className="flex flex-1 items-center justify-center rounded-2xl border border-desk-line bg-desk-surface"
-          style={{ boxShadow: "var(--k-shadow-sm)" }}
-        >
-          <EmptyState
-            title="还没有用量记录"
-            hint="发起一次对话或派一次活，这里就会显示真实的调用次数、token 与执行者分布。"
-          />
-        </div>
-      ) : (
-        <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-4">
+        {budgetStatus ? (
+          <BudgetStatusPanel status={budgetStatus} />
+        ) : null}
+
+        {usage === null ? (
+          <div
+            className="flex flex-1 items-center justify-center rounded-2xl border border-desk-line bg-desk-surface"
+            style={{ boxShadow: "var(--k-shadow-sm)" }}
+          >
+            <EmptyState
+              title="还没有用量记录"
+              hint="发起一次对话或派一次活，这里就会显示真实的调用次数、token 与执行者分布。"
+            />
+          </div>
+        ) : (
+          <>
           <div className="grid gap-4 lg:grid-cols-2">
             <WindowCard title="今日" window={usage.today} />
             <WindowCard title="近 7 天" window={usage.last7Days} />
@@ -362,8 +519,315 @@ export function UsageView({
             onAdd={addPricingModel}
             onSave={() => void savePricing()}
           />
+          </>
+        )}
+
+        {updateBudgetConfig ? (
+          <BudgetConfigPanel
+            config={budgetConfig}
+            monthlyLimit={monthlyLimitDraft}
+            allocations={allocationDrafts}
+            saving={savingBudget}
+            onChangeLimit={setMonthlyLimitDraft}
+            onChangeAllocation={(category, value) =>
+              setAllocationDrafts((current) => ({
+                ...current,
+                [category]: value,
+              }))
+            }
+            onSave={() => void saveBudget()}
+          />
+        ) : null}
+
+        {updateCognitionRouting ? (
+          <CognitionRoutingPanel
+            routing={budgetStatus?.routing ?? null}
+            drafts={routingDrafts}
+            saving={savingRouting}
+            onChangeDraft={(role, value) =>
+              setRoutingDrafts((current) => ({
+                ...current,
+                [role]: value,
+              }))
+            }
+            onSave={() => void saveRouting()}
+          />
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+/** 月度预算水位与分项消耗面板。 */
+function BudgetStatusPanel({ status }: { status: CognitionGatewayStatusView }) {
+  const { budget } = status;
+  const meta = WATERLINE_META[budget.waterline];
+  const percent = Math.min(100, Math.max(0, Math.round(budget.usageRatio * 1000) / 10));
+  const barClass =
+    budget.waterline === "exhausted" || budget.waterline === "chat_only"
+      ? "bg-desk-red"
+      : budget.waterline === "throttle" || budget.waterline === "warning"
+        ? "bg-desk-amber"
+        : "bg-desk-teal";
+
+  return (
+    <section
+      className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
+    >
+      <PanelHead
+        title={`月度预算（${budget.month}）`}
+        hint="每次付费请求先预留额度再调用，完成后按真实 token 结算；缺用量或失败按保守值保留"
+        right={
+          <div className="flex flex-wrap items-center gap-1.5">
+            {status.paused ? <StatusChip tone="warn">已暂停自主推理</StatusChip> : null}
+            <StatusChip tone={meta.tone === "bad" ? "bad" : meta.tone}>
+              水位：{meta.label}
+            </StatusChip>
+          </div>
+        }
+      />
+      <div className="grid grid-cols-2 gap-px bg-desk-line sm:grid-cols-4">
+        <Metric
+          label="月度上限"
+          value={formatAmount(budget.monthlyLimit, budget.currency)}
+        />
+        <Metric
+          label="已结算"
+          value={formatAmount(budget.settledAmount, budget.currency)}
+        />
+        <Metric
+          label="在途预留"
+          value={formatAmount(budget.reservedAmount, budget.currency)}
+          tone={budget.activeReservations > 0 ? "warn" : undefined}
+        />
+        <Metric
+          label="剩余额度"
+          value={formatAmount(budget.remainingAmount, budget.currency)}
+          tone={budget.waterline !== "normal" ? "warn" : undefined}
+        />
+      </div>
+
+      <div className="border-t border-desk-line px-4 py-3">
+        <div className="flex items-center justify-between text-[11.5px] text-desk-muted">
+          <span>
+            当前使用率 <b className="font-mono text-desk-ink">{percent}%</b>
+          </span>
+          <span className="font-mono text-[11px]">
+            L0:{status.counters.L0} · L1:{status.counters.L1} · L2:
+            {status.counters.L2} · L3:{status.counters.L3} · L4:
+            {status.counters.L4}
+          </span>
         </div>
-      )}
+        <div className="mt-2 h-2 overflow-hidden rounded-full bg-desk-surface-3">
+          <div
+            className={`h-full transition-all ${barClass}`}
+            style={{ width: `${percent}%` }}
+          />
+        </div>
+        {budget.conservativeSettlementCount > 0 ? (
+          <p className="mt-2 text-[11.5px] text-desk-amber">
+            本月有 {budget.conservativeSettlementCount} 次调用按保守估算保留额度（未返回完整 token、未配单价或请求失败）。
+          </p>
+        ) : null}
+        {status.blockedByBudgetCount > 0 || status.blockedByPauseCount > 0 ? (
+          <p className="mt-1 text-[11.5px] text-desk-muted">
+            已拦截：预算限制 {status.blockedByBudgetCount} 次 · 暂停保护{" "}
+            {status.blockedByPauseCount} 次。
+          </p>
+        ) : null}
+        {status.lastNetworkError ? (
+          <p className="mt-1 text-[11.5px] text-desk-red">
+            最近网络异常（{status.lastNetworkError.model}）：
+            {status.lastNetworkError.message}
+          </p>
+        ) : null}
+      </div>
+
+      <BudgetCategoryTable budget={budget} />
+    </section>
+  );
+}
+
+function BudgetCategoryTable({ budget }: { budget: BudgetStatusView }) {
+  return (
+    <div className="overflow-x-auto border-t border-desk-line">
+      <table className="w-full min-w-[520px] border-collapse text-[12px]">
+        <thead>
+          <tr className="border-b border-desk-line bg-desk-surface-3 text-left text-[11px] text-desk-muted">
+            <Th>预算分项</Th>
+            <Th right>参考配比</Th>
+            <Th right>已结算</Th>
+            <Th right>在途预留</Th>
+            <Th right>占比</Th>
+          </tr>
+        </thead>
+        <tbody>
+          {budget.byCategory.map((row) => (
+            <tr
+              key={row.category}
+              className="border-b border-desk-line/70 transition-colors last:border-b-0 hover:bg-desk-surface-2"
+            >
+              <Td>{row.label}</Td>
+              <Td right>{formatAmount(row.allocated, budget.currency)}</Td>
+              <Td right>{formatAmount(row.spent, budget.currency)}</Td>
+              <Td right tone={row.reserved > 0 ? "warn" : undefined}>
+                {formatAmount(row.reserved, budget.currency)}
+              </Td>
+              <Td right tone={row.ratio >= 0.9 ? "warn" : undefined}>
+                {Math.round(row.ratio * 1000) / 10}%
+              </Td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** 月度预算与分项参考配比设置面板。 */
+function BudgetConfigPanel({
+  config,
+  monthlyLimit,
+  allocations,
+  saving,
+  onChangeLimit,
+  onChangeAllocation,
+  onSave,
+}: {
+  config: BudgetConfigView | null;
+  monthlyLimit: string;
+  allocations: Record<BudgetCategory, string>;
+  saving: boolean;
+  onChangeLimit: (value: string) => void;
+  onChangeAllocation: (category: BudgetCategory, value: string) => void;
+  onSave: () => void;
+}) {
+  const labels: Record<BudgetCategory, string> = {
+    chat: "日常交流",
+    autonomous_decision: "自主决策",
+    memory: "记忆处理",
+    learning: "学习探索",
+    reflection: "反思总结",
+    multimodal: "多模态",
+    reserve: "弹性预留",
+  };
+  const sum = BUDGET_CATEGORY_ORDER.reduce((total, key) => {
+    const n = Number(allocations[key]);
+    return total + (Number.isFinite(n) ? n : 0);
+  }, 0);
+
+  return (
+    <section
+      className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
+    >
+      <PanelHead
+        title="月度预算设置"
+        hint="默认每月 100 元；分项配比之和不得超过月度上限"
+        right={
+          <button
+            type="button"
+            onClick={onSave}
+            disabled={saving}
+            className="rounded-lg border border-desk-teal bg-desk-teal-soft px-2.5 py-1 text-[11px] font-semibold text-desk-teal transition-colors hover:bg-desk-teal hover:text-white disabled:opacity-50"
+          >
+            {saving ? "保存中…" : "保存预算"}
+          </button>
+        }
+      />
+      <div className="flex flex-wrap items-end gap-3 border-b border-desk-line px-4 py-3 text-[11.5px]">
+        <label className="flex flex-col gap-1 text-desk-muted">
+          月度上限（{config?.currency ?? "CNY"}）
+          <input
+            inputMode="decimal"
+            value={monthlyLimit}
+            onChange={(event) => onChangeLimit(event.target.value)}
+            className="h-8 w-28 rounded-xl border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[11.5px] text-desk-ink outline-none focus:border-desk-teal focus:bg-desk-surface"
+          />
+        </label>
+        <span className="pb-1.5 text-[11.5px] text-desk-muted">
+          当前分项合计 {formatAmount(sum, config?.currency ?? "CNY")}
+        </span>
+      </div>
+      <div className="grid gap-3 px-4 py-3 sm:grid-cols-2 lg:grid-cols-4">
+        {BUDGET_CATEGORY_ORDER.map((category) => (
+          <label
+            key={category}
+            className="flex flex-col gap-1 text-[11px] text-desk-muted"
+          >
+            {labels[category]}
+            <input
+              inputMode="decimal"
+              value={allocations[category]}
+              onChange={(event) =>
+                onChangeAllocation(category, event.target.value)
+              }
+              className="h-8 rounded-xl border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[11.5px] text-desk-ink outline-none focus:border-desk-teal focus:bg-desk-surface"
+            />
+          </label>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** 认知模型角色路由面板。 */
+function CognitionRoutingPanel({
+  routing,
+  drafts,
+  saving,
+  onChangeDraft,
+  onSave,
+}: {
+  routing: CognitionRoutingView | null;
+  drafts: Record<CognitionModelRole, string>;
+  saving: boolean;
+  onChangeDraft: (role: CognitionModelRole, value: string) => void;
+  onSave: () => void;
+}) {
+  const labels: Record<CognitionModelRole, string> = {
+    chat: "日常对话",
+    lightweight: "轻量任务",
+    reasoning: "深度推理",
+    vision: "视觉多模态",
+  };
+
+  return (
+    <section
+      className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+      style={{ boxShadow: "var(--k-shadow-sm)" }}
+    >
+      <PanelHead
+        title="模型角色分工"
+        hint="留空表示跟随默认主模型；不保存任何密钥"
+        right={
+          <button
+            type="button"
+            onClick={onSave}
+            disabled={saving}
+            className="rounded-lg border border-desk-teal bg-desk-teal-soft px-2.5 py-1 text-[11px] font-semibold text-desk-teal transition-colors hover:bg-desk-teal hover:text-white disabled:opacity-50"
+          >
+            {saving ? "保存中…" : "保存分工"}
+          </button>
+        }
+      />
+      <div className="grid gap-3 px-4 py-3 sm:grid-cols-2">
+        {MODEL_ROLE_ORDER.map((role) => (
+          <label
+            key={role}
+            className="flex flex-col gap-1 text-[11px] text-desk-muted"
+          >
+            {labels[role]}
+            <input
+              value={drafts[role]}
+              onChange={(event) => onChangeDraft(role, event.target.value)}
+              placeholder={routing?.defaultModel ?? "跟随默认模型"}
+              className="h-8 rounded-xl border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[11.5px] text-desk-ink outline-none placeholder:text-desk-muted focus:border-desk-teal focus:bg-desk-surface"
+            />
+          </label>
+        ))}
+      </div>
     </section>
   );
 }
@@ -787,6 +1251,35 @@ function Td({
       {children}
     </td>
   );
+}
+
+function allocationDraftsOf(
+  config: BudgetConfigView,
+): Record<BudgetCategory, string> {
+  return {
+    chat: String(config.allocations.chat),
+    autonomous_decision: String(config.allocations.autonomous_decision),
+    memory: String(config.allocations.memory),
+    learning: String(config.allocations.learning),
+    reflection: String(config.allocations.reflection),
+    multimodal: String(config.allocations.multimodal),
+    reserve: String(config.allocations.reserve),
+  };
+}
+
+function routingDraftsOf(
+  routing: CognitionRoutingView,
+): Record<CognitionModelRole, string> {
+  const result: Record<CognitionModelRole, string> = {
+    chat: "",
+    lightweight: "",
+    reasoning: "",
+    vision: "",
+  };
+  for (const item of routing.roles) {
+    result[item.role] = item.configuredModel ?? "";
+  }
+  return result;
 }
 
 function draftsOf(

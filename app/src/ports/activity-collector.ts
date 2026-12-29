@@ -1,5 +1,16 @@
 /**
- * 行为采集器（toolsbox/behavior-collector）的控制端口。
+ * 采集器状态探测结果类别。
+ * 明确区分「确认未运行」与「探测失败」，避免探测异常误触发重复拉起。
+ */
+export type CollectorProbeState =
+  | "running"
+  | "stopped"
+  | "unknown"
+  | "unreachable"
+  | "invalid-response";
+
+/**
+ * 行为采集器（tools/behavior-collector）的控制端口。
  *
  * Kotana 只通过进程级命令控制它：启动进程、发暂停/继续/退出信号、读 JSON 状态，
  * 不关心采集器内部实现。采集器写的事件库由 InsightSource 只读消费。
@@ -19,6 +30,10 @@ export interface CollectorStatus {
   readonly totalEvents: number;
   /** 最后一条事件时间（ISO 字符串）。 */
   readonly lastEventAt?: string;
+  /** 状态探测结论：区分已确认运行/停止与探测失败。 */
+  readonly probeState?: CollectorProbeState;
+  /** 探测失败或输出非法时的可读诊断信息。 */
+  readonly probeError?: string;
 }
 
 /** 采集器控制。 */

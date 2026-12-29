@@ -48,6 +48,8 @@ export interface ProviderRequest {
   readonly temperature?: number;
   /** 输出长度提示；具体 Provider 可以选择如何映射。 */
   readonly maxTokens?: number;
+  /** 可选的单次请求模型名覆写，供认知网关按角色路由；未传时使用适配器默认模型。 */
+  readonly model?: string;
   /** 不参与模型语义的调用关联信息。 */
   readonly metadata?: Readonly<Record<string, unknown>>;
   /** 允许 Runtime 取消尚未结束的 Provider 请求。 */

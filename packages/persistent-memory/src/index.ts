@@ -57,6 +57,7 @@ export {
   type MemoryWriterOptions,
   type NearDuplicateOptions,
   type NearDuplicateStrategy,
+  type TopicConflictResolution,
 } from "./application/memory-writer.js";
 export {
   MemoryRetriever,
@@ -64,7 +65,11 @@ export {
   type MemoryRetrieverOptions,
   type RetrieveMemoriesOptions,
 } from "./application/memory-retriever.js";
-export { TopicMemoryRanker } from "./application/topic-memory-ranker.js";
+export {
+  TopicMemoryRanker,
+  type MemoryScoreAdjustInput,
+  type TopicMemoryRankerOptions,
+} from "./application/topic-memory-ranker.js";
 export {
   EmbeddingMemoryRanker,
   type EmbeddingMemoryRankerOptions,

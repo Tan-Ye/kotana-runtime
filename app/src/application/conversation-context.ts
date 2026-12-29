@@ -19,6 +19,30 @@ const DEFAULT_RETRIEVAL_RECENT = 4;
 /** 每条历史消息进入检索查询时的最大长度。 */
 const RETRIEVAL_MESSAGE_CHARS = 120;
 
+/** 粗略 token 估算尺度：与 LocalPromptAssembler 保持一致（中文约 1.5 字 ≈ 1 token）。 */
+const CHARS_PER_TOKEN = 1.5;
+
+/** 单轮对话消息窗口的默认 token 硬上限。 */
+const DEFAULT_MAX_WINDOW_TOKENS = 6000;
+
+/** 窗口内较早历史消息的默认 token 上限，防止单条长回复挤爆上下文。 */
+const DEFAULT_MAX_MESSAGE_TOKENS = 1500;
+
+/** 窗口内最新一条消息的默认 token 上限（仍受 maxWindowTokens 约束）。 */
+const DEFAULT_MAX_LATEST_MESSAGE_TOKENS = 3000;
+
+/** 注入窗口或续写摘要时的默认摘要 token 上限。 */
+const DEFAULT_MAX_SUMMARY_TOKENS = 600;
+
+/** 摘要器单次请求的待压缩文本默认 token 上限，避免失败积压导致死循环。 */
+const DEFAULT_MAX_SUMMARY_INPUT_TOKENS = 4000;
+
+/** 每条消息在请求协议中的粗略结构开销。 */
+const MESSAGE_OVERHEAD_TOKENS = 8;
+
+/** 内容超预算截断时追加的提示标记。 */
+const TRUNCATED_SUFFIX = "…（内容过长已截断）";
+
 /** 生成摘要所需的输入。 */
 export interface ConversationSummaryInput {
   /** 需要被压缩的早前消息，按时间顺序。 */
@@ -42,6 +66,14 @@ export interface ConversationContextOptions {
   readonly summaryBatch?: number;
   /** 检索查询带上的最近消息条数。 */
   readonly retrievalRecent?: number;
+  /** 单轮发给 Provider 的消息窗口 token 硬上限；默认 6000。 */
+  readonly maxWindowTokens?: number;
+  /** 窗口内较早消息的单条 token 上限；默认 1500。 */
+  readonly maxMessageTokens?: number;
+  /** 窗口内最新消息的单条 token 上限；默认 3000。 */
+  readonly maxLatestMessageTokens?: number;
+  /** 窗口携带摘要的 token 上限；默认 600。 */
+  readonly maxSummaryTokens?: number;
   /** 当前时间函数。 */
   readonly now?: () => string;
 }
@@ -52,18 +84,26 @@ export interface ConversationWindow {
   readonly messages: readonly Message[];
   /** 窗口之前的对话摘要；没有时为空。 */
   readonly summaryText?: string;
+  /** 是否因条数或 token 硬预算发生了裁剪或截断。 */
+  readonly truncated?: boolean;
+  /** 选中消息窗口的粗略估算 token 数（不含系统提示）。 */
+  readonly estimatedTokens?: number;
 }
 
 /**
  * 对话上下文服务。
  *
- * 只做两件事：把整段会话裁剪成「摘要 + 最近窗口」，以及在消息积累到阈值时
- * 生成摘要。它不调用 Provider 说话，也不决定记忆写入。
+ * 只做两件事：把整段会话裁剪成受条数与 token 硬预算约束的「摘要 + 最近窗口」，
+ * 以及在消息积累到阈值时生成摘要。它不调用 Provider 说话，也不决定记忆写入。
  */
 export class ConversationContextService {
   private readonly windowSize: number;
   private readonly summaryBatch: number;
   private readonly retrievalRecent: number;
+  private readonly maxWindowTokens: number;
+  private readonly maxMessageTokens: number;
+  private readonly maxLatestMessageTokens: number;
+  private readonly maxSummaryTokens: number;
   private readonly now: () => string;
 
   /** 创建上下文服务。 */
@@ -74,14 +114,31 @@ export class ConversationContextService {
       0,
       options.retrievalRecent ?? DEFAULT_RETRIEVAL_RECENT,
     );
+    this.maxWindowTokens = normalizePositiveInteger(
+      options.maxWindowTokens,
+      DEFAULT_MAX_WINDOW_TOKENS,
+    );
+    this.maxMessageTokens = normalizePositiveInteger(
+      options.maxMessageTokens,
+      DEFAULT_MAX_MESSAGE_TOKENS,
+    );
+    this.maxLatestMessageTokens = normalizePositiveInteger(
+      options.maxLatestMessageTokens,
+      DEFAULT_MAX_LATEST_MESSAGE_TOKENS,
+    );
+    this.maxSummaryTokens = normalizePositiveInteger(
+      options.maxSummaryTokens,
+      DEFAULT_MAX_SUMMARY_TOKENS,
+    );
     this.now = options.now ?? (() => new Date().toISOString());
   }
 
   /**
    * 取出发给 Provider 的消息。
    *
-   * 摘要覆盖之前的内容，消息只发摘要之后的部分；没有摘要时发送完整消息。
-   * 摘要会在调用 Provider 之前生成，因此这里发送的消息不会无摘要地丢弃。
+   * 即使尚未生成摘要、摘要覆盖点失效或摘要失败，返回结果仍严格受
+   * `windowSize + summaryBatch` 条数上限与 `maxWindowTokens` token 硬预算约束，
+   * 避免长期会话或超长单条消息撑爆上下文与费用。
    */
   buildWindow(session: Session): ConversationWindow {
     const messages = session.messages;
@@ -91,13 +148,65 @@ export class ConversationContextService {
         ? -1
         : messages.findIndex((message) => message.id === summary.throughMessageId);
 
-    if (summary === undefined || coveredIndex < 0) {
-      return { messages };
+    const hasValidSummary = summary !== undefined && coveredIndex >= 0;
+    const rawTail = hasValidSummary ? messages.slice(coveredIndex + 1) : messages;
+    const maxUnsummarized = this.windowSize + this.summaryBatch;
+    let truncated = false;
+
+    const tail =
+      rawTail.length > maxUnsummarized
+        ? ((truncated = true), rawTail.slice(-maxUnsummarized))
+        : rawTail;
+
+    const selectedReversed: Message[] = [];
+    let usedTokens = 0;
+
+    for (let index = tail.length - 1; index >= 0; index -= 1) {
+      const message = tail[index]!;
+      const isLatest = index === tail.length - 1;
+      const perMessageBudget = isLatest
+        ? Math.min(
+            this.maxLatestMessageTokens,
+            Math.max(32, this.maxWindowTokens - MESSAGE_OVERHEAD_TOKENS),
+          )
+        : this.maxMessageTokens;
+      const clipped = clipMessageToTokens(message.content, perMessageBudget);
+      const tokenCost = estimateTokens(clipped.text) + MESSAGE_OVERHEAD_TOKENS;
+
+      if (!isLatest && usedTokens + tokenCost > this.maxWindowTokens) {
+        truncated = true;
+        break;
+      }
+
+      if (clipped.truncated) {
+        truncated = true;
+      }
+
+      selectedReversed.push(
+        clipped.truncated ? { ...message, content: clipped.text } : message,
+      );
+      usedTokens += tokenCost;
+    }
+
+    selectedReversed.reverse();
+
+    let summaryText: string | undefined;
+    if (hasValidSummary && summary.text.trim()) {
+      const clippedSummary = clipMessageToTokens(
+        summary.text.trim(),
+        this.maxSummaryTokens,
+      );
+      if (clippedSummary.truncated) {
+        truncated = true;
+      }
+      summaryText = clippedSummary.text;
     }
 
     return {
-      messages: messages.slice(coveredIndex + 1),
-      ...(summary.text.trim() ? { summaryText: summary.text.trim() } : {}),
+      messages: selectedReversed,
+      ...(summaryText === undefined ? {} : { summaryText }),
+      truncated,
+      estimatedTokens: usedTokens,
     };
   }
 
@@ -173,21 +282,39 @@ export class ConversationContextService {
 /** 用当前 Provider 把早前对话压缩成一段摘要。 */
 export class ProviderConversationSummarizer implements ConversationSummarizer {
   private readonly provider: Provider;
+  private readonly maxInputTokens: number;
+  private readonly maxSummaryTokens: number;
   private readonly now: () => string;
 
   /** 创建摘要器。 */
-  constructor(options: { readonly provider: Provider; readonly now?: () => string }) {
+  constructor(options: {
+    readonly provider: Provider;
+    readonly maxInputTokens?: number;
+    readonly maxSummaryTokens?: number;
+    readonly now?: () => string;
+  }) {
     this.provider = options.provider;
+    this.maxInputTokens = normalizePositiveInteger(
+      options.maxInputTokens,
+      DEFAULT_MAX_SUMMARY_INPUT_TOKENS,
+    );
+    this.maxSummaryTokens = normalizePositiveInteger(
+      options.maxSummaryTokens,
+      DEFAULT_MAX_SUMMARY_TOKENS,
+    );
     this.now = options.now ?? (() => new Date().toISOString());
   }
 
-  /** 生成或续写摘要。 */
+  /** 生成或续写摘要；对积压输入和旧摘要施加 token 上限，防止摘要请求超长死循环。 */
   async summarize(input: ConversationSummaryInput): Promise<string> {
-    const transcript = input.messages
+    const lines = input.messages
       .map((message) => `${roleLabel(message.role)}：${message.content.trim()}`)
-      .filter((line) => !line.endsWith("："))
-      .join("\n");
-    const previous = input.previous?.text.trim();
+      .filter((line) => !line.endsWith("："));
+    const transcript = buildBoundedTranscript(lines, this.maxInputTokens);
+    const rawPrevious = input.previous?.text.trim();
+    const previous = rawPrevious
+      ? clipMessageToTokens(rawPrevious, this.maxSummaryTokens).text
+      : undefined;
     const response = await this.provider.complete({
       system: [
         "你是 Kotana 的对话摘要器，只做压缩，不回答用户。",
@@ -229,6 +356,74 @@ function clip(text: string): string {
   return text.length > RETRIEVAL_MESSAGE_CHARS
     ? `${text.slice(0, RETRIEVAL_MESSAGE_CHARS)}…`
     : text;
+}
+
+/** 规范化正整数预算参数；非法值退回默认值。 */
+function normalizePositiveInteger(
+  value: number | undefined,
+  fallback: number,
+): number {
+  return Number.isInteger(value) && (value as number) > 0
+    ? (value as number)
+    : fallback;
+}
+
+/** 粗略估算文本 token 数。 */
+function estimateTokens(text: string): number {
+  return Math.ceil(text.length / CHARS_PER_TOKEN);
+}
+
+/** 按 token 预算截断单段文本，保留结尾截断标记。 */
+function clipMessageToTokens(
+  text: string,
+  budgetTokens: number,
+): { readonly text: string; readonly truncated: boolean } {
+  if (estimateTokens(text) <= budgetTokens) {
+    return { text, truncated: false };
+  }
+
+  const maxChars = Math.max(1, Math.floor(budgetTokens * CHARS_PER_TOKEN));
+  if (maxChars <= TRUNCATED_SUFFIX.length) {
+    return { text: text.slice(0, maxChars), truncated: true };
+  }
+
+  return {
+    text: `${text.slice(0, maxChars - TRUNCATED_SUFFIX.length)}${TRUNCATED_SUFFIX}`,
+    truncated: true,
+  };
+}
+
+/** 从最新行倒序保留不超过 token 预算的待摘要对话文本。 */
+function buildBoundedTranscript(
+  lines: readonly string[],
+  maxInputTokens: number,
+): string {
+  const selectedReversed: string[] = [];
+  let usedTokens = 0;
+
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index]!;
+    const remaining = maxInputTokens - usedTokens;
+    if (remaining <= 0) {
+      break;
+    }
+
+    const lineTokens = estimateTokens(line) + 1;
+    if (lineTokens <= remaining) {
+      selectedReversed.push(line);
+      usedTokens += lineTokens;
+      continue;
+    }
+
+    // 至少保留最新一条，避免超大单条消息导致摘要输入为空。
+    if (selectedReversed.length === 0) {
+      selectedReversed.push(clipMessageToTokens(line, maxInputTokens).text);
+    }
+    break;
+  }
+
+  selectedReversed.reverse();
+  return selectedReversed.join("\n");
 }
 
 /** 消息角色在摘要里的中文标签。 */

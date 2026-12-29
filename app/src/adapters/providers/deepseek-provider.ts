@@ -359,7 +359,7 @@ export class DeepSeekProvider implements Provider {
     const system = request.system?.trim();
 
     return {
-      model: this.config.model!,
+      model: request.model?.trim() || this.config.model!,
       // DeepSeek 把系统提示当成一条 system 消息，必须排在会话消息之前。
       messages: system
         ? [{ role: "system", content: system }, ...messages]

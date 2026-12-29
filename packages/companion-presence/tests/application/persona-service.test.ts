@@ -12,9 +12,10 @@ async function makeDataDir(): Promise<string> {
 }
 
 describe("FilePersonaStore", () => {
-  it("文件不存在时返回默认人格", async () => {
+  it("文件不存在时返回默认人格，loadRaw 返回 null", async () => {
     const store = new FilePersonaStore({ dataDir: await makeDataDir() });
 
+    await expect(store.loadRaw()).resolves.toBeNull();
     await expect(store.load()).resolves.toEqual(DEFAULT_PERSONA);
   });
 
@@ -29,6 +30,7 @@ describe("FilePersonaStore", () => {
 
     await store.save(persona);
 
+    await expect(store.loadRaw()).resolves.toEqual(persona);
     await expect(store.load()).resolves.toEqual(persona);
     const document = JSON.parse(
       await readFile(join(dataDir, "persona.json"), "utf8"),

@@ -210,5 +210,7 @@ export function targetForErrorView(view: ErrorView): NavTarget {
       return sanitizeNavTarget({ view: "orders" });
     case "chat":
       return sanitizeNavTarget({ view: "chat" });
+    case "usage":
+      return sanitizeNavTarget({ view: "system", tab: "usage" });
   }
 }

@@ -1,3 +1,5 @@
+import type { RuntimeMode } from "../runtime/config.js";
+
 /** CLI 参数。 */
 export interface CliOptions {
   /** 启动时恢复的会话 ID。 */
@@ -6,6 +8,8 @@ export interface CliOptions {
   readonly envFile: string;
   /** 派活给下属时使用的工作目录。 */
   readonly workDir?: string;
+  /** 显式运行模式（desktop / headless / development）。 */
+  readonly mode?: RuntimeMode;
   /** 是否跳过桌宠启动（仅用于最小 CLI 启动与开发调试）。 */
   readonly noPet?: boolean;
   /** 是否只显示帮助。 */
@@ -26,6 +30,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
   let sessionId: string | undefined;
   let envFile = ".env";
   let workDir: string | undefined;
+  let mode: RuntimeMode | undefined;
   let noPet = false;
   let help = false;
 
@@ -39,6 +44,21 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
 
     if (argument === "--no-pet") {
       noPet = true;
+      continue;
+    }
+
+    if (argument === "--headless") {
+      mode = "headless";
+      continue;
+    }
+
+    if (argument === "--mode") {
+      mode = parseModeValue(requireValue(argv, ++index, argument));
+      continue;
+    }
+
+    if (argument?.startsWith("--mode=")) {
+      mode = parseModeValue(requireInlineValue(argument, "--mode"));
       continue;
     }
 
@@ -79,6 +99,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
     ...(sessionId ? { sessionId } : {}),
     envFile,
     ...(workDir ? { workDir } : {}),
+    ...(mode ? { mode } : {}),
     ...(noPet ? { noPet: true } : {}),
     help,
   };
@@ -89,11 +110,15 @@ export const RUN_HELP = `Kotana 无头常驻模式
 
 用法：
   kotana run
+  kotana run --headless
+  kotana run --mode <desktop|headless|development>
+  kotana run --no-pet
   kotana run --env-file <path>
   kotana run --work-dir <path>
 
 说明：
-  不进入交互提示，启动桌宠、QQ 和值班台后常驻运行。
+  不进入交互提示，启动控制接口与可选的 QQ、值班台和桌宠后常驻运行。
+  --headless / --mode headless 会跳过桌宠；desktop 模式下桌宠启动失败或异常退出时，主程序仍会继续运行。
   控制接口信息写入数据目录下的 control.json；退出由信号或控制接口触发。
 `;
 
@@ -103,6 +128,8 @@ export const CLI_HELP = `Kotana 本地 CLI
 用法：
   kotana cli
   kotana cli --no-pet
+  kotana cli --headless
+  kotana cli --mode <desktop|headless|development>
   kotana cli --session <session-id>
   kotana cli --env-file <path>
   kotana cli --work-dir <path>
@@ -122,6 +149,17 @@ export const CLI_HELP = `Kotana 本地 CLI
                        查看采集数据形成的今日活动摘要，或写入长期记忆
   /proactive [status|on|off|interval <分钟>|now]
                        主动关心的开关、间隔与立即触发（默认关闭）
+  /individual          查看持续个体身份、三套时间、先天/后天人格与风格档案
+  /individual name <名称|--clear>
+                       设置个体名称或恢复未命名
+  /individual template <fresh|dafeiyu>
+                       切换全新诞生或「大肥鱼」历史兼容模板（不改 ID/出生时间）
+  /individual style <字段> <值>
+                       修改表达风格（sentenceLength/directness/formality/humor/emoji/addressing）
+  /individual audit [条数]
+                       查看后天人格变更与回滚审计历史
+  /individual rollback <changeId> [原因]
+                       回滚指定人格变更记录
   /agents                             检测本机可用执行者、桌面客户端与本地模型服务
   /agents role <id> <岗位>            给检测到的执行者设置工作岗位
   /agents role <id> --clear           清除执行者的工作岗位
@@ -166,6 +204,17 @@ function requireValue(
   }
 
   return value;
+}
+
+/** 校验并解析 --mode 参数值。 */
+function parseModeValue(value: string): RuntimeMode {
+  if (value === "desktop" || value === "headless" || value === "development") {
+    return value;
+  }
+
+  throw new CliArgumentError(
+    `无效的 --mode 参数：${value}（可选：desktop、headless、development）`,
+  );
 }
 
 /** 读取 --option=value 形式的值。 */

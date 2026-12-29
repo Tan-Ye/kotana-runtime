@@ -176,7 +176,17 @@ describe("MemoryCaptureService", () => {
       type: "event",
       source: "cli",
       sessionKind: "standard",
-      metadata: { key: "dispatch:dispatch-1" },
+      metadata: {
+        key: "dispatch:dispatch-1",
+        kotana: {
+          schemaVersion: 1,
+          subjectType: "self",
+          subjectId: "self",
+          source: "action_result",
+          verification: "confirmed",
+          evidenceIds: ["dispatch:dispatch-1"],
+        },
+      },
     });
     expect(memories[0]?.content).toContain("已完成");
     expect(memories[0]?.content).toContain("登录页已经修好");

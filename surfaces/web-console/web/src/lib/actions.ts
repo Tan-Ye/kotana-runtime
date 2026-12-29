@@ -104,4 +104,5 @@ const VIEW_LABELS: Readonly<Record<ErrorView, string>> = {
   orders: "打开工单",
   chat: "打开 chat",
   collector: "打开采集",
+  usage: "打开成本与用量",
 };

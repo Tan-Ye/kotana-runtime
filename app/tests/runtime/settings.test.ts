@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   loadPetAutostart,
+  loadPetStrictExit,
   loadProviderSettings,
   loadSettingsFile,
   SettingsFileError,
@@ -136,5 +137,25 @@ describe("Kotana 设置文件", () => {
       "utf8",
     );
     expect(() => loadSettingsFile(dataDir)).toThrow("provider.model 必须是非空字符串");
+  });
+
+  it("读取并校验 pet.strictExit 兼容开关，缺省为 false", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-settings-"));
+    temporaryDirectories.push(dataDir);
+    expect(loadPetStrictExit(dataDir)).toBe(false);
+
+    await writeFile(
+      join(dataDir, "config.json"),
+      `${JSON.stringify({ schemaVersion: 1, pet: { strictExit: true } })}\n`,
+      "utf8",
+    );
+    expect(loadPetStrictExit(dataDir)).toBe(true);
+
+    await writeFile(
+      join(dataDir, "config.json"),
+      `${JSON.stringify({ schemaVersion: 1, pet: { strictExit: "yes" } })}\n`,
+      "utf8",
+    );
+    expect(() => loadSettingsFile(dataDir)).toThrow("pet.strictExit 必须是布尔值");
   });
 });

@@ -13,6 +13,8 @@ export interface MemoryRankQuery {
   readonly tags?: readonly string[];
   /** 最多返回多少条；未提供时由实现使用默认值。 */
   readonly limit?: number;
+  /** 可选宿主扩展查询上下文（如主体偏好等），由自定义评分钩子按需消费。 */
+  readonly context?: Readonly<Record<string, unknown>>;
 }
 
 /** 一条带相关度的记忆。 */

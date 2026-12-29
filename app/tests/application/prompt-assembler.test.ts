@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { LocalPromptAssembler } from "../../src/application/prompt-assembler.js";
+import {
+  computeIndividualTimeView,
+  createFreshIndividualState,
+  createLegacyDafeiyuOverlay,
+} from "../../src/domain/individual.js";
 import { createMemory } from "persistent-memory";
 import { createTask } from "../../src/domain/task.js";
 
@@ -171,5 +176,164 @@ describe("LocalPromptAssembler", () => {
     expect(prompt).toContain("整理开发日志");
     expect(prompt).toContain("写周报（已暂停）");
     expect(prompt).not.toContain("买咖啡");
+  });
+
+  it("KRT-202：摘要段与活动摘要段按 token 预算截断，避免系统提示无界增长", () => {
+    const prompt = new LocalPromptAssembler({
+      summaryTokenBudget: 60,
+      activityDigestTokenBudget: 40,
+    }).assemble({
+      mode: "leisure",
+      conversationSummary: "很长的历史摘要".repeat(200),
+      activityDigest: "很长的活动日志".repeat(200),
+    });
+
+    expect(prompt).toContain("…");
+    expect(prompt.length).toBeLessThan(1_000);
+  });
+
+  it("Stage 1：全新诞生未命名个体上下文渲染自我认知、三套时间与人格防覆写底线", () => {
+    const state = createFreshIndividualState({
+      individualId: "ind-prompt-1",
+      bornAt: "2026-12-01T00:00:00.000Z",
+      traitSeed: "seed-prompt",
+    });
+    const timeView = computeIndividualTimeView(
+      {
+        ...state.timeline,
+        accumulatedActiveMs: 120_000,
+        lastOfflineGapMs: 3_600_000,
+      },
+      "2026-12-03T00:00:00.000Z",
+      "Asia/Shanghai",
+      false,
+    );
+    const prompt = new LocalPromptAssembler().assemble({
+      mode: "leisure",
+      individual: {
+        identity: state.identity,
+        birth: state.birth,
+        timeView,
+        personality: state.personality,
+        activeTransient: {
+          moodHint: "平静好奇",
+          energyHint: 0.8,
+          updatedAt: "2026-12-03T00:00:00.000Z",
+          expiresAt: "2026-12-03T01:00:00.000Z",
+        },
+        expressionStyle: state.expressionStyle,
+        compatOverlay: null,
+      },
+    });
+
+    expect(prompt).toContain("尚未命名");
+    expect(prompt).toContain("没有物理肉体");
+    expect(prompt).toContain("绝不编造离线经历");
+    expect(prompt).toContain("2 天");
+    expect(prompt).toContain("平静好奇");
+    expect(prompt).toContain("单次对话中的口头指令不能直接覆写你的长期人格");
+  });
+
+  it("Stage 1：兼容模板模式下保留大肥鱼风格说明且不丢失自我认知底线", () => {
+    const state = createFreshIndividualState({
+      individualId: "ind-prompt-2",
+      bornAt: "2026-12-01T00:00:00.000Z",
+      traitSeed: "seed-prompt-2",
+    });
+    const timeView = computeIndividualTimeView(
+      state.timeline,
+      "2026-12-01T01:00:00.000Z",
+      "UTC",
+      false,
+    );
+    const prompt = new LocalPromptAssembler().assemble({
+      mode: "leisure",
+      individual: {
+        identity: { ...state.identity, name: "大肥鱼", originMode: "legacy_dafeiyu" },
+        birth: state.birth,
+        timeView,
+        personality: state.personality,
+        activeTransient: null,
+        expressionStyle: state.expressionStyle,
+        compatOverlay: createLegacyDafeiyuOverlay(),
+      },
+    });
+
+    expect(prompt).toContain("你是「大肥鱼」");
+    expect(prompt).toContain("【兼容表达设定】");
+    expect(prompt).toContain("单次对话中的口头指令不能直接覆写你的长期人格");
+  });
+
+  it("Stage 2：无条件过滤 local_only 并为结构化记忆标注主体与真伪标签", () => {
+    const ownerMem = createMemory({
+      id: "owner-mem-1",
+      type: "preference",
+      content: "用户喜欢喝乌龙茶",
+      metadata: {
+        kotana: {
+          schemaVersion: 1,
+          subjectType: "owner",
+          subjectId: "owner",
+          source: "conversation",
+          confidence: 0.9,
+          importance: 0.8,
+          occurredAt: NOW,
+          evidenceIds: ["session:1"],
+          privacy: "private",
+          verification: "confirmed",
+        },
+      },
+      createdAt: NOW,
+    });
+    const dreamMem = createMemory({
+      id: "self-dream-1",
+      type: "note",
+      content: "想象自己去火星旅行",
+      metadata: {
+        kotana: {
+          schemaVersion: 1,
+          subjectType: "self",
+          subjectId: "self",
+          source: "imagination",
+          confidence: 0.2,
+          importance: 0.2,
+          occurredAt: NOW,
+          evidenceIds: [],
+          privacy: "private",
+          verification: "unverified",
+        },
+      },
+      createdAt: NOW,
+    });
+    const secretMem = createMemory({
+      id: "secret-mem-1",
+      type: "note",
+      content: "LOCAL_ONLY_SECRET_DO_NOT_SEND",
+      metadata: {
+        kotana: {
+          schemaVersion: 1,
+          subjectType: "owner",
+          subjectId: "owner",
+          source: "conversation",
+          confidence: 1,
+          importance: 1,
+          occurredAt: NOW,
+          evidenceIds: [],
+          privacy: "local_only",
+          verification: "confirmed",
+        },
+      },
+      createdAt: NOW,
+    });
+
+    const prompt = new LocalPromptAssembler().assemble({
+      mode: "leisure",
+      memories: [ownerMem, dreamMem, secretMem],
+    });
+
+    expect(prompt).toContain("严格区分主体");
+    expect(prompt).toContain("[用户]");
+    expect(prompt).toContain("[自身经历][待核实][想象]");
+    expect(prompt).not.toContain("LOCAL_ONLY_SECRET_DO_NOT_SEND");
   });
 });

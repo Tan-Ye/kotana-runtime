@@ -12,7 +12,7 @@ Kotana 是一个本地优先、模型解耦、持续存在、可自主生活与�
 
 ## 仓库结构
 
-> 仓库顶层已按分层蓝图归口（代码、工作区配置与构建脚本引用路径已同步适配）：`app/`（核心运行时与 CLI）、`launcher/`（Windows 启动器）、`packages/`（6 个 Workspace 领域库）、`tools/`（7 个独立工具）、`surfaces/`（`web-console`、`qq-channel`、`kotana-pet`）、`docs/`、`dist-portable/`、`.kotana-dev/`；`.git`/`.vscode`/`node_modules`/`.pnpm-store` 保持最上层不动。
+> 仓库顶层已按分层蓝图归口（代码、工作区配置与构建脚本引用路径已同步适配）：`app/`（核心运行时与 CLI）、`launcher/`（Windows 启动器）、`packages/`（6 个 Workspace 领域库）、`tools/`（6 个独立工具）、`surfaces/`（`web-console`、`qq-channel`、`kotana-pet`）、`docs/`、`dist-portable/`、`.kotana-dev/`；`.git`/`.vscode`/`node_modules`/`.pnpm-store` 保持最上层不动。
 
 ```text
 app/                   Kotana Runtime 核心（骨架拼接、CLI 共享消息处理、SDK、值班台接口层）
@@ -71,8 +71,8 @@ runtime → application/ports/adapters/domain
 
 ## 素材与许可
 
-- 第三方素材的许可集中记录在仓库根目录 `NOTICE.md`，立绘另在 `web-console/web/public/personas/CREDITS.md` 登记；新增任何素材必须同步更新这两处。
-- 本项目自有代码采用 **MIT**（`LICENSE`、`app/package.json`、`web-console/src-tauri/Cargo.toml` 三处保持一致）；改许可时三处一起改。
+- 第三方素材的许可集中记录在仓库根目录 `NOTICE.md`，立绘另在 `surfaces/web-console/web/public/personas/CREDITS.md` 登记；新增任何素材必须同步更新这两处。
+- 本项目自有代码采用 **MIT**（`LICENSE`、`app/package.json`、`surfaces/web-console/src-tauri/Cargo.toml` 三处保持一致）；改许可时三处一起改。
 - 大肥鱼形象是 **CC BY-NC-SA 4.0**：不得用于商业用途，再分发需署名并以相同方式共享；不得声称是 DeepSeek 官方。
 - 代码许可与素材许可是两回事：给代码选许可不能覆盖素材限制；商业化前必须先替换不可商用的立绘。
 
@@ -92,7 +92,7 @@ pnpm test
 pnpm build
 pnpm launcher:build:debug
 cargo test --manifest-path launcher/Cargo.toml
-cargo test --manifest-path web-console/src-tauri/Cargo.toml
+cargo test --manifest-path surfaces/web-console/src-tauri/Cargo.toml
 ```
 
 根目录脚本会转发到 `app/`。也可以进入 `app/` 直接执行同样的命令。
@@ -115,6 +115,8 @@ NODE_OPTIONS="--require <仓库绝对路径>/app/.kotana-dev/scripts/vitest-sand
 - 上下文策略：会话按滑动窗口裁剪并生成早前对话摘要，记忆检索查询使用「当前句 + 最近几轮」
 - 人格与主动关心由独立 workspace 包 `companion-presence/` 提供：领域模型、端口、用例与文件/渠道路由适配器；`app/` 只做装配与依赖注入
 - 人格可配置：`<dataDir>/persona.json` 持久化，CLI `/persona` 与值班台可直接修改，`updatePersona` 有真实调用方
+- 持续身份与独立人格（Stage 1 `Individual Core`）：`app/src/domain/individual.ts`、`ports/individual-store.ts`、`adapters/persistence/file-individual-store.ts` 与 `application/individual-service.ts` 落地 `IndividualIdentity`、`BirthRecord`、三套时间（现实/存在/实际活跃，含崩溃按心跳结算与暂停保护）、14 维三层人格（冻结先天 `baseline` / 缓变后天 `current` / 易逝 `transient`）、`ExpressionStyle`、审计 JSONL（`<dataDir>/individual/personality-audit.jsonl`）与可回滚机制；空目录默认全新诞生（未命名、零虚构经历、不预设与开发者关系，幂等写入首条出生记忆），检测到旧 `persona.json` 自动以 `legacy_imported` 兼容引导并保留原文件；旧「大肥鱼」保留为 `LEGACY_DAFEIYU_PERSONA` 兼容模板；`RuntimeState` 与 `IndividualState` 职责分离；普通对话不可直接覆写后天人格（来源门禁 + 证据必填 + 单次 ±0.03 / 7天累计 0.08 / 基线偏离 ±0.25 硬上限）；CLI 新增 `/individual`，控制面白名单新增 `individual.*`（回滚需 `confirm=true`），`data-backup` 纳入 `individual/` 目录，值班台未命名兜底改为 `"Kotana"`
+- 认知分级与预算网关（Stage 3 `Cognition Gateway`）：`packages/usage-metering` 新增 `BudgetService`、`<dataDir>/budget/config.json` 与按本地自然月独立持久化的 `<dataDir>/budget/ledger-YYYY-MM.jsonl`（默认月度上限 ¥100 / CNY、7 类参考配比、五段水位 `<60% / 60%~80% / 80%~90% / 90%~95% / ≥95% 或预计超 100%`、请求前同步临界区原子预留防并发超支、真实 `usage` 结算退差额、失败/缺 `usage` 保守保留、前置配置缺失 `released` 全额释放与跨月自动重置）；`app/src/domain/cognition.ts`、`ports/cognition-gateway.ts`、`application/cognition-gateway-service.ts` 落地 L0–L4 五级认知调度与 4 角色模型路由（`chat / lightweight / reasoning / vision`，支持 `<dataDir>/config.json` 的 `cognition.roles` 与环境变量覆写，不存凭据）；`createRuntime()` 保持同步签名，由 `CognitionGatewayService` 统一包裹主 `provider` 并与 `executionControlService` 暂停态联动（暂停后新增后台自主 API 调用 = 0，断网/超时记录诊断并抛出可读错误而不致主程序崩溃且绝不伪造认知结果）；控制面白名单新增 `budget.status`、`budget.config.get`、`budget.config.update`、`cognition.routing.get`、`cognition.routing.update`；`packages/data-backup` 纳入 `budget/` 目录；值班台「成本与用量」页展示月度水位、7 分项消耗并支持配置月上限、配比与角色模型映射
 - 主动关心：`<dataDir>/proactive.json` 保存开关与间隔，默认关闭；CLI `/proactive`、值班台与无头模式均可控；问候只投递一次，按「最近活跃渠道 → QQ → 桌宠气泡 → 值班台站内消息 → 系统通知」降级，并记录实际渠道与失败原因
 - 采集数据接入对话：`ActivityContextService` 把 butler 日报压成系统提示背景，并按天写入 `activity:<日期>` 记忆；CLI `/activity`
 - 语义检索默认使用 SiliconFlow `BAAI/bge-m3`（`KOTANA_EMBEDDING_*`），缺少 Key 时明确提示并降级主题词排序
@@ -169,8 +171,8 @@ NODE_OPTIONS="--require <仓库绝对路径>/app/.kotana-dev/scripts/vitest-sand
 - 会话策略：面向个人单用户场景，采用全局单一活动会话指针，不引入多端并发切换锁；只需保证 CLI 中消息落盘正确，且值班台能完整展示所有消息即可。
 - 值班台是独立工具：业务数据不读文件、不直接调用 collector/butler/software-scanner；数据由 Kotana 的 `WebConsoleService` 从 Runtime 端口提供，对话发送交给同一套共享消息处理，启停由 CLI `/web` 或启动器控制。设置中心与采集页只通过 Tauri 壳的 `launcher_request` 访问启动器，不直接读写 `config.json` 或凭据。
 - 工具的运行数据统一放在当前环境的数据目录：采集器实例数据为 `<dataDir>/collector`（启动器下开发环境即仓库根 `.kotana-dev/collector`，正式环境即 `<installDir>/data/collector`），工具源码与可执行文件不放进数据目录。
-- 个体诞生与人格模式（目标约定）：目标默认个体模式为**全新诞生模式**（初始未命名、先天大五人格 + 后天经历缓变成长、成熟通用知识但零虚构个人经历、不预设与开发者的关系）；旧「大肥鱼」人设保留作历史兼容模板（代码待 Stage 1 落地）。
-- 桌宠默认随 Kotana 启动；设置中心即时关闭只影响本次进程，不会阻止下次启动。被 Kotana 拉起的桌宠不再创建自己的系统托盘图标，托盘统一由 Kotana 管理。**目标约束已调整为**：桌宠是可选数字身体，支持 `desktop` / `headless` / `development` 模式，启动失败或异常时记录诊断并降级运行，不强制退出核心运行时（严格退出仅作可选兼容配置；代码待 Stage 0 落地）。
+- 个体诞生与人格模式（目标约定）：**已按 Stage 1（`Individual Core`）落地**——默认个体模式为**全新诞生模式**（初始未命名、先天大五人格 + 扩展倾向 + 后天经历缓变成长、成熟通用知识但零虚构个人经历、不预设与开发者的关系）；旧「大肥鱼」人设保留作历史兼容模板；检测到旧 `persona.json` 自动以 `legacy_imported` 兼容引导且不覆盖原文件。
+- 桌宠默认随 Kotana 启动（`headless` 模式跳过）；设置中心即时关闭只影响本次进程，不会阻止下次启动。被 Kotana 拉起的桌宠不再创建自己的系统托盘图标，托盘统一由 Kotana 管理。**已按 Stage 0（`LIF-001`）落地**：桌宠是可选数字身体，支持 `desktop` / `headless` / `development` 模式（`--mode` / `--headless` / `KOTANA_MODE`），启动失败或异常退出时默认记录诊断（`degraded` / `lastError`）并降级继续运行，不强制退出核心运行时（严格退出仅通过 `KOTANA_PET_STRICT_EXIT` 或 `pet.strictExit` 作为兼容配置保留）。
 - 桌宠源码与素材分离：surfaces/kotana-pet 不随仓库提交上游素材，默认通过 surfaces/kotana-pet/scripts/sync-skins.mjs 将 hunmer/aboutme-pets 形象同步到 gitignore 的 surfaces/kotana-pet/skins-upstream/；无可用素材时不拉起桌宠进程。代码遵循本项目 MIT 许可，第三方形象素材仍受 CC BY-NC-SA 4.0 非商用限制，详见 NOTICE.md 与 surfaces/kotana-pet/README.md。
 - 能力分工与派活路由：简单确定性动作（打开/关闭软件、跑简单命令行等）可由 Kotana 自己做；复杂任务（代码编辑、办公文档处理等）全部交由其他 agent（如 `dsh`、豆包等）执行，并按本机已安装软件与执行者能力动态调整；向第三方发消息属于不可执行动作，不再作为能力声明。桌面 GUI 操作不再内置，留待具备该能力的外部执行者承接。没有任何声明该能力且可真实调用的执行者时明确拒绝，不回退 dsh。岗位设置只用于展示，不再决定能力路由；软件清单随工单下发。真实调用目前覆盖 dsh、Claude Code、Antigravity、豆包。对于具有外部副作用或取消中的任务，在值班台发起重试前应进行二次确认。
 - dsh `0.2.2-rc.1` 不提供终止会话/任务的 API：`dsh headless` 一次只跑一个任务且没有控制通道，SDK/JSON-RPC 文档也明确没有 cancel 或 session-close。现有 `/stop`、值班台急停与 QQ 急停只能通过 `AbortSignal → DshHeadlessExecutor.onAbort → killTree` 结束 Kotana 自己拉起的 dsh 子进程树；不属于该进程的 dsh 会话无法从 Kotana 侧停止，只能由用户手动停止。

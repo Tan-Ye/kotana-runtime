@@ -10,6 +10,7 @@ import type {
   AgentResult,
   AgentTask,
 } from "../../ports/agent-executor.js";
+import { evaluateExecutionResult } from "./result-classification.js";
 
 /** dsh headless 执行器配置。 */
 export interface DshHeadlessExecutorOptions {
@@ -80,6 +81,7 @@ export class DshHeadlessExecutor implements AgentExecutor {
       let finalText = "";
       let reasonKind = "";
       let exitCode: number | null = null;
+      let childExited = false;
       let settled = false;
       let stderrTail = "";
 
@@ -97,14 +99,23 @@ export class DshHeadlessExecutor implements AgentExecutor {
         // 下属没给结论时，把 stderr 末尾带回来，避免「失败了但不知道为什么」。
         const text = finalText.trim() === "" ? stderrTail.trim().slice(-600) : finalText;
         const conclusion = firstLine(text);
+        const resultLayers = evaluateExecutionResult({
+          timedOut,
+          cancelled,
+          exitCode,
+          text,
+          acceptUnformattedOnCompleted: reasonKind === "completed",
+        });
         resolve({
-          outcome: classifyHeadlessResult({
-            timedOut,
-            cancelled,
-            text,
-            reasonKind,
-            exitCode,
-          }),
+          outcome: resultLayers.acceptance,
+          ...(cancelled
+            ? {
+                cancellationState: childExited
+                  ? "confirmed"
+                  : "termination-unconfirmed",
+              }
+            : {}),
+          resultLayers,
           text,
           events,
           exitCode,
@@ -128,6 +139,7 @@ export class DshHeadlessExecutor implements AgentExecutor {
 
       if (task.signal?.aborted === true) {
         cancelled = true;
+        childExited = true;
         finish();
         return;
       }
@@ -195,6 +207,7 @@ export class DshHeadlessExecutor implements AgentExecutor {
       });
 
       child.on("close", (code) => {
+        childExited = true;
         exitCode = code;
         finish();
       });
@@ -257,16 +270,13 @@ export function classifyHeadlessResult(input: {
   readonly reasonKind: string;
   readonly exitCode: number | null;
 }): AgentOutcome {
-  if (input.cancelled === true) return "cancelled";
-  if (input.timedOut) return "timed-out";
-
-  const firstLine = (input.text.split(/\r?\n/u)[0] ?? "").trim();
-  if (firstLine.startsWith("需要授权")) return "needs-approval";
-  if (firstLine.startsWith("未完成")) return "failed";
-  if (firstLine.startsWith("完成")) return "done";
-
-  if (input.reasonKind === "completed") return "done";
-  return "failed";
+  return evaluateExecutionResult({
+    timedOut: input.timedOut,
+    cancelled: input.cancelled === true,
+    exitCode: input.exitCode,
+    text: input.text,
+    acceptUnformattedOnCompleted: input.reasonKind === "completed",
+  }).acceptance;
 }
 
 /** 取回答的第一行非空文本，作为最终结论。 */

@@ -5,10 +5,15 @@ import type {
   ApprovalRespondResult,
   BackupInspectionView,
   BackupResultView,
+  BudgetConfigUpdateInput,
+  BudgetConfigView,
   CapabilitiesView,
   ChatSendResult,
   ClearPreviewView,
   ClearResultView,
+  CognitionGatewayStatusView,
+  CognitionModelRole,
+  CognitionRoutingView,
   CollectorStatus,
   DiagnosticsExportView,
   DiagnosticsPreviewView,
@@ -154,6 +159,18 @@ export interface RuntimeBridge {
   getUsagePricing(): Promise<UsagePricingView>;
   /** 保存模型单价配置。 */
   updateUsagePricing(input: UsagePricingUpdateInput): Promise<UsagePricingView>;
+  /** 读取月度预算水位、分项消耗与认知路由状态。 */
+  getBudgetStatus(): Promise<CognitionGatewayStatusView>;
+  /** 读取月度预算配置。 */
+  getBudgetConfig(): Promise<BudgetConfigView>;
+  /** 更新月度预算配置。 */
+  updateBudgetConfig(input: BudgetConfigUpdateInput): Promise<BudgetConfigView>;
+  /** 读取认知模型角色路由配置。 */
+  getCognitionRouting(): Promise<CognitionRoutingView>;
+  /** 更新认知模型角色路由配置。 */
+  updateCognitionRouting(
+    roles: Partial<Record<CognitionModelRole, string | null>>,
+  ): Promise<CognitionRoutingView>;
   /** 导出本地数据归档；传入口令时加密。 */
   createBackup(outputPath?: string, passphrase?: string): Promise<BackupResultView>;
   /** 检查归档完整性与版本兼容性；加密归档需要口令。 */
@@ -242,6 +259,11 @@ export function createRuntimeBridge(customInvoke?: TauriInvoke): RuntimeBridge {
     exportUsage: (days) => transport.exportUsage(days),
     getUsagePricing: () => transport.getUsagePricing(),
     updateUsagePricing: (input) => transport.updateUsagePricing(input),
+    getBudgetStatus: () => transport.getBudgetStatus(),
+    getBudgetConfig: () => transport.getBudgetConfig(),
+    updateBudgetConfig: (input) => transport.updateBudgetConfig(input),
+    getCognitionRouting: () => transport.getCognitionRouting(),
+    updateCognitionRouting: (roles) => transport.updateCognitionRouting(roles),
     createBackup: (outputPath, passphrase) =>
       transport.createBackup(outputPath, passphrase),
     inspectBackup: (archivePath, passphrase) =>

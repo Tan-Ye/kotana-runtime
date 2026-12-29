@@ -12,6 +12,7 @@ import {
   type ErrorView,
 } from "../domain/actionable-error.js";
 import type { BlockedActionDecision } from "../domain/risk-policy.js";
+import { CognitionGatewayError } from "../domain/cognition.js";
 
 export { isActionableError };
 
@@ -61,6 +62,48 @@ export function providerAuthFailedError(detail?: string): ActionableError {
     retryable: false,
     actions: [
       { kind: "open-view", view: "settings", label: "重新填写 API Key" },
+    ],
+    ...(detail === undefined ? {} : { detail: truncate(detail, 500) }),
+  };
+}
+
+/** 网络异常或超时导致的模型服务暂不可用。 */
+export function providerUnavailableError(detail?: string): ActionableError {
+  return {
+    code: "PROVIDER_UNAVAILABLE",
+    title: "模型服务暂时连接不上",
+    message: "网络异常或请求超时，这次没有拿到模型回复；主程序仍在运行，可以稍后重试。",
+    retryable: true,
+    actions: [
+      { kind: "open-view", view: "settings", label: "检查模型服务设置" },
+    ],
+    ...(detail === undefined ? {} : { detail: truncate(detail, 500) }),
+  };
+}
+
+/** 月度预算达到硬上限或预计超过 100%。 */
+export function budgetExhaustedError(detail?: string): ActionableError {
+  return {
+    code: "BUDGET_EXHAUSTED",
+    title: "本月模型预算已用完",
+    message: "已达到月度预算硬上限，新增付费模型请求已暂停；本地状态维护仍可继续。",
+    retryable: false,
+    actions: [
+      { kind: "open-view", view: "usage", label: "查看成本与用量" },
+    ],
+    ...(detail === undefined ? {} : { detail: truncate(detail, 500) }),
+  };
+}
+
+/** 月度预算进入收紧或仅保对话区间。 */
+export function budgetThrottledError(detail?: string): ActionableError {
+  return {
+    code: "BUDGET_THROTTLED",
+    title: "本月预算进入收紧区间",
+    message: "为守住月度预算上限，当前已暂缓非必要探索、多模态或后台自主推理。",
+    retryable: false,
+    actions: [
+      { kind: "open-view", view: "usage", label: "查看成本与用量" },
     ],
     ...(detail === undefined ? {} : { detail: truncate(detail, 500) }),
   };
@@ -327,6 +370,24 @@ export function toActionableError(
     return direct;
   }
 
+  if (error instanceof CognitionGatewayError) {
+    if (error.code === "BUDGET_EXHAUSTED") {
+      return budgetExhaustedError(error.message);
+    }
+    if (error.code === "BUDGET_THROTTLED") {
+      return budgetThrottledError(error.message);
+    }
+    if (error.code === "AUTONOMOUS_PAUSED") {
+      return {
+        code: "EXECUTION_FAILED",
+        title: "已暂停后台自主推理",
+        message: error.message,
+        retryable: false,
+        actions: [{ kind: "open-view", view: "chat", label: "回到对话" }],
+      };
+    }
+  }
+
   const message = error instanceof Error ? error.message : String(error);
 
   if (/缺少\s*api[ -]?key|api key 未配置|未配置 provider|provider.*missing/iu.test(message)) {
@@ -335,6 +396,10 @@ export function toActionableError(
 
   if (/401|403|unauthorized|forbidden/iu.test(message)) {
     return providerAuthFailedError(message);
+  }
+
+  if (/网络请求失败|fetch failed|econnrefused|econnreset|enotfound|etimedout/iu.test(message)) {
+    return providerUnavailableError(message);
   }
 
   if (/timed?\s*out|超时/iu.test(message)) {
@@ -440,6 +505,7 @@ const VIEW_LABELS: Readonly<Record<ErrorView, string>> = {
   orders: "工单页",
   chat: "对话页",
   collector: "采集页",
+  usage: "成本与用量",
 };
 
 /** 截断文本，避免错误对象把长输出带进日志或界面。 */

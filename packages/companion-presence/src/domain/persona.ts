@@ -64,6 +64,14 @@ export const DEFAULT_PERSONA: Persona = {
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
 
+/**
+ * 历史兼容模板：「大肥鱼」人设。
+ *
+ * 与 `DEFAULT_PERSONA` 指向同一对象，保留旧版人格配置与体验，
+ * 供个体核心在需要时作为显式兼容模板挂载，不作为全新诞生模式的默认身份。
+ */
+export const LEGACY_DAFEIYU_PERSONA: Persona = DEFAULT_PERSONA;
+
 /** 去掉首尾空白并把连续空行压成一个。 */
 function normalizeText(value: string): string {
   return value.trim().replace(/\n{3,}/g, "\n\n");

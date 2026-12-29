@@ -20,6 +20,11 @@ import {
 } from "../message/message-intent.js";
 import type { RuntimeComponents } from "../runtime/create-runtime.js";
 import {
+  PERSONALITY_TRAIT_KEYS,
+  PERSONALITY_TRAIT_LABELS,
+  formatSentenceLength,
+} from "../domain/individual.js";
+import {
   consumeRuntimeStream,
   formatAgentScan,
   formatDispatchRecord,
@@ -54,7 +59,8 @@ export type MessageHandlerRuntime = Pick<
   | "softwareScanner"
   | "dispatchService"
   | "executionControlService"
->;
+> &
+  Partial<Pick<RuntimeComponents, "individualService" | "experienceService">>;
 
 /** 处理一条输入所需的信息。 */
 export interface HandleMessageOptions {
@@ -250,6 +256,11 @@ async function dispatchMessage(
 
   if (line === "/persona" || line.startsWith("/persona ")) {
     await handlePersonaCommand(line, runtime, write);
+    return sessionId;
+  }
+
+  if (line === "/individual" || line.startsWith("/individual ")) {
+    await handleIndividualCommand(line, runtime, write);
     return sessionId;
   }
 
@@ -605,10 +616,60 @@ async function handleMemoryCommand(
   }
 
   if (subcommand === "add") {
-    const content = rest.slice("add".length).trim();
+    const rawArgs = rest.slice("add".length).trim();
+    const isLocalOnly = rawArgs.startsWith("--local-only ");
+    const content = isLocalOnly
+      ? rawArgs.slice("--local-only ".length).trim()
+      : rawArgs;
 
     if (!content) {
-      throw new Error("用法：/memory add <内容>");
+      throw new Error("用法：/memory add [--local-only] <内容>");
+    }
+
+    if (isLocalOnly) {
+      if (runtime.experienceService !== undefined) {
+        const recorded = await runtime.experienceService.recordExperience({
+          type: "note",
+          content,
+          channelSource: "cli",
+          subjectType: "owner",
+          source: "conversation",
+          privacy: "local_only",
+          verification: "confirmed",
+        });
+        write(
+          recorded.writeResult.action === "skipped"
+            ? `没有写入：${recorded.writeResult.reason ?? "相同内容已存在"}（${recorded.writeResult.memory.id}）\n`
+            : `已写入仅本地记忆：${recorded.writeResult.memory.id}\n`,
+        );
+        return;
+      }
+
+      const result = await runtime.memoryWriter.remember({
+        type: "note",
+        content,
+        source: "cli",
+        metadata: {
+          kotana: {
+            schemaVersion: 1,
+            subjectId: "owner",
+            subjectType: "owner",
+            source: "conversation",
+            confidence: 0.9,
+            importance: 0.6,
+            occurredAt: new Date().toISOString(),
+            evidenceIds: [],
+            privacy: "local_only",
+            verification: "confirmed",
+          },
+        },
+      });
+      write(
+        result.action === "skipped"
+          ? `没有写入：${result.reason ?? "相同内容已存在"}（${result.memory.id}）\n`
+          : `已写入仅本地记忆：${result.memory.id}\n`,
+      );
+      return;
     }
 
     const result = await runtime.memoryWriter.remember({
@@ -621,6 +682,100 @@ async function handleMemoryCommand(
         ? `没有写入：${result.reason ?? "相同内容已存在"}（${result.memory.id}）\n`
         : `已写入记忆：${result.memory.id}\n`,
     );
+    return;
+  }
+
+  if (subcommand === "conflicts") {
+    if (!runtime.experienceService) {
+      write("当前未启用经历冲突管理。\n");
+      return;
+    }
+    const conflicts = await runtime.experienceService.listConflicts();
+    if (conflicts.length === 0) {
+      write("当前没有待处理的冲突记忆。\n");
+      return;
+    }
+    for (const memory of conflicts) {
+      write(formatMemoryLine(memory));
+    }
+    return;
+  }
+
+  if (subcommand === "demote") {
+    if (!runtime.experienceService) {
+      throw new Error("当前未启用记忆权重管理");
+    }
+    const after = rest.slice("demote".length).trim();
+    const separator = after.search(/\s/u);
+    const id = separator < 0 ? after : after.slice(0, separator).trim();
+    const reason = separator < 0 ? undefined : after.slice(separator).trim();
+    requireArg(id, "/memory demote <id> [原因]");
+    const memory = await runtime.experienceService.demoteMemory({
+      memoryId: id,
+      ...(reason ? { reason } : {}),
+    });
+    write(`已降低记忆检索权重：${memory.id}\n`);
+    return;
+  }
+
+  if (subcommand === "summarize") {
+    if (!runtime.experienceService) {
+      throw new Error("当前未启用归档摘要功能");
+    }
+    const after = rest.slice("summarize".length).trim();
+    const separator = after.search(/\s/u);
+    const rawIds = separator < 0 ? after : after.slice(0, separator).trim();
+    const summaryContent =
+      separator < 0 ? undefined : after.slice(separator).trim();
+    const memoryIds = rawIds.split(",").map((item) => item.trim()).filter(Boolean);
+    if (memoryIds.length === 0) {
+      throw new Error("用法：/memory summarize <id1,id2,...> [摘要内容]");
+    }
+    const result = await runtime.experienceService.archiveWithSummary({
+      memoryIds,
+      ...(summaryContent ? { summaryContent } : {}),
+    });
+    write(
+      `已生成归档摘要：${result.summary.id}（已归档 ${result.archivedIds.length} 条原记忆）\n`,
+    );
+    return;
+  }
+
+  if (subcommand === "resolve") {
+    if (!runtime.experienceService) {
+      throw new Error("当前未启用经历冲突管理");
+    }
+    const parts = rest.slice("resolve".length).trim().split(/\s+/u);
+    const winnerId = parts[0]?.trim() ?? "";
+    const loserId = parts[1]?.trim() ?? "";
+    const reason = parts.slice(2).join(" ").trim();
+    if (!winnerId || !loserId) {
+      throw new Error("用法：/memory resolve <保留id> <替代id> [原因]");
+    }
+    const result = await runtime.experienceService.resolveConflict({
+      winnerId,
+      loserIds: [loserId],
+      ...(reason ? { reason } : {}),
+    });
+    write(
+      `已处理冲突：保留 ${result.winner.id}，归档替代 ${result.supersededIds.join("、")}\n`,
+    );
+    return;
+  }
+
+  if (subcommand === "privacy") {
+    if (!runtime.experienceService) {
+      throw new Error("当前未启用记忆隐私设置");
+    }
+    const [id, privacy] = rest.slice("privacy".length).trim().split(/\s+/u);
+    if (
+      !id ||
+      (privacy !== "public" && privacy !== "private" && privacy !== "local_only")
+    ) {
+      throw new Error("用法：/memory privacy <id> <public|private|local_only>");
+    }
+    const memory = await runtime.experienceService.setPrivacy(id, privacy);
+    write(`已更新记忆隐私级别：${memory.id} → ${privacy}\n`);
     return;
   }
 
@@ -737,17 +892,25 @@ async function handlePersonaCommand(
 
   if (!rest) {
     const persona = await runtime.personaService.get();
-    write(
-      [
-        `人格：${persona.name}`,
-        `介绍：${persona.summary}`,
-        "人设：",
-        persona.description,
-        `更新时间：${persona.updatedAt}`,
-        "",
-        "用法：/persona name <名称>、/persona summary <一句话>、/persona description <正文>、/persona reset",
-      ].join("\n") + "\n",
+    const lines = [
+      `人格：${persona.name}`,
+      `介绍：${persona.summary}`,
+      "人设：",
+      persona.description,
+      `更新时间：${persona.updatedAt}`,
+    ];
+    if (runtime.individualService) {
+      const snap = await runtime.individualService.getSnapshot();
+      lines.push(
+        `个体模式：${snap.state.identity.originMode}（ID：${snap.state.identity.individualId.slice(0, 8)}，名称：${snap.state.identity.name ?? "未命名"}）`,
+      );
+      lines.push("提示：summary/description 仅作兼容投影，不会覆写后天人格维度；更多操作请用 /individual。");
+    }
+    lines.push(
+      "",
+      "用法：/persona name <名称>、/persona summary <一句话>、/persona description <正文>、/persona reset",
     );
+    write(lines.join("\n") + "\n");
     return;
   }
 
@@ -781,7 +944,196 @@ async function handlePersonaCommand(
   }
 
   const persona = await runtime.personaService.update(input);
+  if (field === "summary" || field === "description") {
+    write(
+      `已保存兼容人格投影字段 ${field}（不影响先天基线与后天人格维度）；下一轮对话生效。\n`,
+    );
+    return;
+  }
   write(`已保存人格字段 ${field}；人格「${persona.name}」下一轮对话生效。\n`);
+}
+
+/** /individual：查看持续个体身份、三套时间、人格对比、模板切换与审计回滚。 */
+async function handleIndividualCommand(
+  line: string,
+  runtime: MessageHandlerRuntime,
+  write: (text: string) => void,
+): Promise<void> {
+  const service = runtime.individualService;
+  if (!service) {
+    write("当前运行环境未启用个体核心服务（Individual Core）。\n");
+    return;
+  }
+
+  const rest = line.slice("/individual".length).trim();
+
+  if (!rest) {
+    const { state, timeView } = await service.getSnapshot();
+    const traitLines = PERSONALITY_TRAIT_KEYS.map((key) => {
+      const base = state.personality.baseline[key];
+      const curr = state.personality.current[key];
+      const diff = curr - base;
+      const diffText =
+        Math.abs(diff) < 0.0001
+          ? ""
+          : `（${diff > 0 ? "+" : ""}${diff.toFixed(4)}）`;
+      return `  ${PERSONALITY_TRAIT_LABELS[key]}：先天 ${base.toFixed(4)} / 后天 ${curr.toFixed(4)}${diffText}`;
+    });
+    const lines = [
+      `个体 ID：${state.identity.individualId}`,
+      `名称：${state.identity.name ?? "未命名"}`,
+      `来源模式：${state.identity.originMode}`,
+      `出生时间：${state.birth.bornAt}（${state.birth.birthTimezone}）`,
+      `现实时间：${timeView.realNow}（${timeView.timezone}）`,
+      `存在时长：${formatIndividualDuration(timeView.existenceMs)}`,
+      `累计实际活跃时长：${formatIndividualDuration(timeView.activeMs)}${timeView.isActive ? "（计时中）" : "（已暂停/未计时）"}`,
+      `最近离线间隔：${formatIndividualDuration(timeView.lastOfflineGapMs)}`,
+      `表达风格：句长=${formatSentenceLength(state.expressionStyle.sentenceLength)}，称呼=${state.expressionStyle.preferredAddressing}，直接度=${state.expressionStyle.directness.toFixed(2)}，正式度=${state.expressionStyle.formality.toFixed(2)}，幽默=${state.expressionStyle.humorFrequency.toFixed(2)}，表情=${state.expressionStyle.emojiFrequency.toFixed(2)}`,
+      `人格维度（版本 r${state.revision}）：`,
+      ...traitLines,
+      "",
+      "用法：/individual name <名称|--clear> | /individual template <fresh|dafeiyu> | /individual style <字段> <值> | /individual audit [条数] | /individual rollback <changeId> [原因]",
+    ];
+    write(lines.join("\n") + "\n");
+    return;
+  }
+
+  const separator = rest.search(/\s/u);
+  const sub = separator < 0 ? rest : rest.slice(0, separator);
+  const arg = separator < 0 ? "" : rest.slice(separator).trim();
+
+  if (sub === "name") {
+    if (!arg) {
+      throw new Error("用法：/individual name <名称> 或 /individual name --clear");
+    }
+    const nextName = arg === "--clear" ? null : arg;
+    const state = await service.setName(nextName, "CLI 命名");
+    write(
+      state.identity.name === null
+        ? "已清除名称，当前恢复为未命名状态。\n"
+        : `已将个体名称设为「${state.identity.name}」。\n`,
+    );
+    return;
+  }
+
+  if (sub === "template") {
+    if (arg !== "fresh" && arg !== "dafeiyu") {
+      throw new Error("用法：/individual template <fresh|dafeiyu>");
+    }
+    const template = arg === "dafeiyu" ? "legacy_dafeiyu" : "fresh_birth";
+    const state = await service.applyTemplate(template);
+    write(
+      `已切换模板为 ${template}（individualId=${state.identity.individualId.slice(0, 8)} 与出生时间保持不变）。\n`,
+    );
+    return;
+  }
+
+  if (sub === "style") {
+    const fieldSep = arg.search(/\s/u);
+    if (fieldSep < 0) {
+      throw new Error(
+        "用法：/individual style <sentenceLength|directness|formality|humor|emoji|addressing> <值>",
+      );
+    }
+    const field = arg.slice(0, fieldSep);
+    const value = arg.slice(fieldSep).trim();
+    if (field === "sentenceLength") {
+      if (value !== "concise" && value !== "balanced" && value !== "elaborate") {
+        throw new Error("sentenceLength 只支持 concise、balanced 或 elaborate");
+      }
+      await service.updateExpressionStyle({ sentenceLength: value });
+    } else if (field === "addressing") {
+      await service.updateExpressionStyle({ preferredAddressing: value });
+    } else if (
+      field === "directness" ||
+      field === "formality" ||
+      field === "humor" ||
+      field === "emoji"
+    ) {
+      const numeric = Number(value);
+      if (!Number.isFinite(numeric)) {
+        throw new Error(`${field} 需要是 0 到 1 之间的数字`);
+      }
+      await service.updateExpressionStyle(
+        field === "directness"
+          ? { directness: numeric }
+          : field === "formality"
+            ? { formality: numeric }
+            : field === "humor"
+              ? { humorFrequency: numeric }
+              : { emojiFrequency: numeric },
+      );
+    } else {
+      throw new Error(
+        "style 只支持 sentenceLength、directness、formality、humor、emoji、addressing",
+      );
+    }
+    write(`已更新表达风格字段 ${field}。\n`);
+    return;
+  }
+
+  if (sub === "audit") {
+    const limit = arg ? Number.parseInt(arg, 10) : 10;
+    const records = await service.listPersonalityAudits({
+      limit: Number.isInteger(limit) && limit > 0 ? limit : 10,
+    });
+    if (records.length === 0) {
+      write("暂时没有后天人格变更或回滚审计记录。\n");
+      return;
+    }
+    const lines = records.map(
+      (record) =>
+        `- [${record.changeId.slice(0, 8)}] ${record.kind} r${record.revisionBefore}→r${record.revisionAfter} · ${record.occurredAt} · ${record.actor} · ${record.reason}`,
+    );
+    write(`人格变更审计（最近 ${records.length} 条）：\n${lines.join("\n")}\n`);
+    return;
+  }
+
+  if (sub === "rollback") {
+    const idSep = arg.search(/\s/u);
+    const targetId = idSep < 0 ? arg : arg.slice(0, idSep);
+    const reason = idSep < 0 ? "CLI 确认回滚" : arg.slice(idSep).trim();
+    if (!targetId) {
+      throw new Error("用法：/individual rollback <changeId> [原因]");
+    }
+    const all = await service.listPersonalityAudits();
+    const matched = all.find(
+      (item) => item.changeId === targetId || item.changeId.startsWith(targetId),
+    );
+    if (!matched) {
+      throw new Error(`未找到匹配的人格变更记录：${targetId}`);
+    }
+    const result = await service.rollbackPersonality({
+      targetChangeId: matched.changeId,
+      reason,
+    });
+    write(
+      `已回滚变更 ${matched.changeId.slice(0, 8)}，新审计记录 ${result.audit.changeId.slice(0, 8)}（当前版本 r${result.state.revision}）。\n`,
+    );
+    return;
+  }
+
+  throw new Error(
+    "用法：/individual [name|template|style|audit|rollback]",
+  );
+}
+
+/** 将毫秒时长格式化为紧凑中文。 */
+function formatIndividualDuration(ms: number): string {
+  const safeMs = Math.max(0, Math.floor(ms));
+  const totalSeconds = Math.floor(safeMs / 1000);
+  if (totalSeconds < 60) {
+    return `${totalSeconds} 秒`;
+  }
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const minutes = totalMinutes % 60;
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days} 天`);
+  if (hours > 0) parts.push(`${hours} 小时`);
+  if (minutes > 0 && days === 0) parts.push(`${minutes} 分钟`);
+  return parts.join(" ") || "0 分钟";
 }
 
 /** /activity：查看采集摘要并写入记忆。 */

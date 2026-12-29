@@ -72,6 +72,81 @@ export {
   type RuntimeState,
 } from "./domain/runtime-state.js";
 
+/** 导出持续个体核心（Individual Core）领域模型、端口、适配器与服务。 */
+export {
+  DEFAULT_FRESH_EXPRESSION_STYLE,
+  DEFAULT_SELF_AWARENESS,
+  IndividualDomainError,
+  LEGACY_DAFEIYU_EXPRESSION_STYLE,
+  MAX_COMPAT_DESCRIPTION_LENGTH,
+  MAX_COMPAT_SUMMARY_LENGTH,
+  MAX_INDIVIDUAL_NAME_LENGTH,
+  MAX_STYLE_PHRASES,
+  PERSONALITY_EVOLUTION_LIMITS,
+  PERSONALITY_TRAIT_KEYS,
+  PERSONALITY_TRAIT_LABELS,
+  applyIndividualTemplate,
+  applyPersonalityRollback,
+  computeIndividualTimeView,
+  createFreshIndividualState,
+  createLegacyDafeiyuOverlay,
+  createLegacyImportedIndividualState,
+  evaluatePersonalityEvolution,
+  formatSentenceLength,
+  generateBaselineTraits,
+  getActiveTransientState,
+  getSystemTimezone,
+  isExpressionStyle,
+  isIndividualState,
+  isPersonalityAuditRecord,
+  isPersonalityTraits,
+  normalizeIndividualTimestamp,
+  projectIndividualToPersona,
+  renameIndividual,
+  setTransientPersonalityState,
+  summarizePersonalityTraits,
+  updateIndividualExpressionStyle,
+  type BirthRecord,
+  type CreateFreshIndividualInput,
+  type CreateLegacyImportedIndividualInput,
+  type ExpressionStyle,
+  type IndividualErrorCode,
+  type IndividualIdentity,
+  type IndividualOriginMode,
+  type IndividualState,
+  type IndividualTemplateId,
+  type IndividualTimeView,
+  type IndividualTimeline,
+  type LegacyPersonaOverlay,
+  type NameChangeRecord,
+  type PersonalityAuditRecord,
+  type PersonalityEvolutionActor,
+  type PersonalityEvolutionProposal,
+  type PersonalityState,
+  type PersonalityTraitKey,
+  type PersonalityTraits,
+  type SelfAwareness,
+  type TransientPersonalityState,
+  type UpdateExpressionStyleInput,
+} from "./domain/individual.js";
+export type {
+  IndividualStateStore,
+  PersonalityAuditListOptions,
+  PersonalityAuditStore,
+} from "./ports/individual-store.js";
+export {
+  FileIndividualStateStore,
+  FilePersonalityAuditStore,
+  type FileIndividualStateStoreOptions,
+  type FilePersonalityAuditStoreOptions,
+} from "./adapters/persistence/file-individual-store.js";
+export {
+  IndividualBackedPersonaService,
+  IndividualService,
+  type IndividualServiceOptions,
+  type IndividualSnapshot,
+} from "./application/individual-service.js";
+
 /** 导出统一的时间解析工具函数。 */
 export { normalizeIsoTimestamp } from "./domain/time.js";
 
@@ -162,6 +237,46 @@ export {
   type RetrieveMemoriesOptions,
   type UpdateMemoryCommand,
 } from "persistent-memory";
+
+/** 导出 Stage 2 真实经历与主体隔离记忆（Experience Layer）。 */
+export {
+  DEFAULT_ARCHIVED_SUMMARY_WEIGHT,
+  DEFAULT_DEMOTED_WEIGHT,
+  EXPERIENCE_SCHEMA_VERSION,
+  createExperienceTopicConflictResolver,
+  filterOutboundMemories,
+  getExperienceScopeKey,
+  guardExperienceWrite,
+  hasExperienceMetadata,
+  isLocalOnlyMemory,
+  readExperienceMetadata,
+  stripLegacyFlag,
+  withExperienceMetadata,
+  type ExperienceConflictMeta,
+  type ExperienceForgettingMeta,
+  type ExperienceForgettingStage,
+  type ExperienceGuardResult,
+  type ExperienceMetadata,
+  type ExperiencePrivacy,
+  type ExperienceSource,
+  type ExperienceSubjectType,
+  type ExperienceVerification,
+  type ExperienceWriteInput,
+  type ResolvedExperienceMetadata,
+} from "./domain/experience.js";
+export {
+  computeExperienceScore,
+  createExperienceScoreAdjuster,
+  inferQuerySubjectHints,
+} from "./domain/experience-ranking.js";
+export {
+  ExperienceService,
+  type ArchiveWithSummaryResult,
+  type DemoteStaleResult,
+  type ExperienceServiceOptions,
+  type RecordExperienceInput,
+  type RecordExperienceResult,
+} from "./application/experience-service.js";
 
 /** 导出提示装配器；人格、模式、记忆、任务和技能都从这里进入上下文。 */
 export {

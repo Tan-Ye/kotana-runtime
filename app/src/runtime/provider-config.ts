@@ -1,5 +1,5 @@
 import type { ProviderConfig } from "../ports/provider-config.js";
-import type { ProviderSettings } from "./settings.js";
+import type { CognitionRoleKey, CognitionSettings, ProviderSettings } from "./settings.js";
 
 /** Provider 配置解析选项。 */
 export interface ProviderConfigOptions {
@@ -196,6 +196,40 @@ export function loadProviderConfig(
       DEFAULT_RATE_LIMIT_WINDOW_MS,
     ),
   });
+}
+
+/** 按角色解析认知模型映射，优先级：环境变量 > config.json > 默认主模型。 */
+export function resolveCognitionModelRouting(options: {
+  readonly defaultModel?: string;
+  readonly file?: CognitionSettings;
+  readonly env?: NodeJS.ProcessEnv;
+}): Readonly<Partial<Record<CognitionRoleKey, string>>> {
+  const env = options.env ?? process.env;
+  const envNames: Readonly<Record<CognitionRoleKey, string>> = {
+    chat: "KOTANA_MODEL_CHAT",
+    lightweight: "KOTANA_MODEL_LIGHTWEIGHT",
+    reasoning: "KOTANA_MODEL_REASONING",
+    vision: "KOTANA_MODEL_VISION",
+  };
+  const result: Partial<Record<CognitionRoleKey, string>> = {};
+  const roles: readonly CognitionRoleKey[] = [
+    "chat",
+    "lightweight",
+    "reasoning",
+    "vision",
+  ];
+
+  for (const role of roles) {
+    const model =
+      nonEmpty(env[envNames[role]]) ??
+      nonEmpty(options.file?.roles?.[role]?.model) ??
+      nonEmpty(options.defaultModel);
+    if (model !== undefined) {
+      result[role] = model;
+    }
+  }
+
+  return Object.freeze(result);
 }
 
 /** 解析正整数配置。 */

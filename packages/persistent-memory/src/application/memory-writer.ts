@@ -54,6 +54,28 @@ export interface MemoryCandidate {
  */
 export type NearDuplicateStrategy = "skip" | "merge" | "replace";
 
+/** 同主题键结论冲突时的处理决策。 */
+export type TopicConflictResolution =
+  | "replace"
+  | "skip"
+  | {
+      readonly action: "dispute";
+      readonly candidateMetadata?: Readonly<Record<string, unknown>>;
+      readonly updateExistingMetadata?: (
+        existing: Memory,
+        created: Memory,
+      ) => Readonly<Record<string, unknown>>;
+      readonly reason?: string;
+    }
+  | {
+      readonly action: "replace";
+      readonly updateArchivedMetadata?: (
+        existing: Memory,
+        created: Memory,
+      ) => Readonly<Record<string, unknown>>;
+      readonly reason?: string;
+    };
+
 /** 近似度查重与冲突检测配置。 */
 export interface NearDuplicateOptions {
   /** 是否启用近似度查重；传入本对象时默认 true。 */
@@ -68,6 +90,10 @@ export interface NearDuplicateOptions {
   readonly strategy?: NearDuplicateStrategy;
   /** 是否只在相同 `MemoryType` 内检测近似重复，默认 true。 */
   readonly sameTypeOnly?: boolean;
+  /** 可选：判断待写入候选是否允许送入外部嵌入接口（false 时仅做本地词项查重）。 */
+  readonly canEmbedCandidate?: (candidate: MemoryCandidate) => boolean;
+  /** 可选：判断已有活跃记忆是否允许送入外部嵌入接口。 */
+  readonly canEmbedMemory?: (memory: Memory) => boolean;
 }
 
 /** 创建记忆写入器所需的选项。 */
@@ -76,20 +102,33 @@ export interface MemoryWriterOptions {
   readonly memoryService: MemoryService;
   /** 可选近似度查重配置；未提供时保持精确去重 + 精确主题键覆盖。 */
   readonly nearDuplicate?: NearDuplicateOptions;
+  /** 可选作用域键提取器（如按主体隔离）：不同作用域的记忆互不覆盖/去重/合并。 */
+  readonly scopeKey?: (input: {
+    readonly metadata?: Readonly<Record<string, unknown>>;
+    readonly source?: MemorySource;
+  }) => string | undefined;
+  /** 可选同主题冲突策略：支持 replace（替代归档）、dispute（双边保留冲突）、skip。 */
+  readonly resolveTopicConflict?: (input: {
+    readonly candidate: MemoryCandidate;
+    readonly existing: readonly Memory[];
+    readonly now: string;
+  }) => TopicConflictResolution;
   /** 当前时间函数，用于过滤已过期记忆；测试时可注入固定时间。 */
   readonly now?: () => string;
 }
 
 /** 一次写入的结果。 */
 export interface MemoryWriteResult {
-  /** created 新写入、updated 覆盖旧结论、merged 合并近似记忆、skipped 重复跳过。 */
-  readonly action: "created" | "updated" | "merged" | "skipped";
+  /** created 新写入、updated 覆盖旧结论、merged 合并近似记忆、disputed 保留冲突、skipped 重复跳过。 */
+  readonly action: "created" | "updated" | "merged" | "disputed" | "skipped";
   /** 当前生效的记忆；跳过时是被判重的旧记忆。 */
   readonly memory: Memory;
-  /** 跳过、合并或替换原因，便于调用方记录日志。 */
+  /** 跳过、合并、冲突保留或替换原因，便于调用方记录日志。 */
   readonly reason?: string;
   /** 被替代的旧记忆 ID（仅在 updated 时存在）。 */
   readonly supersededMemoryId?: string;
+  /** 被标记冲突的旧记忆 ID 列表（仅在 disputed 时存在）。 */
+  readonly disputedMemoryIds?: readonly string[];
   /** 命中的近似度分数（仅在近似度查重命中时存在）。 */
   readonly similarity?: number;
 }
@@ -145,12 +184,18 @@ interface NearDuplicateMatch {
 export class MemoryWriter {
   private readonly memoryService: MemoryService;
   private readonly nearDuplicate: NearDuplicateOptions | undefined;
+  private readonly scopeKey: MemoryWriterOptions["scopeKey"];
+  private readonly resolveTopicConflict:
+    | MemoryWriterOptions["resolveTopicConflict"]
+    | undefined;
   private readonly now: () => string;
 
   /** 创建写入器。 */
   constructor(options: MemoryWriterOptions) {
     this.memoryService = options.memoryService;
     this.nearDuplicate = validateNearDuplicateOptions(options.nearDuplicate);
+    this.scopeKey = options.scopeKey;
+    this.resolveTopicConflict = options.resolveTopicConflict;
     this.now = options.now ?? (() => new Date().toISOString());
   }
 
@@ -167,12 +212,19 @@ export class MemoryWriter {
       const topicKey = resolveCandidateTopicKey(candidate);
       const referenceTime = this.now();
       const allActive = await this.memoryService.list({ status: "active" });
-      const active = allActive.filter(
+      const activeNonExpired = allActive.filter(
         (memory) => !isMemoryExpired(memory, referenceTime),
       );
+      const candidateScope = this.scopeKey?.(candidate);
+      const active =
+        this.scopeKey === undefined
+          ? activeNonExpired
+          : activeNonExpired.filter(
+              (memory) => this.scopeKey!(memory) === candidateScope,
+            );
       const normalized = normalizeContent(content);
 
-      // 1. 同主题键精确演化：保持单主题最新结论，建立 supersedes / supersededBy 链。
+      // 1. 同主题键精确演化：保持单主题最新结论，支持 replace 或双边保留 dispute。
       if (topicKey !== undefined) {
         const existingByKey = active
           .filter((memory) => readMemoryTopicKey(memory) === topicKey)
@@ -192,12 +244,53 @@ export class MemoryWriter {
             };
           }
 
+          const resolution: TopicConflictResolution =
+            this.resolveTopicConflict?.({
+              candidate,
+              existing: existingByKey,
+              now: referenceTime,
+            }) ?? "replace";
+
+          if (resolution === "skip") {
+            return {
+              action: "skipped",
+              memory: latest,
+              reason: "同主题冲突策略保留已有结论",
+            };
+          }
+
+          if (typeof resolution === "object" && resolution.action === "dispute") {
+            return this.recordDisputedMemory({
+              candidate,
+              type,
+              topicKey,
+              content,
+              existing: existingByKey,
+              ...(resolution.candidateMetadata === undefined
+                ? {}
+                : { candidateMetadata: resolution.candidateMetadata }),
+              ...(resolution.updateExistingMetadata === undefined
+                ? {}
+                : { updateExistingMetadata: resolution.updateExistingMetadata }),
+              ...(resolution.reason === undefined
+                ? {}
+                : { reason: resolution.reason }),
+            });
+          }
+
           return this.replaceMemories({
             candidate,
             type,
             topicKey,
             content,
             existing: existingByKey,
+            ...(typeof resolution === "object" &&
+            resolution.updateArchivedMetadata !== undefined
+              ? { updateArchivedMetadata: resolution.updateArchivedMetadata }
+              : {}),
+            ...(typeof resolution === "object" && resolution.reason !== undefined
+              ? { reason: resolution.reason }
+              : {}),
           });
         }
       }
@@ -220,6 +313,7 @@ export class MemoryWriter {
       // 3. 可选近似度查重（本地词项 + 可选语义嵌入）。
       if (this.nearDuplicate !== undefined && this.nearDuplicate.enabled !== false) {
         const nearMatch = await findNearDuplicate(
+          candidate,
           content,
           type,
           active,
@@ -306,6 +400,53 @@ export class MemoryWriter {
   }
 
   /**
+   * 写入新记忆但不归档旧记忆，双边保留并标记冲突元数据。
+   */
+  private async recordDisputedMemory(input: {
+    readonly candidate: MemoryCandidate;
+    readonly type: MemoryType;
+    readonly topicKey: string;
+    readonly content: string;
+    readonly existing: readonly Memory[];
+    readonly candidateMetadata?: Readonly<Record<string, unknown>>;
+    readonly updateExistingMetadata?: (
+      existing: Memory,
+      created: Memory,
+    ) => Readonly<Record<string, unknown>>;
+    readonly reason?: string;
+  }): Promise<MemoryWriteResult> {
+    const createInput = toCreateInput(
+      input.candidate,
+      input.type,
+      input.topicKey,
+      input.content,
+    );
+    const created = await this.memoryService.create({
+      ...createInput,
+      metadata: {
+        ...(createInput.metadata ?? {}),
+        ...(input.candidateMetadata ?? {}),
+      },
+    });
+
+    if (input.updateExistingMetadata !== undefined) {
+      for (const oldMemory of input.existing) {
+        const nextMetadata = input.updateExistingMetadata(oldMemory, created);
+        await this.memoryService.update(oldMemory.id, {
+          metadata: nextMetadata,
+        });
+      }
+    }
+
+    return {
+      action: "disputed",
+      memory: created,
+      disputedMemoryIds: input.existing.map((memory) => memory.id),
+      ...(input.reason === undefined ? {} : { reason: input.reason }),
+    };
+  }
+
+  /**
    * 写入新记忆并归档旧记忆，建立双向替代链。
    *
    * 顺序为「先创建新记忆 → 再归档旧记忆并写入 `supersededBy`」：
@@ -318,6 +459,10 @@ export class MemoryWriter {
     readonly topicKey: string | undefined;
     readonly content: string;
     readonly existing: readonly Memory[];
+    readonly updateArchivedMetadata?: (
+      existing: Memory,
+      created: Memory,
+    ) => Readonly<Record<string, unknown>>;
     readonly reason?: string;
     readonly similarity?: number;
   }): Promise<MemoryWriteResult> {
@@ -342,6 +487,12 @@ export class MemoryWriter {
 
     for (const oldMemory of input.existing) {
       try {
+        if (input.updateArchivedMetadata !== undefined) {
+          const nextMetadata = input.updateArchivedMetadata(oldMemory, created);
+          await this.memoryService.update(oldMemory.id, {
+            metadata: nextMetadata,
+          });
+        }
         await this.memoryService.archive(oldMemory.id, {
           supersededBy: created.id,
         });
@@ -407,6 +558,7 @@ function validateNearDuplicateOptions(
 
 /** 在活跃记忆中查找最高分的近似条目（先本地词项，未命中且配置嵌入时再测语义）。 */
 async function findNearDuplicate(
+  candidate: MemoryCandidate,
   content: string,
   type: MemoryType,
   active: readonly Memory[],
@@ -450,11 +602,28 @@ async function findNearDuplicate(
     return undefined;
   }
 
+  // 隐私硬拦截：不允许外发嵌入的候选或已有记忆绝不送入远程 embedding.embed()。
+  if (
+    options.canEmbedCandidate !== undefined &&
+    !options.canEmbedCandidate(candidate)
+  ) {
+    return undefined;
+  }
+
+  const embeddable =
+    options.canEmbedMemory === undefined
+      ? candidates
+      : candidates.filter((memory) => options.canEmbedMemory!(memory));
+
+  if (embeddable.length === 0) {
+    return undefined;
+  }
+
   const semanticThreshold =
     options.semanticThreshold ?? DEFAULT_SEMANTIC_THRESHOLD;
 
   try {
-    const inputs = [content, ...candidates.map((memory) => memory.content)];
+    const inputs = [content, ...embeddable.map((memory) => memory.content)];
     const vectors = await options.embedding.embed({ inputs });
     if (vectors.length !== inputs.length) {
       return undefined;
@@ -463,7 +632,7 @@ async function findNearDuplicate(
     const queryVector = vectors[0] ?? [];
     let bestSemantic: NearDuplicateMatch | undefined;
 
-    for (let index = 0; index < candidates.length; index += 1) {
+    for (let index = 0; index < embeddable.length; index += 1) {
       const vector = vectors[index + 1];
       if (!vector || vector.length === 0) {
         continue;
@@ -475,7 +644,7 @@ async function findNearDuplicate(
         (bestSemantic === undefined || similarity > bestSemantic.similarity)
       ) {
         bestSemantic = {
-          memory: candidates[index]!,
+          memory: embeddable[index]!,
           similarity: round(similarity, 4),
           method: "semantic",
         };

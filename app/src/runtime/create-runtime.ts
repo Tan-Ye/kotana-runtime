@@ -24,7 +24,12 @@ import { FileBlockedActionAudit } from "../adapters/persistence/file-blocked-act
 import { FileControlAudit } from "../adapters/persistence/file-control-audit.js";
 import { FileOnboardingStateStore } from "../adapters/persistence/file-onboarding-state-store.js";
 import { FileRuntimeStateStore } from "../adapters/persistence/file-runtime-state-store.js";
+import {
+  FileIndividualStateStore,
+  FilePersonalityAuditStore,
+} from "../adapters/persistence/file-individual-store.js";
 import { FileSessionStore } from "../adapters/persistence/file-session-store.js";
+import { COMPANION_SESSION_ID } from "../domain/session.js";
 import { ProviderProactiveMessageModel } from "../adapters/companion/provider-proactive-model.js";
 import {
   FilePersonaStore,
@@ -53,9 +58,11 @@ import { ExecutionPausedError } from "../domain/execution-control.js";
 import { DeepSeekProvider } from "../adapters/providers/deepseek-provider.js";
 import { OpenAICompatibleProvider } from "../adapters/providers/openai-compatible-provider.js";
 import { FakeProvider } from "../adapters/providers/fake-provider.js";
-import { MeteredProvider } from "../adapters/usage/metered-provider.js";
-import { UsageService } from "usage-metering";
+import { CognitionGatewayService } from "../application/cognition-gateway-service.js";
+import { BudgetService, UsageService } from "usage-metering";
 import {
+  FileBudgetConfigStore,
+  FileBudgetLedgerStore,
   FilePricingStore,
   FileUsageStore,
 } from "usage-metering/adapters";
@@ -82,6 +89,10 @@ import { ApprovalService } from "../application/approval-service.js";
 import { OnboardingService } from "../application/onboarding-service.js";
 import { RuntimeService } from "../application/runtime-service.js";
 import {
+  IndividualBackedPersonaService,
+  IndividualService,
+} from "../application/individual-service.js";
+import {
   ConversationContextService,
   ProviderConversationSummarizer,
   type ConversationSummarizer,
@@ -90,6 +101,13 @@ import {
   MemoryCaptureService,
   ModelMemoryExtractor,
 } from "../application/memory-capture-service.js";
+import { ExperienceService } from "../application/experience-service.js";
+import {
+  createExperienceTopicConflictResolver,
+  getExperienceScopeKey,
+  isLocalOnlyMemory,
+} from "../domain/experience.js";
+import { createExperienceScoreAdjuster } from "../domain/experience-ranking.js";
 import { ActivityContextService } from "../application/activity-context-service.js";
 
 
@@ -134,6 +152,7 @@ import {
   SiliconFlowEmbeddingProvider,
 } from "persistent-memory/adapters";
 import type { Provider } from "../ports/provider.js";
+import type { CognitionGateway } from "../ports/cognition-gateway.js";
 import type { AgentExecutor } from "../ports/agent-executor.js";
 import type { AgentRoleStore } from "../ports/agent-role-store.js";
 import type { HostActionExecutor } from "../ports/host-action-executor.js";
@@ -142,6 +161,10 @@ import type { ActiveSessionStore } from "../ports/active-session-store.js";
 import type { ApprovalStore } from "../ports/approval-store.js";
 import type { ProviderConfig } from "../ports/provider-config.js";
 import type { RunLogger } from "../ports/run-logger.js";
+import type {
+  IndividualStateStore,
+  PersonalityAuditStore,
+} from "../ports/individual-store.js";
 import type { RuntimeStateStore } from "../ports/runtime-state-store.js";
 import type { SessionStore } from "../ports/session-store.js";
 import { ControlPlaneService } from "../control-plane/control-plane-service.js";
@@ -153,8 +176,16 @@ import {
   redactMemoryTextForEmbedding,
   type EmbeddingConfig,
 } from "./embedding-config.js";
-import { loadProviderConfig, validateProviderConfig } from "./provider-config.js";
-import { loadProviderSettings } from "./settings.js";
+import {
+  loadProviderConfig,
+  resolveCognitionModelRouting,
+  validateProviderConfig,
+} from "./provider-config.js";
+import {
+  loadCognitionSettings,
+  loadProviderSettings,
+  saveCognitionSettings,
+} from "./settings.js";
 import { resolveToolPaths, type ToolPaths } from "./tool-paths.js";
 
 /** Runtime 组装入口的可选依赖。 */
@@ -187,8 +218,14 @@ export interface CreateRuntimeOptions {
   readonly runLogger?: RunLogger;
   /** 提示装配器；未提供时使用本地默认实现。 */
   readonly promptAssembler?: PromptAssembler;
-  /** 人格服务；未提供时使用 `<dataDir>/persona.json`。 */
+  /** 人格服务；未提供时使用个体核心驱动的兼容适配器。 */
   readonly personaService?: PersonaService;
+  /** 个体核心状态存储；未提供时使用 `<dataDir>/individual/state.json`。 */
+  readonly individualStateStore?: IndividualStateStore;
+  /** 人格变更审计存储；未提供时使用 `<dataDir>/individual/personality-audit.jsonl`。 */
+  readonly personalityAuditStore?: PersonalityAuditStore;
+  /** 个体核心服务；未提供时自动组装。 */
+  readonly individualService?: IndividualService;
   /** 会话上下文窗口与摘要服务；未提供时使用默认窗口。 */
   readonly conversationContext?: ConversationContextService;
   /** 对话摘要器；未提供时用当前 Provider 生成。 */
@@ -232,6 +269,10 @@ export interface CreateRuntimeOptions {
   readonly watchService?: WatchService;
   /** 用量计量服务；未提供时写入 `<dataDir>/usage` 与 `usage-pricing.json`。 */
   readonly usageService?: UsageService;
+  /** 月度预算与原子预留服务；未提供时写入 `<dataDir>/budget`。 */
+  readonly budgetService?: BudgetService;
+  /** 认知分级与预算网关；未提供时自动组装并包裹主 Provider。 */
+  readonly cognitionGateway?: CognitionGateway;
   /** 审批审计存储；未提供时写入 `<dataDir>/approvals`。 */
   readonly approvalStore?: ApprovalStore;
   /** 统一审批服务；未提供时按 approvalStore 组装。 */
@@ -266,6 +307,10 @@ export interface RuntimeComponents {
   readonly providerConfig: ProviderConfig;
   /** 模型调用与派活的用量计量、聚合与导出。 */
   readonly usageService: UsageService;
+  /** 月度预算硬控与原子并发预留服务。 */
+  readonly budgetService: BudgetService;
+  /** 认知分级与预算网关（L0–L4 调度、预留结算与模型角色路由）。 */
+  readonly cognitionGateway: CognitionGateway;
   /** 会话存储。 */
   readonly sessionStore: SessionStore;
   /** 会话应用服务。 */
@@ -278,10 +323,14 @@ export interface RuntimeComponents {
   readonly memoryService: MemoryService;
   /** 带去重与覆盖策略的记忆写入器。 */
   readonly memoryWriter: MemoryWriter;
+  /** 经历治理服务：主体隔离、真伪门禁、冲突保留与三级遗忘。 */
+  readonly experienceService: ExperienceService;
   /** 从对话、会话收尾和派活结果抽取记忆。 */
   readonly memoryCapture: MemoryCaptureService;
   /** 人格服务；系统提示与主动关心共用。 */
   readonly personaService: PersonaService;
+  /** 个体核心服务；持续身份、三套时间与三层人格的唯一权威写入者。 */
+  readonly individualService: IndividualService;
   /** 会话滑动窗口与摘要。 */
   readonly conversationContext: ConversationContextService;
   /** 采集数据变成的对话上下文与记忆。 */
@@ -455,6 +504,17 @@ export function createRuntime(
     stateStore: runtimeStateStore,
     ...(now ? { now } : {}),
   });
+  // 全局急停状态先于认知网关创建（FileExecutionControlStore.load 为同步读取），
+  // 确保暂停态与后台自主 API 调用拦截实时联动。
+  const executionControlService =
+    options.executionControlService ??
+    new ExecutionControlService({
+      store: new FileExecutionControlStore({
+        dataDir: config.dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      ...(now ? { now } : {}),
+    });
   // 无论配置来自环境变量还是设置面板，都在 Runtime 边界统一校验并复制。
   // 设置文件只提供非敏感字段；认证密钥仍从环境变量读取，不落盘。
   const providerConfig = validateProviderConfig(
@@ -473,12 +533,55 @@ export function createRuntime(
         writeQueue: fileWriteQueue,
       }),
     });
-  // 所有模型调用都经过计量包装；usage 缺失时由 usage-metering 明确记 unknown。
-  const provider = new MeteredProvider({
-    provider: options.provider ?? createConfiguredProvider(providerConfig),
-    recorder: usageService,
-    ...(providerConfig.model ? { model: providerConfig.model } : {}),
+  const budgetService =
+    options.budgetService ??
+    new BudgetService({
+      configStore: new FileBudgetConfigStore({
+        dataDir: config.dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      ledgerStore: new FileBudgetLedgerStore({
+        dataDir: config.dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      pricingLoader: () => usageService.getPricing(),
+      ...(now ? { now } : {}),
+    });
+  const cognitionSettings = loadCognitionSettings(config.dataDir);
+  const resolvedRoleRouting = resolveCognitionModelRouting({
+    ...(providerConfig.model === undefined
+      ? {}
+      : { defaultModel: providerConfig.model }),
+    file: cognitionSettings,
   });
+  const explicitRoleRouting: Partial<
+    Record<"chat" | "lightweight" | "reasoning" | "vision", string>
+  > = {};
+  for (const role of ["chat", "lightweight", "reasoning", "vision"] as const) {
+    const candidate = resolvedRoleRouting[role];
+    if (candidate !== undefined && candidate !== providerConfig.model) {
+      explicitRoleRouting[role] = candidate;
+    }
+  }
+  // 所有模型调用统一经过认知分级与预算网关：完成 L0–L4 识别、暂停态拦截、
+  // 请求前原子额度预留、真实/保守结算与用量明细落盘。
+  const cognitionGateway =
+    options.cognitionGateway ??
+    new CognitionGatewayService({
+      provider: options.provider ?? createConfiguredProvider(providerConfig),
+      ...(providerConfig.model === undefined
+        ? {}
+        : { defaultModel: providerConfig.model }),
+      configuredRoles: explicitRoleRouting,
+      saveRouting: async (roles) => {
+        await saveCognitionSettings(config.dataDir, { roles });
+      },
+      budgetService,
+      usageRecorder: usageService,
+      isPaused: () => executionControlService.isPaused(),
+      ...(now ? { now } : {}),
+    });
+  const provider: Provider = cognitionGateway;
 
   // 2. 长期记忆、外发脱敏嵌入、近似查重与命令执行。
   const memory = assembleMemorySystem({
@@ -528,6 +631,7 @@ export function createRuntime(
     runLogger,
     tooling,
     usageService,
+    executionControlService,
     proactiveDelivery: companion.proactiveDelivery,
     taskNotifier: companion.taskNotifier,
     onWatchChange: emitWatchChange,
@@ -559,6 +663,7 @@ export function createRuntime(
     runLogger,
     providerConfig,
     stewardService: execution.stewardService,
+    individualService: companion.individualService,
   });
 
   return {
@@ -567,14 +672,18 @@ export function createRuntime(
     provider,
     providerConfig,
     usageService,
+    budgetService,
+    cognitionGateway,
     sessionStore,
     sessionService,
     runtimeStateStore,
     memoryStore: memory.memoryStore,
     memoryService: memory.memoryService,
     memoryWriter: memory.memoryWriter,
+    experienceService: memory.experienceService,
     memoryCapture: companion.memoryCapture,
     personaService: companion.personaService,
+    individualService: companion.individualService,
     conversationContext: companion.conversationContext,
     activityContext: companion.activityContext,
     proactiveService: companion.proactiveService,
@@ -656,38 +765,70 @@ function assembleMemorySystem(input: {
     embeddingConfig,
     redactBeforeEmbed,
   );
+  const experienceScoreAdjuster = createExperienceScoreAdjuster();
+  const fileEmbeddingCache = embeddingProvider
+    ? new FileEmbeddingCache({
+        dataDir,
+        writeQueue: fileWriteQueue,
+      })
+    : undefined;
   const memoryWriter = new MemoryWriter({
     memoryService,
+    scopeKey: getExperienceScopeKey,
+    resolveTopicConflict: createExperienceTopicConflictResolver(now),
     nearDuplicate: options.memoryNearDuplicate ?? {
       enabled: true,
       strategy: "merge",
+      canEmbedCandidate: (candidate) => !isLocalOnlyMemory(candidate),
+      canEmbedMemory: (memory) => !isLocalOnlyMemory(memory),
       ...(embeddingProvider === undefined
         ? {}
         : { embedding: embeddingProvider }),
     },
     ...(now ? { now } : {}),
   });
-  const memoryRanker =
-    options.memoryRanker ??
-    createMemoryRanker(
-      embeddingProvider,
-      dataDir,
-      fileWriteQueue,
-      redactBeforeEmbed,
-      now,
-    );
+  const rankerBundle = createMemoryRanker(
+    embeddingProvider,
+    fileEmbeddingCache,
+    redactBeforeEmbed,
+    experienceScoreAdjuster,
+    now,
+  );
+  const memoryRanker = options.memoryRanker ?? rankerBundle.ranker;
+  const fallbackRanker = new TopicMemoryRanker({
+    excludeMemory: isLocalOnlyMemory,
+    scoreAdjuster: experienceScoreAdjuster,
+    ...(now ? { now } : {}),
+  });
   const memoryRetriever =
     options.memoryRetriever ??
     new MemoryRetriever({
       memoryStore,
       ranker: memoryRanker,
+      fallbackRanker,
+      excludeMemory: isLocalOnlyMemory,
       ...(now ? { now } : {}),
     });
+  const experienceService = new ExperienceService({
+    memoryService,
+    memoryWriter,
+    ...(fileEmbeddingCache === undefined
+      ? {}
+      : { embeddingCache: fileEmbeddingCache }),
+    ...(rankerBundle.embeddingRanker === undefined
+      ? {}
+      : {
+          invalidateEmbedding: (memoryId: string) =>
+            rankerBundle.embeddingRanker?.invalidate(memoryId),
+        }),
+    ...(now ? { now } : {}),
+  });
 
   return {
     memoryStore,
     memoryService,
     memoryWriter,
+    experienceService,
     memoryRanker,
     memoryRetriever,
     embeddingConfig,
@@ -831,15 +972,35 @@ function assembleCompanionSystem(input: {
     now,
   } = input;
 
-  const personaService =
-    options.personaService ??
-    new PersonaService({
-      store: new FilePersonaStore({
-        dataDir,
-        writeQueue: fileWriteQueue,
-      }),
+  const legacyPersonaStore = new FilePersonaStore({
+    dataDir,
+    writeQueue: fileWriteQueue,
+  });
+  const individualService =
+    options.individualService ??
+    new IndividualService({
+      stateStore:
+        options.individualStateStore ??
+        new FileIndividualStateStore({
+          dataDir,
+          writeQueue: fileWriteQueue,
+        }),
+      auditStore:
+        options.personalityAuditStore ??
+        new FilePersonalityAuditStore({
+          dataDir,
+          writeQueue: fileWriteQueue,
+        }),
+      legacyPersonaLoader: () => legacyPersonaStore.loadRaw(),
+      memoryService: memory.memoryService,
       ...(now ? { now } : {}),
     });
+  const useCustomPersona = options.personaService !== undefined;
+  const personaService =
+    options.personaService ??
+    (new IndividualBackedPersonaService(
+      individualService,
+    ) as unknown as PersonaService);
   const conversationContext =
     options.conversationContext ??
     new ConversationContextService(now ? { now } : {});
@@ -878,6 +1039,7 @@ function assembleCompanionSystem(input: {
     memoryRetriever: memory.memoryRetriever,
     promptAssembler: options.promptAssembler ?? new LocalPromptAssembler(),
     personaService,
+    ...(useCustomPersona ? {} : { individualReader: individualService }),
     conversationContext,
     conversationSummarizer,
     memoryCapture,
@@ -914,6 +1076,7 @@ function assembleCompanionSystem(input: {
 
   return {
     personaService,
+    individualService,
     conversationContext,
     memoryCapture,
     activityContext,
@@ -932,6 +1095,7 @@ function assembleSafetyAndExecution(input: {
   readonly runLogger: RunLogger;
   readonly tooling: ReturnType<typeof assembleToolingAndCapabilities>;
   readonly usageService: UsageService;
+  readonly executionControlService: ExecutionControlService;
   readonly proactiveDelivery: ProactiveDeliveryService;
   readonly taskNotifier: TaskResultNotifier;
   readonly onWatchChange: () => void;
@@ -945,6 +1109,7 @@ function assembleSafetyAndExecution(input: {
     runLogger,
     tooling,
     usageService,
+    executionControlService,
     proactiveDelivery,
     taskNotifier,
     onWatchChange,
@@ -967,16 +1132,6 @@ function assembleSafetyAndExecution(input: {
     audit: blockedActionAudit,
     ...(now ? { now } : {}),
   });
-  // 急停状态先于任务服务组装：桌面任务与派活都要读取它来拒绝新任务。
-  const executionControlService =
-    options.executionControlService ??
-    new ExecutionControlService({
-      store: new FileExecutionControlStore({
-        dataDir,
-        writeQueue: fileWriteQueue,
-      }),
-      ...(now ? { now } : {}),
-    });
   // 管家只负责派活和验收；工作目录显式给出，避免下属跑到别的地方。
   // dsh 用自己的流式执行器；Claude Code、Antigravity、豆包走 agent-scanner 的真实调用。
   // 所有执行器都显式注册；未注册的 agent 不会静默回退到 dsh。
@@ -1152,12 +1307,19 @@ function assembleOperationsServices(input: {
         existsSync(
           path.join(config.dataDir, "channels", "qq", "credentials.json"),
         ),
-      firstChatDone: async () =>
-        (await sessionStore.list()).some(
-          (session) =>
-            session.messages.some((message) => message.role === "user") &&
-            session.messages.some((message) => message.role === "assistant"),
-        ),
+      firstChatDone: async () => {
+        const hasBothRoles = (session: {
+          readonly messages: readonly { readonly role: string }[];
+        }): boolean =>
+          session.messages.some((message) => message.role === "user") &&
+          session.messages.some((message) => message.role === "assistant");
+        // 优先直读固定 ID 伴侣会话，避免首屏探测被无关历史会话文件阻塞或拖垮。
+        const companion = await sessionStore.get(COMPANION_SESSION_ID);
+        if (companion !== null && hasBothRoles(companion)) {
+          return true;
+        }
+        return (await sessionStore.list()).some(hasBothRoles);
+      },
       ...(now ? { now } : {}),
     });
   const appVersion = process.env.KOTANA_VERSION?.trim() || "0.1.0";
@@ -1491,34 +1653,49 @@ function createEmbeddingProvider(
  * 创建默认记忆排序器。
  *
  * 配置了嵌入检索就用「语义（带本地派生向量缓存与外发脱敏）+ 主题词」混合排序，
- * 否则退回本地主题词排序；两者都实现 MemoryRanker，上层与界面无感知。
+ * 否则退回本地主题词排序；两者均注入 `local_only` 硬排除与综合评分调整器。
  */
 function createMemoryRanker(
   embeddingProvider: EmbeddingProvider | undefined,
-  dataDir: string,
-  writeQueue: FileWriteQueue,
+  cache: FileEmbeddingCache | undefined,
   redactBeforeEmbed: (text: string) => string,
+  scoreAdjuster: ReturnType<typeof createExperienceScoreAdjuster>,
   now: (() => string) | undefined,
-): MemoryRanker {
+): {
+  readonly ranker: MemoryRanker;
+  readonly embeddingRanker: EmbeddingMemoryRanker | undefined;
+} {
+  const lexicalRanker = new TopicMemoryRanker({
+    excludeMemory: isLocalOnlyMemory,
+    scoreAdjuster,
+    ...(now ? { now } : {}),
+  });
+
   if (!embeddingProvider) {
-    return new TopicMemoryRanker();
+    return {
+      ranker: lexicalRanker,
+      embeddingRanker: undefined,
+    };
   }
 
   const semanticRanker = new EmbeddingMemoryRanker({
     embedding: embeddingProvider,
-    cache: new FileEmbeddingCache({
-      dataDir,
-      writeQueue,
-    }),
+    ...(cache === undefined ? {} : { cache }),
     redactBeforeEmbed,
+    excludeMemory: isLocalOnlyMemory,
     ...(now ? { now } : {}),
   });
 
-  return new HybridMemoryRanker({
-    semanticRanker,
-    lexicalRanker: new TopicMemoryRanker(),
-    ...(now ? { now } : {}),
-  });
+  return {
+    ranker: new HybridMemoryRanker({
+      semanticRanker,
+      lexicalRanker,
+      excludeMemory: isLocalOnlyMemory,
+      scoreAdjuster,
+      ...(now ? { now } : {}),
+    }),
+    embeddingRanker: semanticRanker,
+  };
 }
 
 /** 解析嵌入配置；显式配置优先，错误转成可读提示而不是让启动失败。 */

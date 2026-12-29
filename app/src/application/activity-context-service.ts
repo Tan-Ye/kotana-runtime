@@ -3,6 +3,10 @@ import type {
   MemoryService,
   MemoryWriter,
 } from "persistent-memory";
+import {
+  guardExperienceWrite,
+  withExperienceMetadata,
+} from "../domain/experience.js";
 import type { InsightReport, InsightSource } from "../ports/insight-source.js";
 
 /** 活动摘要的默认刷新间隔。 */
@@ -143,14 +147,30 @@ export class ActivityContextService {
         : undefined;
 
     try {
+      const content = `${dateKey} 的本机活动：${digest}`;
+      const guarded = guardExperienceWrite({
+        content,
+        type: "event",
+        channelSource: "collector",
+        subjectType: "owner",
+        subjectId: "owner",
+        source: "observed",
+        confidence: 0.9,
+        importance: 0.45,
+        occurredAt: new Date(day).toISOString(),
+        evidenceIds: [`collector:${dateKey}`],
+        privacy: "private",
+        verification: "confirmed",
+      });
       await this.memoryWriter.remember({
         type: "event",
-        content: `${dateKey} 的本机活动：${digest}`,
+        content,
         tags: ["采集", "日常"],
         topicKey: `activity:${dateKey}`,
         ...(expiresAt === undefined ? {} : { expiresAt }),
         source: "collector",
         sessionKind: "companion",
+        metadata: withExperienceMetadata(undefined, guarded.metadata),
       });
     } catch (error) {
       this.onError(error);

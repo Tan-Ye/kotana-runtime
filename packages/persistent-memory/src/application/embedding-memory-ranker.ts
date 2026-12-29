@@ -37,6 +37,12 @@ export interface EmbeddingMemoryRankerOptions {
    * L1/L2 缓存的 `contentHash` 也会基于脱敏后的文本计算，更换脱敏规则后自动失效重算。
    */
   readonly redactBeforeEmbed?: (text: string) => string;
+  /**
+   * 可选硬排除钩子；在读取/写入 L1/L2 缓存及调用外部 `embedding.embed()` 之前剔除记忆。
+   *
+   * 例如宿主可在此剔除 `local_only` 记忆，确保其绝不外发到远程嵌入服务。
+   */
+  readonly excludeMemory?: (memory: Memory) => boolean;
 }
 
 /** 默认最多返回多少条记忆。 */
@@ -73,6 +79,7 @@ export class EmbeddingMemoryRanker implements MemoryRanker {
   private readonly cacheLimit: number;
   private readonly now: () => string;
   private readonly redactBeforeEmbed: ((text: string) => string) | undefined;
+  private readonly excludeMemory: ((memory: Memory) => boolean) | undefined;
   private readonly memoryCache = new Map<string, readonly number[]>();
 
   /** 创建嵌入排序器。 */
@@ -84,6 +91,21 @@ export class EmbeddingMemoryRanker implements MemoryRanker {
     this.cacheLimit = Math.max(1, options.cacheLimit ?? DEFAULT_CACHE_LIMIT);
     this.now = options.now ?? (() => new Date().toISOString());
     this.redactBeforeEmbed = options.redactBeforeEmbed;
+    this.excludeMemory = options.excludeMemory;
+  }
+
+  /** 清除指定记忆在进程内 L1 向量缓存中的全部条目。 */
+  invalidate(memoryId: string): void {
+    const prefix = `${memoryId.trim()}|`;
+    if (prefix === "|") {
+      return;
+    }
+
+    for (const key of this.memoryCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.memoryCache.delete(key);
+      }
+    }
   }
 
   /** 按语义相似度排序记忆。 */
@@ -93,17 +115,20 @@ export class EmbeddingMemoryRanker implements MemoryRanker {
   ): Promise<readonly RankedMemory[]> {
     const limit = Math.max(0, query.limit ?? this.limit);
     const text = (query.text ?? "").trim();
-    const ordered = [...memories].sort(compareByRecency);
+    const eligible = this.excludeMemory
+      ? memories.filter((memory) => !this.excludeMemory!(memory))
+      : memories;
+    const ordered = [...eligible].sort(compareByRecency);
+
+    if (limit === 0 || ordered.length === 0) {
+      return [];
+    }
 
     // 没有查询文本时退化为按时间倒序，不消耗嵌入配额。
     if (!text) {
       return ordered
         .slice(0, limit)
         .map((memory) => ({ memory, score: 0, matched: [] }));
-    }
-
-    if (limit === 0 || ordered.length === 0) {
-      return [];
     }
 
     const modelKey = buildModelKey(this.embedding);

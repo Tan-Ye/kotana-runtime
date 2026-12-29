@@ -10,7 +10,12 @@
  */
 import type {
   ApprovalRequest,
+  BudgetConfigView,
+  BudgetCategory,
   CapabilitiesView,
+  CognitionGatewayStatusView,
+  CognitionModelRole,
+  CognitionRoutingView,
   CollectorStatus,
   DispatchRecord,
   ExecutionControlView,
@@ -484,6 +489,134 @@ export function createStandaloneMockResponder(
     models: {
       "deepseek-chat": { inputPerMillionTokens: 2, outputPerMillionTokens: 8 },
     },
+  };
+
+  let budgetConfig: BudgetConfigView = {
+    schemaVersion: 1,
+    monthlyLimit: 100,
+    currency: "CNY",
+    allocations: {
+      chat: 35,
+      autonomous_decision: 15,
+      memory: 12,
+      learning: 10,
+      reflection: 8,
+      multimodal: 10,
+      reserve: 10,
+    },
+    fallbackPricing: { inputPerMillionTokens: 4, outputPerMillionTokens: 16 },
+    thresholds: { warn: 0.6, throttle: 0.8, chatOnly: 0.9, hardStop: 0.95 },
+  };
+
+  let configuredRoles: Partial<Record<CognitionModelRole, string>> = {};
+
+  const buildCognitionRouting = (): CognitionRoutingView => ({
+    defaultProvider: provider.provider,
+    defaultModel: provider.model,
+    roles: [
+      {
+        role: "chat",
+        label: "日常对话",
+        provider: provider.provider,
+        model: configuredRoles.chat ?? provider.model,
+        configuredModel: configuredRoles.chat ?? null,
+      },
+      {
+        role: "lightweight",
+        label: "轻量任务",
+        provider: provider.provider,
+        model: configuredRoles.lightweight ?? provider.model,
+        configuredModel: configuredRoles.lightweight ?? null,
+      },
+      {
+        role: "reasoning",
+        label: "深度推理",
+        provider: provider.provider,
+        model: configuredRoles.reasoning ?? provider.model,
+        configuredModel: configuredRoles.reasoning ?? null,
+      },
+      {
+        role: "vision",
+        label: "视觉多模态",
+        provider: provider.provider,
+        model: configuredRoles.vision ?? provider.model,
+        configuredModel: configuredRoles.vision ?? null,
+      },
+    ],
+  });
+
+  const buildBudgetStatus = (): CognitionGatewayStatusView => {
+    const monthDate = new Date(now);
+    const month = `${monthDate.getFullYear()}-${String(monthDate.getMonth() + 1).padStart(2, "0")}`;
+    const spentMap: Record<BudgetCategory, number> = {
+      chat: 12.4,
+      autonomous_decision: 2.1,
+      memory: 1.6,
+      learning: 0.8,
+      reflection: 0.5,
+      multimodal: 0,
+      reserve: 0,
+    };
+    const settledAmount = Object.values(spentMap).reduce((sum, v) => sum + v, 0);
+    const usageRatio =
+      budgetConfig.monthlyLimit > 0
+        ? Math.round((settledAmount / budgetConfig.monthlyLimit) * 10_000) / 10_000
+        : 1;
+    const waterline =
+      usageRatio >= budgetConfig.thresholds.hardStop
+        ? "exhausted"
+        : usageRatio >= budgetConfig.thresholds.chatOnly
+          ? "chat_only"
+          : usageRatio >= budgetConfig.thresholds.throttle
+            ? "throttle"
+            : usageRatio >= budgetConfig.thresholds.warn
+              ? "warning"
+              : "normal";
+    const labels: Record<BudgetCategory, string> = {
+      chat: "日常交流",
+      autonomous_decision: "自主决策",
+      memory: "记忆处理",
+      learning: "学习探索",
+      reflection: "反思总结",
+      multimodal: "多模态",
+      reserve: "弹性预留",
+    };
+
+    return {
+      paused: executionControl.paused,
+      budget: {
+        month,
+        currency: budgetConfig.currency,
+        monthlyLimit: budgetConfig.monthlyLimit,
+        settledAmount,
+        reservedAmount: 0,
+        effectiveSpent: settledAmount,
+        remainingAmount: Math.max(0, budgetConfig.monthlyLimit - settledAmount),
+        usageRatio,
+        waterline,
+        activeReservations: 0,
+        conservativeSettlementCount: 0,
+        totalSettlementCount: 8,
+        thresholds: budgetConfig.thresholds,
+        byCategory: (Object.keys(labels) as BudgetCategory[]).map((category) => {
+          const allocated = budgetConfig.allocations[category];
+          const spent = spentMap[category];
+          return {
+            category,
+            label: labels[category],
+            allocated,
+            spent,
+            reserved: 0,
+            ratio: allocated > 0 ? spent / allocated : spent > 0 ? 1 : 0,
+          };
+        }),
+      },
+      routing: buildCognitionRouting(),
+      counters: { L0: 120, L1: 42, L2: 5, L3: 8, L4: 1 },
+      blockedByBudgetCount: 0,
+      blockedByPauseCount: 0,
+      lastNetworkError: null,
+    };
   };
 
   const doctor: SelfCheckResultView = {
@@ -1132,6 +1265,53 @@ export function createStandaloneMockResponder(
             pricing.models,
         };
         return pricing;
+      case "budget.status":
+        return buildBudgetStatus();
+      case "budget.config.get":
+        return budgetConfig;
+      case "budget.config.update": {
+        const nextLimit =
+          typeof args["monthlyLimit"] === "number" && args["monthlyLimit"] > 0
+            ? args["monthlyLimit"]
+            : budgetConfig.monthlyLimit;
+        const nextAllocations =
+          typeof args["allocations"] === "object" && args["allocations"] !== null
+            ? {
+                ...budgetConfig.allocations,
+                ...(args["allocations"] as Partial<Record<BudgetCategory, number>>),
+              }
+            : budgetConfig.allocations;
+        budgetConfig = {
+          ...budgetConfig,
+          monthlyLimit: nextLimit,
+          currency:
+            typeof args["currency"] === "string" && args["currency"].trim()
+              ? args["currency"].trim().toUpperCase()
+              : budgetConfig.currency,
+          allocations: nextAllocations,
+        };
+        return budgetConfig;
+      }
+      case "cognition.routing.get":
+        return buildCognitionRouting();
+      case "cognition.routing.update": {
+        const roles =
+          typeof args["roles"] === "object" && args["roles"] !== null
+            ? (args["roles"] as Partial<Record<CognitionModelRole, string | null>>)
+            : {};
+        const nextRoles = { ...configuredRoles };
+        for (const role of ["chat", "lightweight", "reasoning", "vision"] as const) {
+          const raw = roles[role];
+          if (raw === undefined) continue;
+          if (raw === null || raw.trim() === "") {
+            delete nextRoles[role];
+          } else {
+            nextRoles[role] = raw.trim();
+          }
+        }
+        configuredRoles = nextRoles;
+        return buildCognitionRouting();
+      }
       case "backup.create":
         return {
           archivePath: `${dataDir}/backups/preview-backup.zip`,

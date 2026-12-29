@@ -119,6 +119,28 @@ describe("data-backup 安全与领域边界", () => {
     expect(isAllowedBackupPath("control/audit.jsonl")).toBe(false);
   });
 
+  it("individual 目录同时纳入备份、恢复与清除白名单", () => {
+    expect(rootApi.BACKUP_ENTRIES.some((entry) => entry.id === "individual")).toBe(
+      true,
+    );
+    expect(rootApi.CLEAR_ENTRIES.some((entry) => entry.id === "individual")).toBe(
+      true,
+    );
+    expect(isAllowedBackupPath("individual/state.json")).toBe(true);
+    expect(isAllowedBackupPath("individual/personality-audit.jsonl")).toBe(true);
+  });
+
+  it("budget 目录同时纳入备份、恢复与清除白名单", () => {
+    expect(rootApi.BACKUP_ENTRIES.some((entry) => entry.id === "budget")).toBe(
+      true,
+    );
+    expect(rootApi.CLEAR_ENTRIES.some((entry) => entry.id === "budget")).toBe(
+      true,
+    );
+    expect(isAllowedBackupPath("budget/config.json")).toBe(true);
+    expect(isAllowedBackupPath("budget/ledger-2026-12.jsonl")).toBe(true);
+  });
+
   it("拒绝非法相对路径及 Windows 大小写冲突路径", () => {
     for (const bad of [
       "",

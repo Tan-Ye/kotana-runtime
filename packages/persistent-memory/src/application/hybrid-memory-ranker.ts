@@ -4,7 +4,10 @@ import type {
   MemoryRankQuery,
   RankedMemory,
 } from "../ports/memory-ranker.js";
-import { TopicMemoryRanker } from "./topic-memory-ranker.js";
+import {
+  TopicMemoryRanker,
+  type MemoryScoreAdjustInput,
+} from "./topic-memory-ranker.js";
 
 /** 创建混合检索排序器所需的选项。 */
 export interface HybridMemoryRankerOptions {
@@ -26,6 +29,10 @@ export interface HybridMemoryRankerOptions {
   readonly recencyHalfLifeDays?: number;
   /** 按记忆分类调整最终权重，默认略微偏向偏好/指令/事实类长期记忆。 */
   readonly typeWeights?: Readonly<Partial<Record<MemoryType, number>>>;
+  /** 可选硬排除钩子；在调用语义/词项排序器之前剔除记忆。 */
+  readonly excludeMemory?: (memory: Memory) => boolean;
+  /** 可选综合评分调整钩子；未提供时保持原有时间衰减与分类加权。 */
+  readonly scoreAdjuster?: (input: MemoryScoreAdjustInput) => number;
   /** 默认最多返回多少条记忆，缺省 12。 */
   readonly limit?: number;
   /** 当前时间函数，便于测试注入固定时钟。 */
@@ -77,6 +84,10 @@ export class HybridMemoryRanker implements MemoryRanker {
   private readonly recencyWeight: number;
   private readonly recencyHalfLifeDays: number;
   private readonly typeWeights: Readonly<Record<MemoryType, number>>;
+  private readonly excludeMemory: ((memory: Memory) => boolean) | undefined;
+  private readonly scoreAdjuster:
+    | ((input: MemoryScoreAdjustInput) => number)
+    | undefined;
   private readonly limit: number;
   private readonly now: () => string;
 
@@ -104,6 +115,8 @@ export class HybridMemoryRanker implements MemoryRanker {
       ...DEFAULT_TYPE_WEIGHTS,
       ...(options.typeWeights ?? {}),
     };
+    this.excludeMemory = options.excludeMemory;
+    this.scoreAdjuster = options.scoreAdjuster;
     this.limit = Math.max(0, options.limit ?? DEFAULT_LIMIT);
     this.now = options.now ?? (() => new Date().toISOString());
   }
@@ -114,8 +127,11 @@ export class HybridMemoryRanker implements MemoryRanker {
     query: MemoryRankQuery,
   ): Promise<readonly RankedMemory[]> {
     const limit = Math.max(0, query.limit ?? this.limit);
+    const eligible = this.excludeMemory
+      ? memories.filter((memory) => !this.excludeMemory!(memory))
+      : memories;
 
-    if (limit === 0 || memories.length === 0) {
+    if (limit === 0 || eligible.length === 0) {
       return [];
     }
 
@@ -124,7 +140,7 @@ export class HybridMemoryRanker implements MemoryRanker {
 
     // 无文本也无标签时按时间倒序退化，不消耗远程嵌入配额。
     if (!text && !hasTags) {
-      return [...memories]
+      return [...eligible]
         .sort(compareByRecency)
         .slice(0, limit)
         .map((memory) => ({ memory, score: 0, matched: [] }));
@@ -133,13 +149,14 @@ export class HybridMemoryRanker implements MemoryRanker {
     const fullQuery: MemoryRankQuery = {
       ...(query.text === undefined ? {} : { text: query.text }),
       ...(query.tags === undefined ? {} : { tags: query.tags }),
-      limit: memories.length,
+      ...(query.context === undefined ? {} : { context: query.context }),
+      limit: eligible.length,
     };
 
     // 只有存在查询文本时才调用语义排序；纯标签筛选直接走词项排序即可。
     const [semanticResults, lexicalResults] = await Promise.all([
-      text ? this.semanticRanker.rank(memories, fullQuery) : Promise.resolve([]),
-      this.lexicalRanker.rank(memories, fullQuery),
+      text ? this.semanticRanker.rank(eligible, fullQuery) : Promise.resolve([]),
+      this.lexicalRanker.rank(eligible, fullQuery),
     ]);
 
     const semanticById = new Map<string, RankedMemory>();
@@ -153,7 +170,7 @@ export class HybridMemoryRanker implements MemoryRanker {
     }
 
     const nowMs = Date.parse(this.now());
-    const ranked = memories.map((memory) => {
+    const ranked = eligible.map((memory) => {
       const semantic = semanticById.get(memory.id);
       const lexical = lexicalById.get(memory.id);
       const semanticScore = clampUnit(semantic?.score ?? 0);
@@ -173,14 +190,31 @@ export class HybridMemoryRanker implements MemoryRanker {
         return { memory, score: 0, matched };
       }
 
-      const recencyDecay = computeRecencyDecay(
-        memory.updatedAt,
-        nowMs,
-        this.recencyHalfLifeDays,
-      );
-      const recencyFactor = 1 + this.recencyWeight * recencyDecay;
-      const typeMultiplier = this.typeWeights[memory.type] ?? 1;
-      const score = round(baseScore * recencyFactor * typeMultiplier, 3);
+      let score: number;
+      if (this.scoreAdjuster !== undefined) {
+        const adjusted = this.scoreAdjuster({
+          memory,
+          baseScore,
+          semanticScore,
+          lexicalScore: lexicalNorm,
+          matched,
+          query,
+          nowMs,
+        });
+        score = round(
+          Number.isFinite(adjusted) ? Math.max(0, adjusted) : 0,
+          4,
+        );
+      } else {
+        const recencyDecay = computeRecencyDecay(
+          memory.updatedAt,
+          nowMs,
+          this.recencyHalfLifeDays,
+        );
+        const recencyFactor = 1 + this.recencyWeight * recencyDecay;
+        const typeMultiplier = this.typeWeights[memory.type] ?? 1;
+        score = round(baseScore * recencyFactor * typeMultiplier, 3);
+      }
 
       return { memory, score, matched };
     });

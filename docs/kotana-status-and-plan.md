@@ -57,7 +57,7 @@ runtime → application/ports/adapters/domain
 - `qq-channel/`：QQ 外接进程；
 - `persistent-memory/`：持久化记忆、排序和嵌入适配器；
 - `web-console/`：Tauri + React 值班台；
-- `dsh-pet-main/`：桌宠源码，按 `pet.source.json` 的固定 tag 拉取，源码目录不入库；
+- `surfaces/kotana-pet/`：自研轻量原生桌宠（纯 Rust + Win32 + VP9-alpha，零 WebView2）；旧 Electron `dsh-pet-main` 与 `pet.source.json` 仅作历史归档。
 - `launcher/`：纯 Win32 Rust 启动器、托盘、本机控制面和便携包能力。
 
 工具不自行猜测数据目录、程序路径或端口；这些基础配置由 Runtime 显式传入。运行数据和源码分离，正式环境默认使用安装目录下的 `data/`，开发环境默认使用启动目录下的 `.kotana-dev/`。
@@ -216,7 +216,7 @@ node --test launcher/test/portable-manifest.test.mjs
 - `pnpm typecheck`、`pnpm build`、`pnpm web:build`、`pnpm launcher:build:debug` 通过；
 - `pnpm test` 通过：75 个测试文件、513 条测试全部通过；
 - `node --test launcher/test/install-portable.test.mjs launcher/test/portable-manifest.test.mjs` 通过：14/14；
-- `pnpm launcher:test` 与 `cargo test --manifest-path web-console/src-tauri/Cargo.toml` 能正常启动，但 Rust 测试在当前受限环境因临时目录 `PermissionDenied`（Os error 5）失败，不是断言失败；需在非受限 Windows 环境复跑后记录最终结果。
+- `pnpm launcher:test` 与 `cargo test --manifest-path surfaces/web-console/src-tauri/Cargo.toml` 能正常启动，但 Rust 测试在当前受限环境因临时目录 `PermissionDenied`（Os error 5）失败，不是断言失败；需在非受限 Windows 环境复跑后记录最终结果。
 
 代码整理时已使用 Prettier 检查以下 JavaScript 文件，结果全部通过：
 
@@ -243,7 +243,7 @@ pnpm launcher:build:debug
 pnpm launcher:test
 node --test launcher/test/install-portable.test.mjs
 cargo test --manifest-path launcher/Cargo.toml
-cargo test --manifest-path web-console/src-tauri/Cargo.toml
+cargo test --manifest-path surfaces/web-console/src-tauri/Cargo.toml
 ```
 
 命令覆盖范围需要区分：

@@ -11,6 +11,9 @@ export type UsageChannel = "cli" | "qq" | "web" | "system";
 /** token 统计的完整程度。 */
 export type ModelCallUsageStatus = "known" | "partial" | "unknown";
 
+/** 认知分级标识（与上层 CognitionGateway 对齐）。 */
+export type UsageCognitionLevel = "L0" | "L1" | "L2" | "L3" | "L4";
+
 /** 一次模型调用的用量记录。 */
 export interface ModelCallUsageRecord {
   readonly schemaVersion: 1;
@@ -31,6 +34,10 @@ export interface ModelCallUsageRecord {
   readonly sessionId?: string;
   /** 调用用途，例如 chat、memory.extract。 */
   readonly purpose?: string;
+  /** 认知分级（可选，兼容旧记录）。 */
+  readonly cognitionLevel?: UsageCognitionLevel;
+  /** 预算分项类别（可选，兼容旧记录）。 */
+  readonly budgetCategory?: string;
   /** 本次调用耗时（毫秒）。 */
   readonly durationMs: number;
   /** 输入 token；Provider 未返回时不写。 */
@@ -87,6 +94,8 @@ export interface CreateModelCallUsageInput {
   readonly channel?: UsageChannel;
   readonly sessionId?: string;
   readonly purpose?: string;
+  readonly cognitionLevel?: UsageCognitionLevel;
+  readonly budgetCategory?: string;
   readonly durationMs: number;
   readonly usage?: {
     readonly inputTokens?: number;
@@ -160,6 +169,13 @@ export function createModelCallUsageRecord(
       ? (promptTokens ?? 0) + (completionTokens ?? 0)
       : undefined);
 
+  if (
+    input.cognitionLevel !== undefined &&
+    !isUsageCognitionLevel(input.cognitionLevel)
+  ) {
+    throw new Error(`cognitionLevel 非法：${String(input.cognitionLevel)}`);
+  }
+
   return {
     schemaVersion: 1,
     kind: "model.call",
@@ -173,6 +189,12 @@ export function createModelCallUsageRecord(
       ? { sessionId: input.sessionId.trim() }
       : {}),
     ...(input.purpose?.trim() ? { purpose: input.purpose.trim() } : {}),
+    ...(input.cognitionLevel === undefined
+      ? {}
+      : { cognitionLevel: input.cognitionLevel }),
+    ...(input.budgetCategory?.trim()
+      ? { budgetCategory: input.budgetCategory.trim() }
+      : {}),
     durationMs: requireDuration(input.durationMs, "durationMs"),
     ...(promptTokens === undefined ? {} : { promptTokens }),
     ...(completionTokens === undefined ? {} : { completionTokens }),
@@ -284,8 +306,18 @@ function parseModelCallRecord(
 
   const sessionId = parseStrictOptionalText(record["sessionId"]);
   const purpose = parseStrictOptionalText(record["purpose"]);
+  const budgetCategory = parseStrictOptionalText(record["budgetCategory"]);
   const errorText = parseStrictOptionalText(record["error"]);
-  if (sessionId === null || purpose === null || errorText === null) {
+  const rawLevel = record["cognitionLevel"];
+  if (
+    sessionId === null ||
+    purpose === null ||
+    budgetCategory === null ||
+    errorText === null
+  ) {
+    return null;
+  }
+  if (rawLevel !== undefined && !isUsageCognitionLevel(rawLevel)) {
     return null;
   }
 
@@ -300,6 +332,8 @@ function parseModelCallRecord(
     channel,
     ...(sessionId === undefined ? {} : { sessionId }),
     ...(purpose === undefined ? {} : { purpose }),
+    ...(rawLevel === undefined ? {} : { cognitionLevel: rawLevel }),
+    ...(budgetCategory === undefined ? {} : { budgetCategory }),
     durationMs: record["durationMs"] as number,
     ...(promptTokens === undefined ? {} : { promptTokens }),
     ...(completionTokens === undefined ? {} : { completionTokens }),
@@ -367,6 +401,19 @@ function parseDispatchRecord(
 
 function isModelCallUsageStatus(value: unknown): value is ModelCallUsageStatus {
   return value === "known" || value === "partial" || value === "unknown";
+}
+
+/** 校验认知分级标识是否合法。 */
+export function isUsageCognitionLevel(
+  value: unknown,
+): value is UsageCognitionLevel {
+  return (
+    value === "L0" ||
+    value === "L1" ||
+    value === "L2" ||
+    value === "L3" ||
+    value === "L4"
+  );
 }
 
 /** 校验是否为合法的 `YYYY-MM-DD` 日历日期键（拒绝 `2026-02-31` 等无效日期）。 */

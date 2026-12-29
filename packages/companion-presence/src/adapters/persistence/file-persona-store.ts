@@ -50,8 +50,8 @@ export class FilePersonaStore implements PersonaStore {
     this.writeQueue = options.writeQueue ?? new SerialWriteQueue();
   }
 
-  /** 读取人格；文件不存在时返回默认人格，文件损坏时明确报错。 */
-  async load(): Promise<Persona> {
+  /** 仅读取磁盘上已保存的原始人格；文件不存在时返回 null，损坏时明确报错。 */
+  async loadRaw(): Promise<Persona | null> {
     const document = await readJsonFile({
       filePath: this.filePath,
       writeQueue: this.writeQueue,
@@ -59,7 +59,12 @@ export class FilePersonaStore implements PersonaStore {
       validate: isPersonaDocument,
     });
 
-    return document === null ? DEFAULT_PERSONA : document.persona;
+    return document === null ? null : document.persona;
+  }
+
+  /** 读取人格；文件不存在时返回默认人格，文件损坏时明确报错。 */
+  async load(): Promise<Persona> {
+    return (await this.loadRaw()) ?? DEFAULT_PERSONA;
   }
 
   /** 原子写入人格设置。 */

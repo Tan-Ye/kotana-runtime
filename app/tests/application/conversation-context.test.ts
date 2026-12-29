@@ -142,9 +142,75 @@ describe("ConversationContextService", () => {
     expect(query).not.toContain("第 0 条消息");
     expect(query.endsWith("那它呢？")).toBe(true);
   });
+
+  it("KRT-202：无摘要或摘要失败时仍严格按条数和 token 硬预算裁剪，不发全量历史", () => {
+    const context = new ConversationContextService({
+      windowSize: 4,
+      summaryBatch: 4,
+      maxWindowTokens: 120,
+      maxMessageTokens: 40,
+      maxLatestMessageTokens: 60,
+    });
+    const longSession = sessionWithMessages(50);
+    const window = context.buildWindow(longSession);
+
+    expect(window.truncated).toBe(true);
+    expect(window.messages.length).toBeLessThanOrEqual(8);
+    expect(window.estimatedTokens).toBeLessThanOrEqual(120);
+    expect(window.messages.at(-1)?.id).toBe("message-49");
+  });
+
+  it("KRT-202：超长单条最新消息会被截断至预算上限", () => {
+    const context = new ConversationContextService({
+      maxWindowTokens: 200,
+      maxLatestMessageTokens: 80,
+    });
+    const session = appendMessage(
+      createSession({
+        id: "huge-msg",
+        createdAt: "2026-12-08T00:00:00.000Z",
+      }),
+      createMessage({
+        id: "m-huge",
+        role: "user",
+        content: "超长内容".repeat(500),
+        createdAt: "2026-12-08T00:00:00.000Z",
+      }),
+      "2026-12-08T00:00:00.000Z",
+    );
+
+    const window = context.buildWindow(session);
+    expect(window.truncated).toBe(true);
+    expect(window.messages).toHaveLength(1);
+    expect(window.messages[0]?.content).toContain("内容过长已截断");
+    expect(window.messages[0]!.content.length).toBeLessThan(200);
+  });
 });
 
 describe("ProviderConversationSummarizer", () => {
+  it("KRT-202：待摘要消息积压超过 maxInputTokens 时只保留预算内的最新片段", async () => {
+    let capturedPrompt = "";
+    const provider: Provider = {
+      name: "summary-cap",
+      complete: async (request) => {
+        capturedPrompt = request.messages[0]?.content ?? "";
+        return { content: "压缩结果", toolCalls: [], finishReason: "stop" };
+      },
+    };
+    const summarizer = new ProviderConversationSummarizer({
+      provider,
+      maxInputTokens: 80,
+      now: () => "2026-12-08T08:00:00.000Z",
+    });
+
+    await summarizer.summarize({
+      messages: sessionWithMessages(40).messages,
+    });
+
+    expect(capturedPrompt).toContain("第 39 条消息");
+    expect(capturedPrompt).not.toContain("第 0 条消息");
+    expect(capturedPrompt.length).toBeLessThanOrEqual(150);
+  });
   it("摘要提示词要求保留决定、偏好、未完成事项和情绪线索", async () => {
     const provider = new CapturingProvider("用户决定周末去看海。");
     const summarizer = new ProviderConversationSummarizer({

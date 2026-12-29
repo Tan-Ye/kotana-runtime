@@ -1,11 +1,17 @@
 import {
+  COMPANION_SESSION_ID,
+  COMPANION_SESSION_TITLE,
+  appendMessage as appendMessageDomain,
   closeSession as closeSessionDomain,
   createCompanionSession,
   createSession as createSessionDomain,
   isCompanionSession,
+  withSessionSummary,
   type CreateSessionInput,
   type Session,
+  type SessionSummary,
 } from "../domain/session.js";
+import type { Message } from "../domain/message.js";
 import type { ActiveSessionStore } from "../ports/active-session-store.js";
 import type { SessionStore } from "../ports/session-store.js";
 
@@ -38,6 +44,8 @@ export class SessionService {
   private readonly changeListeners = new Set<
     (event: SessionChangeEvent) => void
   >();
+  /** 按会话 ID 串行化读改写操作，避免跨 await 的旧快照覆盖与状态冲突。 */
+  private readonly sessionQueues = new Map<string, Promise<void>>();
 
   /** 创建会话应用服务。 */
   constructor(options: SessionServiceOptions) {
@@ -85,19 +93,74 @@ export class SessionService {
     return this.options.sessionStore.list();
   }
 
+  /** 按 sessionId 串行执行异步操作；失败不影响后续排队操作，空闲后释放条目。 */
+  private runSerialized<T>(
+    sessionId: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const key = sessionId.trim();
+    const previous = this.sessionQueues.get(key) ?? Promise.resolve();
+    const current = previous.then(operation, operation);
+    const tail = current.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.sessionQueues.set(key, tail);
+    void tail.finally(() => {
+      if (this.sessionQueues.get(key) === tail) {
+        this.sessionQueues.delete(key);
+      }
+    });
+    return current;
+  }
+
   /**
    * 获取长期保留的一对一聊天会话；首次使用时自动创建。
-   * 伴侣会话使用固定 ID，应用重启后仍然会回到同一份本地文件。
+   * 优先直读固定 ID 文件，避免无关历史会话损坏拖垮伴侣会话与主聊天。
    */
   async getOrCreateCompanion(): Promise<Session> {
-    const sessions = await this.options.sessionStore.list();
-    const existing = sessions.find((session) => isCompanionSession(session));
+    const direct = await this.options.sessionStore.get(COMPANION_SESSION_ID);
 
-    if (existing) {
-      if (existing.status === "closed") {
+    if (direct !== null) {
+      if (direct.status === "closed") {
         throw new Error("长期聊天会话已关闭，无法继续使用");
       }
-      return existing;
+      return direct;
+    }
+
+    // 固定 ID 不存在时才扫描列表，兼容迁移早期非固定 ID 的伴侣会话；不删除旧文件。
+    const sessions = await this.options.sessionStore.list();
+    const legacy = sessions.find((session) => isCompanionSession(session));
+
+    if (legacy !== undefined) {
+      if (legacy.status === "closed") {
+        throw new Error("长期聊天会话已关闭，无法继续使用");
+      }
+
+      const migrated: Session = {
+        id: COMPANION_SESSION_ID,
+        title: legacy.title ?? COMPANION_SESSION_TITLE,
+        kind: "companion",
+        status: "active",
+        messages: [...legacy.messages],
+        ...(legacy.summary === undefined ? {} : { summary: legacy.summary }),
+        createdAt: legacy.createdAt,
+        updatedAt: legacy.updatedAt,
+        metadata: {
+          ...(legacy.metadata ?? {}),
+          migratedFromSessionId: legacy.id,
+        },
+      };
+
+      try {
+        await this.options.sessionStore.create(migrated);
+        this.emitChange({ sessionId: migrated.id });
+        return migrated;
+      } catch (error) {
+        const created = await this.options.sessionStore.get(COMPANION_SESSION_ID);
+        if (created && isCompanionSession(created)) return created;
+        throw error;
+      }
     }
 
     const session = createCompanionSession({ createdAt: this.now() });
@@ -177,21 +240,91 @@ export class SessionService {
     return companion;
   }
 
+  /**
+   * 按 sessionId 串行追加一条消息。
+   *
+   * 临界区内重读最新快照再应用追加，避免并发对话或主动问候用旧快照互相覆盖，
+   * 也防止已关闭会话被异步迟到写入覆写回 active。同一 message.id 保持幂等。
+   */
+  async appendMessage(
+    sessionId: string,
+    message: Message,
+    updatedAt?: string,
+  ): Promise<Session> {
+    const normalizedId = sessionId.trim();
+    if (!normalizedId) {
+      throw new Error("会话 ID 不能为空");
+    }
+
+    return this.runSerialized(normalizedId, async () => {
+      const session = await this.getRequiredSession(normalizedId);
+
+      if (session.status !== "active") {
+        throw new Error("已关闭的会话不能追加消息");
+      }
+
+      if (session.messages.some((item) => item.id === message.id)) {
+        return session;
+      }
+
+      const next = appendMessageDomain(session, message, updatedAt ?? this.now());
+      await this.options.sessionStore.save(next);
+      this.emitChange({ sessionId: next.id });
+      return next;
+    });
+  }
+
+  /**
+   * 按 sessionId 串行更新会话摘要。
+   *
+   * 仅基于最新快照替换 summary，保留摘要生成期间并发追加的消息；
+   * 会话已不存在或已关闭时返回 null，不覆写 closed 状态。
+   */
+  async updateSummary(
+    sessionId: string,
+    summary: SessionSummary,
+  ): Promise<Session | null> {
+    const normalizedId = sessionId.trim();
+    if (!normalizedId) {
+      throw new Error("会话 ID 不能为空");
+    }
+
+    return this.runSerialized(normalizedId, async () => {
+      const session = await this.options.sessionStore.get(normalizedId);
+
+      if (!session || session.status !== "active") {
+        return null;
+      }
+
+      const next = withSessionSummary(session, summary);
+      await this.options.sessionStore.save(next);
+      this.emitChange({ sessionId: next.id });
+      return next;
+    });
+  }
+
   /** 关闭一个会话，并持久化关闭后的快照。 */
   async close(sessionId: string): Promise<Session> {
-    const session = await this.getRequiredSession(sessionId);
-    if (isCompanionSession(session)) {
-      throw new Error("长期聊天会话不能关闭");
+    const normalizedId = sessionId.trim();
+    if (!normalizedId) {
+      throw new Error("会话 ID 不能为空");
     }
 
-    const closed = closeSessionDomain(session, this.now());
+    return this.runSerialized(normalizedId, async () => {
+      const session = await this.getRequiredSession(normalizedId);
+      if (isCompanionSession(session)) {
+        throw new Error("长期聊天会话不能关闭");
+      }
 
-    if (closed !== session) {
-      await this.options.sessionStore.save(closed);
-      this.emitChange({ sessionId: closed.id });
-    }
+      const closed = closeSessionDomain(session, this.now());
 
-    return closed;
+      if (closed !== session) {
+        await this.options.sessionStore.save(closed);
+        this.emitChange({ sessionId: closed.id });
+      }
+
+      return closed;
+    });
   }
 
   /** 读取必须存在的会话，并统一生成应用层错误。 */

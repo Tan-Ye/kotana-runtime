@@ -5,6 +5,14 @@ import type {
   MemoryType,
   MemoryWriter,
 } from "persistent-memory";
+import {
+  guardExperienceWrite,
+  withExperienceMetadata,
+  type ExperiencePrivacy,
+  type ExperienceSource,
+  type ExperienceSubjectType,
+  type ExperienceVerification,
+} from "../domain/experience.js";
 import { createMessage } from "../domain/message.js";
 import type { MessageOrigin } from "../domain/message.js";
 import { isCompanionSession, type Session } from "../domain/session.js";
@@ -47,6 +55,36 @@ const MEMORY_TYPES = [
   "note",
 ] as const;
 
+const SUBJECT_TYPES = new Set<ExperienceSubjectType>([
+  "self",
+  "owner",
+  "person",
+  "environment",
+  "unknown",
+]);
+
+const EXPERIENCE_SOURCES = new Set<ExperienceSource>([
+  "observed",
+  "conversation",
+  "action_result",
+  "reading",
+  "reflection",
+  "inference",
+  "imagination",
+]);
+
+const PRIVACY_LEVELS = new Set<ExperiencePrivacy>([
+  "public",
+  "private",
+  "local_only",
+]);
+
+const VERIFICATIONS = new Set<ExperienceVerification>([
+  "confirmed",
+  "unverified",
+  "disputed",
+]);
+
 /** 单次抽取最多接受多少条候选，防止模型一次写入过多。 */
 const MAX_CANDIDATES = 6;
 
@@ -59,8 +97,8 @@ const MAX_CLOSE_MESSAGES = 30;
 /**
  * 记忆抽取提示词。
  *
- * 刻意限制在「用户明确表达的长期信息」，避免把寒暄和助手自述写进记忆；
- * 输出固定 JSON，解析失败时整轮放弃，不猜测。
+ * 严格区分主体（owner/self/person/environment）与真伪边界：
+ * 用户偏好归 owner，计划/猜测/脑洞绝不标为 confirmed 亲身经历。
  */
 const EXTRACT_SYSTEM_PROMPT = [
   "你是 Kotana 的记忆抽取器，只做抽取，不回答用户。",
@@ -69,10 +107,14 @@ const EXTRACT_SYSTEM_PROMPT = [
   "1. 只记用户明确说出的内容；助手的话只有在用户确认，或助手承诺了后续要做的事时才记。",
   "2. 不记一次性寒暄、临时情绪、对当前问题的复述。",
   "3. 每条不超过 80 字，写成第三人称陈述，例如「用户喜欢清淡口味」。",
-  "4. key 是可选的稳定主题键（小写英文点号，如 user.location、user.diet），只用于会被新结论替换的主题；不确定就不给。",
+  "4. 必须标注主体 subjectType：owner（用户）、self（Kotana 自己真实发生的事）、person（其他人物）、environment（环境）、unknown（不确定）。绝不要把用户的偏好标为 self。",
+  "5. 必须标注来源 source：conversation、observed、action_result、reading、reflection、inference、imagination；计划/打算/猜测标为 inference，虚构/脑洞标为 imagination。",
+  "6. verification：confirmed（明确发生或用户确认的事实/偏好）、unverified（计划/推测/未完成/不确定）。",
+  "7. confidence 与 importance 取 0~1；privacy 默认 private，涉及私密仅限本地时设为 local_only。",
+  "8. key 是可选的稳定主题键（小写英文点号，如 user.location、user.diet），只用于会被新结论替换的主题；不确定就不给。",
   "只输出 JSON，不要 Markdown 围栏，不要解释：",
-  '{"memories":[{"type":"fact","content":"用户常住上海","tags":["地点"],"key":"user.location"}]}',
-  "没有值得记住的信息时输出 {\"memories\":[]}。",
+  '{"memories":[{"type":"fact","content":"用户常住上海","tags":["地点"],"key":"user.location","subjectType":"owner","source":"conversation","verification":"confirmed","confidence":0.9,"importance":0.8,"privacy":"private"}]}',
+  '没有值得记住的信息时输出 {"memories":[]}。',
 ].join("\n");
 
 /** 用当前 Provider 抽取候选记忆。 */
@@ -230,6 +272,21 @@ export class MemoryCaptureService {
     const content = `派活「${input.text.trim()}」${statusLabel(input.status)}${
       detail ? `：${detail}` : ""
     }`;
+    const channelSource = sourceOf(input.origin);
+    const guarded = guardExperienceWrite({
+      content,
+      type: "event",
+      channelSource,
+      subjectType: "self",
+      subjectId: "self",
+      source: "action_result",
+      confidence: 0.95,
+      importance: 0.7,
+      evidenceIds: [`dispatch:${input.id}`],
+      privacy: "private",
+      verification:
+        input.status === "needs-approval" ? "unverified" : "confirmed",
+    });
 
     try {
       await this.options.writer.remember({
@@ -237,24 +294,52 @@ export class MemoryCaptureService {
         content: clip(content, MAX_CANDIDATE_CHARS * 2),
         tags: ["派活"],
         key: `dispatch:${input.id}`,
-        source: sourceOf(input.origin),
+        source: channelSource,
         sessionKind: "standard",
+        metadata: withExperienceMetadata(undefined, guarded.metadata),
       });
     } catch (error) {
       this.options.onError?.(error);
     }
   }
 
-  /** 显式记忆（如分流器提取的关键词）；同样经过去重策略。 */
+  /** 显式记忆（如分流器提取的关键词）；同样经过主体/真伪门禁与去重策略。 */
   async rememberExplicit(input: {
     readonly type?: MemoryType;
     readonly content: string;
     readonly tags?: readonly string[];
     readonly source?: MemorySource;
     readonly sessionKind?: MemorySessionKind;
+    readonly subjectType?: ExperienceSubjectType;
+    readonly privacy?: ExperiencePrivacy;
+    readonly evidenceIds?: readonly string[];
   }): Promise<void> {
+    const guarded = guardExperienceWrite({
+      content: input.content,
+      ...(input.type === undefined ? {} : { type: input.type }),
+      ...(input.source === undefined ? {} : { channelSource: input.source }),
+      subjectType: input.subjectType ?? "owner",
+      subjectId: input.subjectType ?? "owner",
+      source: "conversation",
+      verification: "unverified",
+      confidence: 0.65,
+      ...(input.privacy === undefined ? {} : { privacy: input.privacy }),
+      ...(input.evidenceIds === undefined
+        ? {}
+        : { evidenceIds: input.evidenceIds }),
+    });
+
     try {
-      await this.options.writer.remember(input);
+      await this.options.writer.remember({
+        ...(input.type === undefined ? {} : { type: input.type }),
+        content: input.content,
+        ...(input.tags === undefined ? {} : { tags: input.tags }),
+        ...(input.source === undefined ? {} : { source: input.source }),
+        ...(input.sessionKind === undefined
+          ? {}
+          : { sessionKind: input.sessionKind }),
+        metadata: withExperienceMetadata(undefined, guarded.metadata),
+      });
     } catch (error) {
       this.options.onError?.(error);
     }
@@ -284,10 +369,36 @@ export class MemoryCaptureService {
 
     for (const candidate of candidates.slice(0, MAX_CANDIDATES)) {
       try {
+        const rawKotana = isRecord(candidate.metadata?.["kotana"])
+          ? (candidate.metadata["kotana"] as Record<string, unknown>)
+          : undefined;
+        const guarded = guardExperienceWrite({
+          content: candidate.content,
+          ...(candidate.type === undefined ? {} : { type: candidate.type }),
+          channelSource: input.source,
+          subjectType: parseCandidateSubjectType(rawKotana?.["subjectType"]) ?? "owner",
+          ...(typeof rawKotana?.["subjectId"] === "string"
+            ? { subjectId: rawKotana["subjectId"] }
+            : {}),
+          source: parseCandidateSource(rawKotana?.["source"]) ?? "conversation",
+          ...(typeof rawKotana?.["confidence"] === "number"
+            ? { confidence: rawKotana["confidence"] }
+            : {}),
+          ...(typeof rawKotana?.["importance"] === "number"
+            ? { importance: rawKotana["importance"] }
+            : {}),
+          evidenceIds: [`session:${input.sessionId}`],
+          privacy: parseCandidatePrivacy(rawKotana?.["privacy"]) ?? "private",
+          verification:
+            parseCandidateVerification(rawKotana?.["verification"]) ??
+            "confirmed",
+        });
+
         await this.options.writer.remember({
           ...candidate,
           source: input.source,
           sessionKind: input.sessionKind,
+          metadata: withExperienceMetadata(candidate.metadata, guarded.metadata),
         });
       } catch (error) {
         this.options.onError?.(error);
@@ -341,13 +452,71 @@ function parseCandidate(value: unknown, index: number): MemoryCandidate | null {
     : [];
   const key = typeof value.key === "string" ? value.key.trim() : "";
 
+  const subjectType = parseCandidateSubjectType(value.subjectType);
+  const subjectId =
+    typeof value.subjectId === "string" && value.subjectId.trim()
+      ? value.subjectId.trim()
+      : undefined;
+  const source = parseCandidateSource(value.source);
+  const confidence =
+    typeof value.confidence === "number" && Number.isFinite(value.confidence)
+      ? value.confidence
+      : undefined;
+  const importance =
+    typeof value.importance === "number" && Number.isFinite(value.importance)
+      ? value.importance
+      : undefined;
+  const privacy = parseCandidatePrivacy(value.privacy);
+  const verification = parseCandidateVerification(value.verification);
+
+  const kotanaMeta: Record<string, unknown> = {};
+  if (subjectType !== undefined) kotanaMeta["subjectType"] = subjectType;
+  if (subjectId !== undefined) kotanaMeta["subjectId"] = subjectId;
+  if (source !== undefined) kotanaMeta["source"] = source;
+  if (confidence !== undefined) kotanaMeta["confidence"] = confidence;
+  if (importance !== undefined) kotanaMeta["importance"] = importance;
+  if (privacy !== undefined) kotanaMeta["privacy"] = privacy;
+  if (verification !== undefined) kotanaMeta["verification"] = verification;
+
   return {
     type,
     content: clip(content, MAX_CANDIDATE_CHARS),
     ...(tags.length > 0 ? { tags } : {}),
     ...(key ? { key } : {}),
-    metadata: { extractedBy: "model", candidateIndex: index },
+    metadata: {
+      extractedBy: "model",
+      candidateIndex: index,
+      ...(Object.keys(kotanaMeta).length > 0 ? { kotana: kotanaMeta } : {}),
+    },
   };
+}
+
+function parseCandidateSubjectType(
+  value: unknown,
+): ExperienceSubjectType | undefined {
+  return typeof value === "string" && SUBJECT_TYPES.has(value as ExperienceSubjectType)
+    ? (value as ExperienceSubjectType)
+    : undefined;
+}
+
+function parseCandidateSource(value: unknown): ExperienceSource | undefined {
+  return typeof value === "string" && EXPERIENCE_SOURCES.has(value as ExperienceSource)
+    ? (value as ExperienceSource)
+    : undefined;
+}
+
+function parseCandidatePrivacy(value: unknown): ExperiencePrivacy | undefined {
+  return typeof value === "string" && PRIVACY_LEVELS.has(value as ExperiencePrivacy)
+    ? (value as ExperiencePrivacy)
+    : undefined;
+}
+
+function parseCandidateVerification(
+  value: unknown,
+): ExperienceVerification | undefined {
+  return typeof value === "string" && VERIFICATIONS.has(value as ExperienceVerification)
+    ? (value as ExperienceVerification)
+    : undefined;
 }
 
 /** 从带围栏或说明的文字中截出 JSON 对象；找不到时返回 undefined。 */

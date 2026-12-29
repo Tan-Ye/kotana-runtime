@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | **web-console** | 分级权限的本地控制台（Tauri 壳 + React 页面），由 `app/` 通过 `WebConsoleService`（stdio JSONL）供数，配置写操作经 `launcher/` 控制面 | [web-console/README.md](web-console/README.md) · [定位说明](web-console/docs/positioning.md) |
 | **qq-channel** | QQ 外接进程（WebSocket 连接、凭据、扫码、消息收发与主动推送 outbox），与 CLI 完全等价 | [qq-channel/README.md](qq-channel/README.md) · [约束](qq-channel/AGENTS.md) |
-| **dsh-pet-main** | 本地桌宠 Electron 源码（按根目录 `pet.source.json` 拉取，不入库），负责桌面形象与状态表达 | — |
+| **kotana-pet** | 自研轻量原生桌宠（纯 Rust + Win32 分层窗口 + VP9-alpha 实时解码，零 WebView2）；素材通过 `pnpm pet:sync-skins` 同步，不入库 | [kotana-pet/README.md](kotana-pet/README.md) |
 
 ## 协同约束
 

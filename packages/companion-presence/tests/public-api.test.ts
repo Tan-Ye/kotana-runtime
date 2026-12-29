@@ -9,6 +9,7 @@ describe("公开导出边界", () => {
     expect(rootApi.ProactiveService).toBeDefined();
     expect(rootApi.ProactiveDeliveryService).toBeDefined();
     expect(rootApi.DEFAULT_PERSONA).toBeDefined();
+    expect(rootApi.LEGACY_DAFEIYU_PERSONA).toBe(rootApi.DEFAULT_PERSONA);
 
     const deliveryError = new rootApi.ProactiveDeliveryError("失败", {
       deliveredAt: "2026-12-25T10:00:00.000Z",

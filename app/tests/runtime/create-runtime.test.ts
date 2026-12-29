@@ -1,4 +1,6 @@
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { FilePersonaStore } from "companion-presence/adapters";
+import { LEGACY_DAFEIYU_PERSONA } from "companion-presence";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -36,6 +38,7 @@ describe("createRuntime", () => {
     const runtime = createRuntime({
       config: {
         environment: "development",
+        mode: "development",
         dataDir,
         installDir: dataDir,
       },
@@ -84,6 +87,7 @@ describe("createRuntime", () => {
     const runtime = createRuntime({
       config: {
         environment: "development",
+        mode: "development",
         dataDir,
         installDir: dataDir,
       },
@@ -107,6 +111,7 @@ describe("createRuntime", () => {
     const runtime = createRuntime({
       config: {
         environment: "development",
+        mode: "development",
         dataDir,
         installDir: dataDir,
       },
@@ -154,6 +159,7 @@ describe("createRuntime", () => {
     const runtime = createRuntime({
       config: {
         environment: "development",
+        mode: "development",
         dataDir,
         installDir: dataDir,
       },
@@ -194,6 +200,7 @@ describe("createRuntime", () => {
     const runtime = createRuntime({
       config: {
         environment: "development",
+        mode: "development",
         dataDir,
         installDir: dataDir,
       },
@@ -247,6 +254,7 @@ describe("createRuntime", () => {
     const runtime = createRuntime({
       config: {
         environment: "development",
+        mode: "development",
         dataDir,
         installDir: dataDir,
       },
@@ -286,6 +294,7 @@ describe("createRuntime", () => {
     const runtime = createRuntime({
       config: {
         environment: "development",
+        mode: "development",
         dataDir,
         installDir: dataDir,
       },
@@ -305,6 +314,72 @@ describe("createRuntime", () => {
     expect((await runtime.memoryService.get(expired.id))?.status).toBe(
       "archived",
     );
+  });
+
+  it("Stage 1：默认全新诞生、重启/换模型/删会话不改变身份与出生时间", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-runtime-stage1-"));
+    temporaryDirectories.push(dataDir);
+
+    const runtime1 = createRuntime({
+      config: {
+        environment: "development",
+        mode: "development",
+        dataDir,
+        installDir: dataDir,
+      },
+      provider: new FakeProvider({ name: "model-a" }),
+      now: () => "2026-12-29T08:00:00.000Z",
+    });
+    const started1 = await runtime1.individualService.onRuntimeStart();
+    expect(started1.identity.name).toBeNull();
+    expect(started1.identity.originMode).toBe("fresh_birth");
+    const session = await runtime1.sessionService.create({ title: "临时会话" });
+    await runtime1.sessionStore.save({ ...session, status: "closed" });
+    await rm(join(dataDir, "sessions", `${session.id}.json`), { force: true });
+    await runtime1.individualService.onRuntimeStop();
+
+    const runtime2 = createRuntime({
+      config: {
+        environment: "development",
+        mode: "development",
+        dataDir,
+        installDir: dataDir,
+      },
+      provider: new FakeProvider({ name: "model-b" }),
+      now: () => "2026-12-29T09:00:00.000Z",
+    });
+    const started2 = await runtime2.individualService.onRuntimeStart();
+    expect(started2.identity.individualId).toBe(started1.identity.individualId);
+    expect(started2.birth.bornAt).toBe(started1.birth.bornAt);
+    expect(started2.timeline.lastOfflineGapMs).toBe(3_600_000);
+    await runtime2.individualService.onRuntimeStop();
+  });
+
+  it("Stage 1：检测到旧 persona.json 自动以 legacy_imported 兼容引导", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-runtime-legacy-"));
+    temporaryDirectories.push(dataDir);
+
+    const legacyStore = new FilePersonaStore({ dataDir });
+    await legacyStore.save({
+      ...LEGACY_DAFEIYU_PERSONA,
+      name: "大肥鱼",
+      summary: "旧版伴侣配置",
+    });
+
+    const runtime = createRuntime({
+      config: {
+        environment: "development",
+        mode: "development",
+        dataDir,
+        installDir: dataDir,
+      },
+      provider: new FakeProvider(),
+      now: () => "2026-12-29T08:00:00.000Z",
+    });
+    const state = await runtime.individualService.getState();
+    expect(state.identity.originMode).toBe("legacy_imported");
+    expect(state.identity.name).toBe("大肥鱼");
+    expect(state.compatOverlay?.summary).toBe("旧版伴侣配置");
   });
 });
 

@@ -10,6 +10,7 @@ describe("Kotana SDK", () => {
     const runtime = createRuntime({
       config: {
         environment: "development",
+        mode: "development",
         dataDir: ".kotana-sdk-test",
         installDir: ".kotana-sdk-test",
       },

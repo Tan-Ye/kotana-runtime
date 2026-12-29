@@ -6,6 +6,11 @@ import { createWebConsoleService } from "../src/runtime/web-console-service.js";
 import type { RuntimeComponents } from "../src/runtime/create-runtime.js";
 import { ControlPlaneService } from "../src/control-plane/control-plane-service.js";
 import type { ControlAuditEntry } from "../src/control-plane/audit.js";
+import { IndividualService } from "../src/application/individual-service.js";
+import {
+  FileIndividualStateStore,
+  FilePersonalityAuditStore,
+} from "../src/adapters/persistence/file-individual-store.js";
 
 /** 测试期间的临时数据目录。 */
 const tempDirs: string[] = [];
@@ -361,6 +366,11 @@ function fakeRuntime(dataDir: string): {
       })),
     },
     notifyWatchChange: vi.fn(),
+    individualService: new IndividualService({
+      stateStore: new FileIndividualStateStore({ dataDir }),
+      auditStore: new FilePersonalityAuditStore({ dataDir }),
+      heartbeatIntervalMs: 0,
+    }),
     controlPlane,
   } as unknown as RuntimeComponents;
 
@@ -858,5 +868,62 @@ describe("createWebConsoleService", () => {
     const updated = (await service.handle("pet.update", { layerMode: "bottom" })) as { settings: { layerMode: string } };
     expect(updated.settings.layerMode).toBe("bottom");
     expect(auditEntries.map((entry) => entry.method)).toEqual(["pet.update"]);
+  });
+
+  it("Stage 1：individual.* 读写接口、硬上限拦截与回滚二次确认", async () => {
+    const { runtime, auditEntries } = fakeRuntime(makeDataDir());
+    const service = createWebConsoleService(runtime);
+
+    const initial = (await service.handle("individual.get", null)) as {
+      state: { identity: { individualId: string; name: string | null; originMode: string } };
+    };
+    expect(initial.state.identity.name).toBeNull();
+    expect(initial.state.identity.originMode).toBe("fresh_birth");
+
+    await service.handle("individual.name.set", { name: "星川", reason: "值班台命名" });
+    await service.handle("individual.style.update", {
+      sentenceLength: "balanced",
+      directness: 0.7,
+    });
+    const afterTemplate = (await service.handle("individual.template.apply", {
+      template: "legacy_dafeiyu",
+    })) as { identity: { individualId: string; originMode: string } };
+    expect(afterTemplate.identity.individualId).toBe(initial.state.identity.individualId);
+    expect(afterTemplate.identity.originMode).toBe("legacy_dafeiyu");
+
+    await expect(
+      service.handle("individual.personality.evolve", {
+        reason: "无证据",
+        evidenceIds: [],
+        deltas: { curiosity: 0.01 },
+      }),
+    ).rejects.toThrow("evidenceIds");
+
+    const evolved = (await service.handle("individual.personality.evolve", {
+      reason: "授权微调",
+      evidenceIds: ["exp-web-1"],
+      deltas: { curiosity: 0.02 },
+    })) as { audit: { changeId: string } };
+
+    const audits = (await service.handle("individual.audit.list", {
+      limit: 10,
+    })) as readonly { changeId: string }[];
+    expect(audits).toHaveLength(1);
+
+    await expect(
+      service.handle("individual.personality.rollback", {
+        targetChangeId: evolved.audit.changeId,
+        reason: "未确认回滚",
+      }),
+    ).rejects.toThrow("confirm=true");
+    expect(auditEntries.at(-1)?.outcome).toBe("confirmation-required");
+
+    await expect(
+      service.handle("individual.personality.rollback", {
+        targetChangeId: evolved.audit.changeId,
+        reason: "确认回滚",
+        confirm: true,
+      }),
+    ).resolves.toMatchObject({ audit: { kind: "rollback" } });
   });
 });

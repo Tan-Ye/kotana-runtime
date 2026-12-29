@@ -3,7 +3,9 @@ import {
   appendMessage,
   createSession,
   isCompanionSession,
+  withSessionSummary,
   type Session,
+  type SessionSummary,
 } from "../domain/session.js";
 import { createMessage, type Message, type MessageOrigin } from "../domain/message.js";
 import {
@@ -17,6 +19,10 @@ import {
   type MemoryRanker,
   type MemoryStore,
 } from "persistent-memory";
+import {
+  filterOutboundMemories,
+  isLocalOnlyMemory,
+} from "../domain/experience.js";
 import type { RuntimeState } from "../domain/runtime-state.js";
 import type { PromptAssembler } from "./prompt-assembler.js";
 import type { RuntimeStateReader } from "./mode-task-service.js";
@@ -27,6 +33,7 @@ import type {
 } from "./conversation-context.js";
 import type { MemoryCaptureService } from "./memory-capture-service.js";
 import type { PersonaService } from "companion-presence";
+import type { IndividualService } from "./individual-service.js";
 import type {
   RuntimeCommandExecutionResult,
   RuntimeCommandService,
@@ -62,6 +69,8 @@ export interface RuntimeServiceOptions {
   readonly promptAssembler?: PromptAssembler;
   /** 人格服务；提供时系统提示使用持久化人格。 */
   readonly personaService?: Pick<PersonaService, "get">;
+  /** 只读个体快照读取器；提供时优先以三层人格与三套时间装配系统提示（无写权限）。 */
+  readonly individualReader?: Pick<IndividualService, "getSnapshot">;
   /** 会话滑动窗口与摘要；未提供时仍发送完整会话。 */
   readonly conversationContext?: ConversationContextService;
   /** 对话摘要器；提供且消息超过窗口时生成摘要。 */
@@ -157,6 +166,9 @@ export class RuntimeService {
   /** 记忆检索服务；未接入记忆存储时为 undefined。 */
   private readonly memoryRetriever: MemoryRetriever | undefined;
 
+  /** 未注入 SessionService 时使用的按会话 ID 兜底串行队列。 */
+  private readonly fallbackSessionQueues = new Map<string, Promise<void>>();
+
   /** 创建 Runtime 应用服务。 */
   constructor(options: RuntimeServiceOptions) {
     const maxMemoryResults = options.maxMemoryResults ?? 12;
@@ -191,6 +203,8 @@ export class RuntimeService {
       limit: this.maxMemoryResults,
       // 没有命中就不注入：宁可这轮没有记忆，也不拿无关内容硬凑。
       recentOnMiss: false,
+      // 隐私硬拦截：local_only 记忆绝不进入排序或上下文。
+      excludeMemory: isLocalOnlyMemory,
     });
 
     if (result.degraded) {
@@ -203,7 +217,7 @@ export class RuntimeService {
       });
     }
 
-    return result.memories.map((entry) => entry.memory);
+    return filterOutboundMemories(result.memories.map((entry) => entry.memory));
   }
 
   /** 执行一轮用户输入。 */
@@ -248,8 +262,8 @@ export class RuntimeService {
 
       const commandResults: RuntimeCommandExecutionResult[] = [];
 
-      session = appendMessage(
-        session,
+      session = await this.appendMessageToSession(
+        session.id,
         createMessage({
           role: "user",
           content: input.content,
@@ -258,23 +272,27 @@ export class RuntimeService {
         }),
         this.now(),
       );
-      await this.options.sessionStore.save(session);
       await this.appendMessageLog(runId, session, "user");
       // 在请求 Provider 之前收缩上下文：摘要覆盖更早的消息，窗口只保留最近一批。
       session = await this.summarizeSession(session, runId);
-      await this.options.sessionStore.save(session);
 
+      const window = this.buildConversationWindow(session);
       await this.appendLog(runId, {
         eventType: "provider.requested",
         sessionId: session.id,
         payload: {
           provider: this.options.provider.name,
           messageCount: session.messages.length,
+          windowMessageCount: window.messages.length,
+          ...(window.truncated === undefined
+            ? {}
+            : { windowTruncated: window.truncated }),
+          ...(window.estimatedTokens === undefined
+            ? {}
+            : { estimatedWindowTokens: window.estimatedTokens }),
           memoryCount: memoryResults.length,
         },
       });
-
-      const window = this.buildConversationWindow(session);
       const systemPrompt = await this.assembleSystemPrompt(
         runtimeState,
         memoryResults,
@@ -313,8 +331,11 @@ export class RuntimeService {
         toolCalls: response.toolCalls,
         createdAt: this.now(),
       });
-      session = appendMessage(session, assistantMessage, this.now());
-      await this.options.sessionStore.save(session);
+      session = await this.appendMessageToSession(
+        session.id,
+        assistantMessage,
+        this.now(),
+      );
       await this.appendMessageLog(runId, session, "assistant", assistantMessage.id);
 
       if (response.commands?.length && this.options.runtimeCommandService) {
@@ -412,8 +433,8 @@ export class RuntimeService {
         });
       }
 
-      session = appendMessage(
-        session,
+      session = await this.appendMessageToSession(
+        session.id,
         createMessage({
           role: "user",
           content: input.content,
@@ -422,28 +443,32 @@ export class RuntimeService {
         }),
         this.now(),
       );
-      await this.options.sessionStore.save(session);
       await this.appendMessageLog(runId, session, "user");
       // 在请求 Provider 之前收缩上下文：摘要覆盖更早的消息，窗口只保留最近一批。
       session = await this.summarizeSession(session, runId);
-      await this.options.sessionStore.save(session);
 
       const commandResults: RuntimeCommandExecutionResult[] = [];
 
+      const window = this.buildConversationWindow(session);
       await this.appendLog(runId, {
         eventType: "provider.requested",
         sessionId: session.id,
         payload: {
           provider: this.options.provider.name,
           messageCount: session.messages.length,
+          windowMessageCount: window.messages.length,
+          ...(window.truncated === undefined
+            ? {}
+            : { windowTruncated: window.truncated }),
+          ...(window.estimatedTokens === undefined
+            ? {}
+            : { estimatedWindowTokens: window.estimatedTokens }),
           memoryCount: memoryResults.length,
           streaming: true,
         },
       });
 
       let response: ProviderResponse | undefined;
-
-      const window = this.buildConversationWindow(session);
       const systemPrompt = await this.assembleSystemPrompt(
         runtimeState,
         memoryResults,
@@ -499,8 +524,11 @@ export class RuntimeService {
         toolCalls: response.toolCalls,
         createdAt: this.now(),
       });
-      session = appendMessage(session, assistantMessage, this.now());
-      await this.options.sessionStore.save(session);
+      session = await this.appendMessageToSession(
+        session.id,
+        assistantMessage,
+        this.now(),
+      );
       await this.appendMessageLog(runId, session, "assistant", assistantMessage.id);
 
       if (response.commands?.length && this.options.runtimeCommandService) {
@@ -633,16 +661,35 @@ export class RuntimeService {
     const assembler = this.options.promptAssembler;
     if (!assembler) return undefined;
 
-    const persona = await this.options.personaService?.get();
+    const individualSnapshot = this.options.individualReader
+      ? await this.options.individualReader.getSnapshot()
+      : undefined;
+    const persona = individualSnapshot
+      ? undefined
+      : await this.options.personaService?.get();
     const activityDigest = await this.options.activityContextProvider
       ?.()
       .catch(() => undefined);
+    const outboundMemories = filterOutboundMemories(memories);
     const prompt = assembler
       .assemble({
         mode: state?.mode.mode ?? "leisure",
+        ...(individualSnapshot === undefined
+          ? {}
+          : {
+              individual: {
+                identity: individualSnapshot.state.identity,
+                birth: individualSnapshot.state.birth,
+                timeView: individualSnapshot.timeView,
+                personality: individualSnapshot.state.personality,
+                activeTransient: individualSnapshot.activeTransient,
+                expressionStyle: individualSnapshot.state.expressionStyle,
+                compatOverlay: individualSnapshot.state.compatOverlay,
+              },
+            }),
         ...(persona === undefined ? {} : { persona }),
         ...(isCompanionSession(session) ? { sessionKind: "companion" as const } : {}),
-        ...(memories.length > 0 ? { memories } : {}),
+        ...(outboundMemories.length > 0 ? { memories: outboundMemories } : {}),
         ...(summaryText === undefined ? {} : { conversationSummary: summaryText }),
         ...(summaryText === undefined || session.summary === undefined
           ? {}
@@ -655,10 +702,84 @@ export class RuntimeService {
     return prompt.length > 0 ? prompt : undefined;
   }
 
+  /** 按 sessionId 串行执行兜底读改写操作（仅在未注入 SessionService 时使用）。 */
+  private runFallbackSerialized<T>(
+    sessionId: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const key = sessionId.trim();
+    const previous = this.fallbackSessionQueues.get(key) ?? Promise.resolve();
+    const current = previous.then(operation, operation);
+    const tail = current.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.fallbackSessionQueues.set(key, tail);
+    void tail.finally(() => {
+      if (this.fallbackSessionQueues.get(key) === tail) {
+        this.fallbackSessionQueues.delete(key);
+      }
+    });
+    return current;
+  }
+
+  /** 按 sessionId 重读最新快照后追加消息，避免跨 await 的旧快照覆盖与状态冲突。 */
+  private async appendMessageToSession(
+    sessionId: string,
+    message: Message,
+    updatedAt: string,
+  ): Promise<Session> {
+    if (this.options.sessionService) {
+      return this.options.sessionService.appendMessage(
+        sessionId,
+        message,
+        updatedAt,
+      );
+    }
+
+    return this.runFallbackSerialized(sessionId, async () => {
+      const latest = await this.options.sessionStore.get(sessionId);
+      if (!latest) {
+        throw new Error(`会话不存在：${sessionId}`);
+      }
+      if (latest.status !== "active") {
+        throw new Error("已关闭的会话不能追加消息");
+      }
+      if (latest.messages.some((item) => item.id === message.id)) {
+        return latest;
+      }
+      const next = appendMessage(latest, message, updatedAt);
+      await this.options.sessionStore.save(next);
+      return next;
+    });
+  }
+
+  /** 按 sessionId 重读最新快照后更新摘要，保留并发消息且不覆写已关闭会话。 */
+  private async persistSessionSummary(
+    sessionId: string,
+    summary: SessionSummary,
+  ): Promise<Session | null> {
+    if (this.options.sessionService) {
+      return this.options.sessionService.updateSummary(sessionId, summary);
+    }
+
+    return this.runFallbackSerialized(sessionId, async () => {
+      const latest = await this.options.sessionStore.get(sessionId);
+      if (!latest || latest.status !== "active") {
+        return null;
+      }
+      const next = withSessionSummary(latest, summary);
+      await this.options.sessionStore.save(next);
+      return next;
+    });
+  }
+
   /** 取发给 Provider 的滑动窗口；未配置上下文服务时发送完整会话。 */
   private buildConversationWindow(session: Session): {
     readonly messages: readonly Message[];
     readonly summaryText?: string;
+    readonly truncated?: boolean;
+    readonly estimatedTokens?: number;
   } {
     const context = this.options.conversationContext;
 
@@ -690,19 +811,28 @@ export class RuntimeService {
     try {
       const summarized = await context.summarizeIfNeeded(session, summarizer);
 
-      if (summarized === null) {
+      if (summarized === null || summarized.summary === undefined) {
+        return session;
+      }
+
+      const persisted = await this.persistSessionSummary(
+        session.id,
+        summarized.summary,
+      );
+
+      if (persisted === null) {
         return session;
       }
 
       await this.appendLog(runId, {
         eventType: "conversation.summarized",
-        sessionId: session.id,
+        sessionId: persisted.id,
         payload: {
-          throughMessageId: summarized.summary?.throughMessageId ?? null,
-          messageCount: session.messages.length,
+          throughMessageId: persisted.summary?.throughMessageId ?? null,
+          messageCount: persisted.messages.length,
         },
       });
-      return summarized;
+      return persisted;
     } catch (error) {
       await this.appendLog(runId, {
         eventType: "memory.capture.failed",
@@ -749,6 +879,7 @@ export class RuntimeService {
     state: RuntimeState | undefined,
     memories: readonly Memory[],
   ): Readonly<Record<string, unknown>> {
+    const outboundMemories = filterOutboundMemories(memories);
     return {
       ...(state
         ? {
@@ -760,9 +891,9 @@ export class RuntimeService {
             })),
           }
         : {}),
-      ...(memories.length > 0
+      ...(outboundMemories.length > 0
         ? {
-            memories: memories.map((memory) => ({
+            memories: outboundMemories.map((memory) => ({
               id: memory.id,
               type: memory.type,
               content: memory.content,

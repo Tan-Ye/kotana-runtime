@@ -6,7 +6,9 @@ import {
   ensureDataDirectory,
   loadRuntimeConfig,
   resolveDataDirectory,
+  resolvePetStrictExit,
   resolveRuntimeEnvironment,
+  resolveRuntimeMode,
 } from "../../src/runtime/config.js";
 
 // 记录测试创建的临时目录，确保测试结束后不残留文件。
@@ -85,9 +87,49 @@ describe("运行时配置", () => {
       }),
     ).toEqual({
       environment: "production",
+      mode: "desktop",
       dataDir: "C:\\Apps\\Kotana\\data",
       installDir: "C:\\Apps\\Kotana",
     });
+  });
+
+  it("按显式参数 > KOTANA_MODE > 环境默认 解析运行模式", () => {
+    expect(resolveRuntimeMode({ environment: "development", env: {} })).toBe(
+      "development",
+    );
+    expect(resolveRuntimeMode({ environment: "production", env: {} })).toBe(
+      "desktop",
+    );
+    expect(
+      resolveRuntimeMode({
+        environment: "production",
+        env: { KOTANA_MODE: "headless" },
+      }),
+    ).toBe("headless");
+    expect(
+      resolveRuntimeMode({
+        environment: "production",
+        mode: "development",
+        env: { KOTANA_MODE: "headless" },
+      }),
+    ).toBe("development");
+    expect(() => resolveRuntimeMode({ env: { KOTANA_MODE: "invalid" } })).toThrow(
+      /Invalid KOTANA_MODE value/,
+    );
+  });
+
+  it("解析桌宠严格退出兼容开关，默认 false", () => {
+    expect(resolvePetStrictExit({})).toBe(false);
+    expect(resolvePetStrictExit({}, true)).toBe(true);
+    expect(resolvePetStrictExit({ KOTANA_PET_STRICT_EXIT: "false" }, true)).toBe(
+      false,
+    );
+    expect(resolvePetStrictExit({ KOTANA_PET_STRICT_EXIT: "1" }, false)).toBe(
+      true,
+    );
+    expect(() =>
+      resolvePetStrictExit({ KOTANA_PET_STRICT_EXIT: "maybe" }),
+    ).toThrow(/Invalid KOTANA_PET_STRICT_EXIT value/);
   });
 });
 

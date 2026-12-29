@@ -16,6 +16,9 @@ import type { RuntimeCommand } from "../../src/domain/runtime-command.js";
 import type { RuntimeState } from "../../src/domain/runtime-state.js";
 import type { RuntimeStateStore } from "../../src/ports/runtime-state-store.js";
 import { InMemorySessionStore } from "../fixtures/in-memory-session-store.js";
+import { SessionService } from "../../src/application/session-service.js";
+import { publishProactiveToSession } from "../../src/adapters/companion/web-session-inbox.js";
+import type { ActiveSessionStore } from "../../src/ports/active-session-store.js";
 import { ConversationContextService } from "../../src/application/conversation-context.js";
 import type { PromptAssembler } from "../../src/application/prompt-assembler.js";
 import type { MemoryRanker, RankedMemory } from "persistent-memory";
@@ -788,5 +791,159 @@ describe("RuntimeService", () => {
     await vi.waitFor(() => {
       expect(captured).toEqual(["qq:我有点累"]);
     });
+  });
+
+  it("KRT-201/217：模型等待期间主动问候写入活动会话不会被迟到回复覆盖", async () => {
+    const store = new InMemorySessionStore();
+    let activeId: string | null = null;
+    const activeStore: ActiveSessionStore = {
+      read: async () => activeId,
+      write: async (id) => {
+        activeId = id;
+      },
+    };
+    const sessionService = new SessionService({
+      sessionStore: store,
+      activeSessionStore: activeStore,
+      now: () => "2026-12-29T00:00:00.000Z",
+    });
+    const companion = await sessionService.getOrCreateCompanion();
+    await sessionService.activate(companion.id);
+
+    let releaseProvider!: () => void;
+    const providerEntered = new Promise<void>((resolve) => {
+      releaseProvider = resolve;
+    });
+    let allowFinish!: () => void;
+    const finishGate = new Promise<void>((resolve) => {
+      allowFinish = resolve;
+    });
+
+    const provider: Provider = {
+      name: "deferred-test",
+      complete: async () => {
+        releaseProvider();
+        await finishGate;
+        return { content: "模型回复", toolCalls: [], finishReason: "stop" };
+      },
+    };
+    const service = new RuntimeService({
+      sessionStore: store,
+      sessionService,
+      provider,
+      now: () => "2026-12-29T00:00:00.000Z",
+    });
+
+    const runPromise = service.run({
+      sessionId: companion.id,
+      content: "你好",
+    });
+    await providerEntered;
+
+    // 模拟模型等待期间主动问候并发写入同一活动会话。
+    await publishProactiveToSession(
+      { sessionService },
+      "记得喝点水",
+      "2026-12-29T00:00:05.000Z",
+    );
+    await publishProactiveToSession(
+      { sessionService },
+      "外面有点冷",
+      "2026-12-29T00:00:06.000Z",
+    );
+
+    allowFinish();
+    await runPromise;
+
+    const loaded = await sessionService.get(companion.id);
+    expect(loaded?.messages.map((m) => m.content)).toEqual([
+      "你好",
+      "记得喝点水",
+      "外面有点冷",
+      "模型回复",
+    ]);
+  });
+
+  it("KRT-203：模型等待期间会话被关闭后，run 与 runStream 绝不把 closed 覆写回 active", async () => {
+    for (const streaming of [false, true]) {
+      const store = new InMemorySessionStore();
+      let activeId: string | null = null;
+      const activeStore: ActiveSessionStore = {
+        read: async () => activeId,
+        write: async (id) => {
+          activeId = id;
+        },
+      };
+      const sessionService = new SessionService({
+        sessionStore: store,
+        activeSessionStore: activeStore,
+        now: () => "2026-12-29T00:00:00.000Z",
+      });
+      const session = await sessionService.create({ id: `close-race-${streaming}` });
+      const runLogger = new RecordingRunLogger();
+
+      let signalEntered!: () => void;
+      const providerEntered = new Promise<void>((resolve) => {
+        signalEntered = resolve;
+      });
+      let allowFinish!: () => void;
+      const finishGate = new Promise<void>((resolve) => {
+        allowFinish = resolve;
+      });
+
+      const provider: Provider = {
+        name: "close-race-provider",
+        complete: async () => {
+          signalEntered();
+          await finishGate;
+          return { content: "迟到回复", toolCalls: [], finishReason: "stop" };
+        },
+        ...(streaming
+          ? {
+              stream: async function* () {
+                signalEntered();
+                await finishGate;
+                yield { type: "text.delta" as const, text: "迟到" };
+                yield {
+                  type: "completed" as const,
+                  response: {
+                    content: "迟到回复",
+                    toolCalls: [],
+                    finishReason: "stop" as const,
+                  },
+                };
+              },
+            }
+          : {}),
+      };
+      const service = new RuntimeService({
+        sessionStore: store,
+        sessionService,
+        provider,
+        runLogger,
+        now: () => "2026-12-29T00:00:00.000Z",
+      });
+
+      const runPromise = streaming
+        ? (async () => {
+            for await (const _event of service.runStream({
+              sessionId: session.id,
+              content: "开始",
+            })) {
+              // consume stream
+            }
+          })()
+        : service.run({ sessionId: session.id, content: "开始" });
+
+      await providerEntered;
+      await sessionService.close(session.id);
+      allowFinish();
+
+      await expect(runPromise).rejects.toThrow("已关闭的会话不能追加消息");
+      const persisted = await sessionService.get(session.id);
+      expect(persisted?.status).toBe("closed");
+      expect(persisted?.messages.map((m) => m.content)).toEqual(["开始"]);
+      expect(runLogger.events.at(-1)?.eventType).toBe("run.failed");
+    }
   });
 });

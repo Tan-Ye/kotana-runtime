@@ -3,10 +3,15 @@ import type {
   ApprovalRespondResult,
   BackupInspectionView,
   BackupResultView,
+  BudgetConfigUpdateInput,
+  BudgetConfigView,
   CapabilitiesView,
   ChatSendResult,
   ClearPreviewView,
   ClearResultView,
+  CognitionGatewayStatusView,
+  CognitionModelRole,
+  CognitionRoutingView,
   CollectorStatus,
   DiagnosticsExportView,
   DiagnosticsPreviewView,
@@ -450,6 +455,30 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
     input: UsagePricingUpdateInput,
   ): Promise<UsagePricingView> {
     return this.request("usage.pricing.update", input);
+  }
+
+  getBudgetStatus(): Promise<CognitionGatewayStatusView> {
+    return this.request("budget.status", null);
+  }
+
+  getBudgetConfig(): Promise<BudgetConfigView> {
+    return this.request("budget.config.get", null);
+  }
+
+  updateBudgetConfig(
+    input: BudgetConfigUpdateInput,
+  ): Promise<BudgetConfigView> {
+    return this.request("budget.config.update", input);
+  }
+
+  getCognitionRouting(): Promise<CognitionRoutingView> {
+    return this.request("cognition.routing.get", null);
+  }
+
+  updateCognitionRouting(
+    roles: Partial<Record<CognitionModelRole, string | null>>,
+  ): Promise<CognitionRoutingView> {
+    return this.request("cognition.routing.update", { roles });
   }
 
   createBackup(

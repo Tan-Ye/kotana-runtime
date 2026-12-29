@@ -22,6 +22,7 @@ function config(
 ): RuntimeConfig {
   return {
     environment,
+    mode: environment === "production" ? "desktop" : "development",
     dataDir: path.join(installDir, environment === "development" ? ".kotana-dev" : "data"),
     installDir,
   };

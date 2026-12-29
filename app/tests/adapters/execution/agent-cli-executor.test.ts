@@ -115,5 +115,86 @@ describe("classifyAgentResult", () => {
     expect(classifyAgentResult({ ok: true, text: "随便说说", timedOut: false })).toBe("failed");
     expect(classifyAgentResult({ ok: false, text: "完成：假的", timedOut: false })).toBe("failed");
     expect(classifyAgentResult({ ok: false, text: "", timedOut: true })).toBe("timed-out");
+    expect(
+      classifyAgentResult({ ok: true, text: "完成：伪造", timedOut: false, exitCode: 1 }),
+    ).toBe("failed");
+  });
+
+  it("KRT-218/219：启动前取消为 confirmed，执行中取消为 termination-unconfirmed 且返回三层结果", async () => {
+    const preAbort = new AbortController();
+    preAbort.abort();
+    const executor = new AgentCliExecutor({
+      invoker: {
+        invoke: async () => {
+          throw new Error("不应启动");
+        },
+      },
+    });
+    const preResult = await executor.run({
+      id: "task-pre",
+      prompt: "取消",
+      cwd: "D:/work",
+      agentId: "claude",
+      signal: preAbort.signal,
+    });
+    expect(preResult.outcome).toBe("cancelled");
+    expect(preResult.cancellationState).toBe("confirmed");
+    expect(preResult.resultLayers).toEqual({
+      processExit: "cancelled",
+      selfReport: "empty",
+      acceptance: "cancelled",
+    });
+
+    const midAbort = new AbortController();
+    let rejectLate!: (err: Error) => void;
+    const midExecutor = new AgentCliExecutor({
+      invoker: {
+        invoke: () =>
+          new Promise((_resolve, reject) => {
+            rejectLate = reject;
+          }),
+      },
+    });
+    const pending = midExecutor.run({
+      id: "task-mid",
+      prompt: "长任务",
+      cwd: "D:/work",
+      agentId: "claude",
+      signal: midAbort.signal,
+    });
+    midAbort.abort();
+    const midResult = await pending;
+    // 迟到 rejection 不得触发未处理的 Promise 拒绝。
+    rejectLate(new Error("late failure"));
+    await Promise.resolve();
+
+    expect(midResult.outcome).toBe("cancelled");
+    expect(midResult.cancellationState).toBe("termination-unconfirmed");
+    expect(midResult.text).toContain("termination-unconfirmed");
+    expect(midResult.resultLayers?.processExit).toBe("cancelled");
+  });
+
+  it("KRT-219：正常执行时准确填报三层结果契约", async () => {
+    const executor = new AgentCliExecutor({
+      invoker: {
+        invoke: async () => ({
+          ok: true,
+          text: "完成：已经改好",
+          exitCode: 0,
+          durationMs: 10,
+        }),
+      },
+    });
+    const result = await executor.run({
+      id: "task-layers",
+      prompt: "修一下",
+      cwd: "D:/work",
+      agentId: "claude",
+    });
+    expect(result.resultLayers).toEqual({
+      processExit: "exited-zero",
+      selfReport: "done",
+      acceptance: "done",
+    });
   });
 });

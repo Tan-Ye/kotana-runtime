@@ -56,6 +56,33 @@ export type AgentOutcome =
   | "timed-out"
   | "cancelled";
 
+/** 取消确认状态：区分已确认终止与仅停止等待（外部执行者可能仍在后台运行）。 */
+export type CancellationState = "confirmed" | "termination-unconfirmed";
+
+/** 第一层：进程退出结果（客观事实层）。 */
+export type ProcessExitStatus =
+  | "exited-zero"
+  | "exited-nonzero"
+  | "timed-out"
+  | "cancelled"
+  | "spawn-error"
+  | "unknown";
+
+/** 第二层：执行者自述结果（按约定首行前缀解析）。 */
+export type ExecutorSelfReport =
+  | "done"
+  | "failed"
+  | "needs-approval"
+  | "unformatted"
+  | "empty";
+
+/** 三层结果契约：进程退出、执行者自述与 Kotana 业务验收严格分离。 */
+export interface AgentResultLayers {
+  readonly processExit: ProcessExitStatus;
+  readonly selfReport: ExecutorSelfReport;
+  readonly acceptance: AgentOutcome;
+}
+
 /** 一次派活的最终结果。 */
 export interface AgentResult {
   /** 验收结论。 */
@@ -68,6 +95,10 @@ export interface AgentResult {
   readonly exitCode: number | null;
   /** 从开始到结束的耗时，单位为毫秒。 */
   readonly durationMs: number;
+  /** 取消时的确认状态；仅 `outcome === "cancelled"` 时填写。 */
+  readonly cancellationState?: CancellationState;
+  /** 三层结果明细：区分进程退出、执行者自述与 Kotana 业务验收。 */
+  readonly resultLayers?: AgentResultLayers;
   /** 下属进程的原始标准输出；用于留痕排查。 */
   readonly stdout?: string;
   /** 下属进程的原始标准错误；用于留痕排查。 */
