@@ -3,6 +3,9 @@ import { useSyncExternalStore } from "react";
 /** 值班台内置的三套视觉主题。 */
 export type ConsoleTheme = "porcelain" | "abyss" | "sage";
 
+/** 值班台双层视角：日常交流层 / 开发者观测层。 */
+export type ConsoleLayer = "daily" | "developer";
+
 /** 主题选项元数据，供顶栏主题切换器渲染。 */
 export const CONSOLE_THEMES: readonly {
   readonly value: ConsoleTheme;
@@ -45,6 +48,7 @@ interface PersistedUiPreferencesV1 {
   readonly activeAvatarId: string;
   readonly savedAvatars: readonly SavedAvatarRecord[];
   readonly inspectorOpen: boolean;
+  readonly layer?: ConsoleLayer;
 }
 
 /** 前端订阅的界面偏好快照。 */
@@ -54,6 +58,7 @@ export interface UiPreferencesSnapshot {
   readonly activeAvatarId: string;
   readonly savedAvatars: readonly SavedAvatarRecord[];
   readonly inspectorOpen: boolean;
+  readonly layer: ConsoleLayer;
   /** 本地偏好 JSON 损坏或写入失败时的可读错误，绝不静默吞掉。 */
   readonly storageError: string | null;
 }
@@ -67,6 +72,10 @@ export interface KeyValueStorage {
 
 function isConsoleTheme(value: unknown): value is ConsoleTheme {
   return value === "porcelain" || value === "abyss" || value === "sage";
+}
+
+function isConsoleLayer(value: unknown): value is ConsoleLayer {
+  return value === "daily" || value === "developer";
 }
 
 /** 仅允许安全位图 Data URL，禁止 image/svg+xml 等可执行负载。 */
@@ -95,6 +104,7 @@ function parsePersistedPreferences(raw: string | null): UiPreferencesSnapshot {
     activeAvatarId: DEFAULT_AVATAR_ID,
     savedAvatars: [],
     inspectorOpen: true,
+    layer: "daily",
     storageError: null,
   };
 
@@ -129,6 +139,9 @@ function parsePersistedPreferences(raw: string | null): UiPreferencesSnapshot {
   }
 
   const theme = isConsoleTheme(record["theme"]) ? record["theme"] : "porcelain";
+  const layer: ConsoleLayer = isConsoleLayer(record["layer"])
+    ? record["layer"]
+    : "daily";
   const inspectorOpen =
     typeof record["inspectorOpen"] === "boolean" ? record["inspectorOpen"] : true;
 
@@ -136,6 +149,7 @@ function parsePersistedPreferences(raw: string | null): UiPreferencesSnapshot {
     return {
       ...fallback,
       theme,
+      layer,
       inspectorOpen,
       storageError: "头像历史记录字段损坏（非数组），已暂时回退默认头像。",
     };
@@ -147,6 +161,7 @@ function parsePersistedPreferences(raw: string | null): UiPreferencesSnapshot {
       return {
         ...fallback,
         theme,
+        layer,
         inspectorOpen,
         storageError: "头像历史记录中存在损坏条目，已回退默认头像；可在头像管理中清理重置。",
       };
@@ -165,6 +180,7 @@ function parsePersistedPreferences(raw: string | null): UiPreferencesSnapshot {
   return {
     schemaVersion: 1,
     theme,
+    layer,
     activeAvatarId: activeExists ? rawActiveId : DEFAULT_AVATAR_ID,
     savedAvatars: savedAvatars.slice(0, MAX_SAVED_AVATARS),
     inspectorOpen,
@@ -217,6 +233,12 @@ export class UiPreferencesStore {
   setTheme(theme: ConsoleTheme): void {
     if (!isConsoleTheme(theme) || this.snapshot.theme === theme) return;
     this.commit({ ...this.snapshot, theme });
+  }
+
+  /** 切换日常交流层 / 开发者观测层并落盘。 */
+  setLayer(layer: ConsoleLayer): void {
+    if (!isConsoleLayer(layer) || this.snapshot.layer === layer) return;
+    this.commit({ ...this.snapshot, layer });
   }
 
   /** 展开或收起右侧管家侧栏。 */
@@ -337,6 +359,7 @@ export class UiPreferencesStore {
     const clean: UiPreferencesSnapshot = {
       schemaVersion: 1,
       theme: this.snapshot.theme,
+      layer: this.snapshot.layer,
       activeAvatarId: DEFAULT_AVATAR_ID,
       savedAvatars: [],
       inspectorOpen: this.snapshot.inspectorOpen,
@@ -371,6 +394,7 @@ export class UiPreferencesStore {
         activeAvatarId: next.activeAvatarId,
         savedAvatars: next.savedAvatars,
         inspectorOpen: next.inspectorOpen,
+        layer: next.layer,
       };
       try {
         this.storage.setItem(this.storageKey, JSON.stringify(payload));

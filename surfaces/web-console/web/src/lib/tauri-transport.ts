@@ -1,5 +1,36 @@
 import type {
   ApprovalRequest,
+  ArchiveWithSummaryResultView,
+  ExperiencePrivacy,
+  GrowthAuditRecordView,
+  GrowthGoalCreateInput,
+  GrowthReflectionRunOptions,
+  GrowthSummaryView,
+  GrowthSyncResultView,
+  GrowthWorkAdvanceInput,
+  GrowthWorkAdvanceResultView,
+  HomeFileEntryView,
+  HomeFileReadResultView,
+  HomeSubdirectory,
+  IndividualEvolutionResultView,
+  IndividualSnapshotView,
+  IndividualStateView,
+  IndividualTemplateId,
+  InterestItemView,
+  LifeActivityRecordView,
+  LifeGoalView,
+  LifeSettingsView,
+  LifeSnapshotView,
+  LifeTickResultView,
+  LongTermGoalView,
+  PersonalityAuditRecordView,
+  PersonalWorkView,
+  ReflectionPeriod,
+  ReflectionReportView,
+  ResolveConflictResultView,
+  UpdateExpressionStyleInput,
+  UpdateLifeSettingsInput,
+  VerifiedSkillView,
   ApprovalRespondResult,
   BackupInspectionView,
   BackupResultView,
@@ -103,6 +134,36 @@ export interface ReadOnlyRuntimeTransport {
   deleteMemory(id: string): Promise<boolean>;
   /** 导出全部记忆为 JSON 文本。 */
   exportMemories(): Promise<string>;
+  listMemoryConflicts(): Promise<readonly Memory[]>;
+  demoteMemory(id: string, options?: { readonly weightMultiplier?: number; readonly reason?: string }): Promise<Memory>;
+  summarizeArchiveMemories(memoryIds: readonly string[], options?: { readonly summaryContent?: string; readonly reason?: string }): Promise<ArchiveWithSummaryResultView>;
+  resolveMemoryConflict(winnerId: string, loserIds: readonly string[], reason?: string): Promise<ResolveConflictResultView>;
+  setMemoryPrivacy(id: string, privacy: ExperiencePrivacy): Promise<Memory>;
+  deleteMemoryConfirmed(id: string): Promise<boolean>;
+  getIndividual(): Promise<IndividualSnapshotView>;
+  listIndividualAudits(options?: { readonly limit?: number; readonly since?: string }): Promise<readonly PersonalityAuditRecordView[]>;
+  setIndividualName(name: string | null, reason?: string): Promise<IndividualStateView>;
+  updateIndividualStyle(input: UpdateExpressionStyleInput): Promise<IndividualStateView>;
+  applyIndividualTemplate(template: IndividualTemplateId): Promise<IndividualStateView>;
+  rollbackPersonality(targetChangeId: string, reason?: string): Promise<IndividualEvolutionResultView>;
+  getLife(): Promise<LifeSnapshotView>;
+  listLifeActivities(options?: { readonly limit?: number; readonly since?: string }): Promise<readonly LifeActivityRecordView[]>;
+  listLifeGoals(): Promise<readonly LifeGoalView[]>;
+  listHomeSpace(subdir?: HomeSubdirectory): Promise<readonly HomeFileEntryView[]>;
+  readHomeFile(relativePath: string, maxChars?: number): Promise<HomeFileReadResultView>;
+  updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView>;
+  tickLife(allowActivity?: boolean): Promise<LifeTickResultView>;
+  getGrowthSummary(): Promise<GrowthSummaryView>;
+  listGrowthInterests(): Promise<readonly InterestItemView[]>;
+  listGrowthGoals(): Promise<readonly LongTermGoalView[]>;
+  listGrowthWorks(): Promise<readonly PersonalWorkView[]>;
+  listGrowthSkills(): Promise<readonly VerifiedSkillView[]>;
+  listGrowthReflections(options?: { readonly period?: ReflectionPeriod; readonly limit?: number }): Promise<readonly ReflectionReportView[]>;
+  listGrowthAudits(options?: { readonly limit?: number; readonly since?: string }): Promise<readonly GrowthAuditRecordView[]>;
+  syncGrowth(): Promise<GrowthSyncResultView>;
+  runGrowthReflection(period: ReflectionPeriod, options?: GrowthReflectionRunOptions): Promise<ReflectionReportView>;
+  createGrowthGoal(input: GrowthGoalCreateInput): Promise<LongTermGoalView>;
+  advanceGrowthWork(input: GrowthWorkAdvanceInput): Promise<GrowthWorkAdvanceResultView>;
   /** 读取人格。 */
   getPersona(): Promise<Persona>;
   /** 修改人格并立即持久化。 */
@@ -292,6 +353,126 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
 
   exportMemories(): Promise<string> {
     return this.request("memory.export", null);
+  }
+
+  listMemoryConflicts(): Promise<readonly Memory[]> {
+    return this.request("memory.conflicts.list", null);
+  }
+
+  demoteMemory(id: string, options?: { readonly weightMultiplier?: number; readonly reason?: string }): Promise<Memory> {
+    return this.request("memory.demote", { id, ...(options ?? {}) });
+  }
+
+  summarizeArchiveMemories(memoryIds: readonly string[], options?: { readonly summaryContent?: string; readonly reason?: string }): Promise<ArchiveWithSummaryResultView> {
+    return this.request("memory.summarizeArchive", { memoryIds, ...(options ?? {}) });
+  }
+
+  resolveMemoryConflict(winnerId: string, loserIds: readonly string[], reason?: string): Promise<ResolveConflictResultView> {
+    return this.request("memory.resolveConflict", { winnerId, loserIds, ...(reason === undefined ? {} : { reason }) });
+  }
+
+  setMemoryPrivacy(id: string, privacy: ExperiencePrivacy): Promise<Memory> {
+    return this.request("memory.privacy.set", { id, privacy });
+  }
+
+  deleteMemoryConfirmed(id: string): Promise<boolean> {
+    return this.request("memory.deleteConfirmed", { id, confirm: true });
+  }
+
+  getIndividual(): Promise<IndividualSnapshotView> {
+    return this.request("individual.get", null);
+  }
+
+  listIndividualAudits(options?: { readonly limit?: number; readonly since?: string }): Promise<readonly PersonalityAuditRecordView[]> {
+    return this.request("individual.audit.list", options ?? null);
+  }
+
+  setIndividualName(name: string | null, reason?: string): Promise<IndividualStateView> {
+    return this.request("individual.name.set", { name, ...(reason === undefined ? {} : { reason }) });
+  }
+
+  updateIndividualStyle(input: UpdateExpressionStyleInput): Promise<IndividualStateView> {
+    return this.request("individual.style.update", input);
+  }
+
+  applyIndividualTemplate(template: IndividualTemplateId): Promise<IndividualStateView> {
+    return this.request("individual.template.apply", { template });
+  }
+
+  rollbackPersonality(targetChangeId: string, reason?: string): Promise<IndividualEvolutionResultView> {
+    return this.request("individual.personality.rollback", { targetChangeId, confirm: true, ...(reason === undefined ? {} : { reason }) });
+  }
+
+  getLife(): Promise<LifeSnapshotView> {
+    return this.request("life.get", null);
+  }
+
+  listLifeActivities(options?: { readonly limit?: number; readonly since?: string }): Promise<readonly LifeActivityRecordView[]> {
+    return this.request("life.activities.list", options ?? null);
+  }
+
+  listLifeGoals(): Promise<readonly LifeGoalView[]> {
+    return this.request("life.goals.list", null);
+  }
+
+  listHomeSpace(subdir?: HomeSubdirectory): Promise<readonly HomeFileEntryView[]> {
+    return this.request("life.home.list", subdir === undefined ? null : { subdir });
+  }
+
+  readHomeFile(relativePath: string, maxChars?: number): Promise<HomeFileReadResultView> {
+    return this.request("life.home.read", { relativePath, ...(maxChars === undefined ? {} : { maxChars }) });
+  }
+
+  updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView> {
+    return this.request("life.settings.update", patch);
+  }
+
+  tickLife(allowActivity = true): Promise<LifeTickResultView> {
+    return this.request("life.tick", { allowActivity });
+  }
+
+  getGrowthSummary(): Promise<GrowthSummaryView> {
+    return this.request("growth.get", null);
+  }
+
+  listGrowthInterests(): Promise<readonly InterestItemView[]> {
+    return this.request("growth.interests.list", null);
+  }
+
+  listGrowthGoals(): Promise<readonly LongTermGoalView[]> {
+    return this.request("growth.goals.list", null);
+  }
+
+  listGrowthWorks(): Promise<readonly PersonalWorkView[]> {
+    return this.request("growth.works.list", null);
+  }
+
+  listGrowthSkills(): Promise<readonly VerifiedSkillView[]> {
+    return this.request("growth.skills.list", null);
+  }
+
+  listGrowthReflections(options?: { readonly period?: ReflectionPeriod; readonly limit?: number }): Promise<readonly ReflectionReportView[]> {
+    return this.request("growth.reflections.list", options ?? null);
+  }
+
+  listGrowthAudits(options?: { readonly limit?: number; readonly since?: string }): Promise<readonly GrowthAuditRecordView[]> {
+    return this.request("growth.audit.list", options ?? null);
+  }
+
+  syncGrowth(): Promise<GrowthSyncResultView> {
+    return this.request("growth.sync", null);
+  }
+
+  runGrowthReflection(period: ReflectionPeriod, options?: GrowthReflectionRunOptions): Promise<ReflectionReportView> {
+    return this.request("growth.reflection.run", { period, ...(options?.force === true ? { force: true } : {}) });
+  }
+
+  createGrowthGoal(input: GrowthGoalCreateInput): Promise<LongTermGoalView> {
+    return this.request("growth.goal.create", input);
+  }
+
+  advanceGrowthWork(input: GrowthWorkAdvanceInput): Promise<GrowthWorkAdvanceResultView> {
+    return this.request("growth.work.advance", input);
   }
 
   getPersona(): Promise<Persona> {

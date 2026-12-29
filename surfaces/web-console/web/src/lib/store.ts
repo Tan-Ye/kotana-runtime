@@ -2,6 +2,37 @@ import { useSyncExternalStore } from "react";
 import type {
   ActionableError,
   ApprovalRequest,
+  ArchiveWithSummaryResultView,
+  ExperiencePrivacy,
+  GrowthAuditRecordView,
+  GrowthGoalCreateInput,
+  GrowthReflectionRunOptions,
+  GrowthSummaryView,
+  GrowthSyncResultView,
+  GrowthWorkAdvanceInput,
+  GrowthWorkAdvanceResultView,
+  HomeFileEntryView,
+  HomeFileReadResultView,
+  HomeSubdirectory,
+  IndividualEvolutionResultView,
+  IndividualSnapshotView,
+  IndividualStateView,
+  IndividualTemplateId,
+  InterestItemView,
+  LifeActivityRecordView,
+  LifeGoalView,
+  LifeSettingsView,
+  LifeSnapshotView,
+  LifeTickResultView,
+  LongTermGoalView,
+  PersonalityAuditRecordView,
+  PersonalWorkView,
+  ReflectionPeriod,
+  ReflectionReportView,
+  ResolveConflictResultView,
+  UpdateExpressionStyleInput,
+  UpdateLifeSettingsInput,
+  VerifiedSkillView,
   ApprovalRespondResult,
   BackupInspectionView,
   BackupResultView,
@@ -677,6 +708,178 @@ export class KotanaStore {
   /** 导出全部记忆为 JSON 文本。 */
   exportMemories(): Promise<string> {
     return this.bridge.exportMemories();
+  }
+
+  /** 重新读取记忆列表（经历治理写操作后用于同步快照）。 */
+  async refreshMemories(): Promise<readonly Memory[]> {
+    const memories = await this.bridge.listMemories();
+    const sorted = sortMemories(memories);
+    this.set({ memories: sorted });
+    return sorted;
+  }
+
+  listMemoryConflicts(): Promise<readonly Memory[]> {
+    return this.bridge.listMemoryConflicts();
+  }
+
+  async demoteMemory(
+    id: string,
+    options?: { readonly weightMultiplier?: number; readonly reason?: string },
+  ): Promise<Memory> {
+    const updated = await this.bridge.demoteMemory(id, options);
+    this.replaceMemory(updated);
+    return updated;
+  }
+
+  async summarizeArchiveMemories(
+    memoryIds: readonly string[],
+    options?: { readonly summaryContent?: string; readonly reason?: string },
+  ): Promise<ArchiveWithSummaryResultView> {
+    const result = await this.bridge.summarizeArchiveMemories(memoryIds, options);
+    await this.refreshMemories();
+    return result;
+  }
+
+  async resolveMemoryConflict(
+    winnerId: string,
+    loserIds: readonly string[],
+    reason?: string,
+  ): Promise<ResolveConflictResultView> {
+    const result = await this.bridge.resolveMemoryConflict(winnerId, loserIds, reason);
+    await this.refreshMemories();
+    return result;
+  }
+
+  async setMemoryPrivacy(id: string, privacy: ExperiencePrivacy): Promise<Memory> {
+    const updated = await this.bridge.setMemoryPrivacy(id, privacy);
+    this.replaceMemory(updated);
+    return updated;
+  }
+
+  async deleteMemoryConfirmed(id: string): Promise<boolean> {
+    const deleted = await this.bridge.deleteMemoryConfirmed(id);
+    if (deleted) {
+      this.set({
+        memories: this.snapshot.memories.filter((memory) => memory.id !== id),
+      });
+    }
+    return deleted;
+  }
+
+  getIndividual(): Promise<IndividualSnapshotView> {
+    return this.bridge.getIndividual();
+  }
+
+  listIndividualAudits(options?: {
+    readonly limit?: number;
+    readonly since?: string;
+  }): Promise<readonly PersonalityAuditRecordView[]> {
+    return this.bridge.listIndividualAudits(options);
+  }
+
+  setIndividualName(name: string | null, reason?: string): Promise<IndividualStateView> {
+    return this.bridge.setIndividualName(name, reason);
+  }
+
+  updateIndividualStyle(input: UpdateExpressionStyleInput): Promise<IndividualStateView> {
+    return this.bridge.updateIndividualStyle(input);
+  }
+
+  applyIndividualTemplate(template: IndividualTemplateId): Promise<IndividualStateView> {
+    return this.bridge.applyIndividualTemplate(template);
+  }
+
+  rollbackPersonality(
+    targetChangeId: string,
+    reason?: string,
+  ): Promise<IndividualEvolutionResultView> {
+    return this.bridge.rollbackPersonality(targetChangeId, reason);
+  }
+
+  getLife(): Promise<LifeSnapshotView> {
+    return this.bridge.getLife();
+  }
+
+  listLifeActivities(options?: {
+    readonly limit?: number;
+    readonly since?: string;
+  }): Promise<readonly LifeActivityRecordView[]> {
+    return this.bridge.listLifeActivities(options);
+  }
+
+  listLifeGoals(): Promise<readonly LifeGoalView[]> {
+    return this.bridge.listLifeGoals();
+  }
+
+  listHomeSpace(subdir?: HomeSubdirectory): Promise<readonly HomeFileEntryView[]> {
+    return this.bridge.listHomeSpace(subdir);
+  }
+
+  readHomeFile(relativePath: string, maxChars?: number): Promise<HomeFileReadResultView> {
+    return this.bridge.readHomeFile(relativePath, maxChars);
+  }
+
+  updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView> {
+    return this.bridge.updateLifeSettings(patch);
+  }
+
+  tickLife(allowActivity = true): Promise<LifeTickResultView> {
+    return this.bridge.tickLife(allowActivity);
+  }
+
+  getGrowthSummary(): Promise<GrowthSummaryView> {
+    return this.bridge.getGrowthSummary();
+  }
+
+  listGrowthInterests(): Promise<readonly InterestItemView[]> {
+    return this.bridge.listGrowthInterests();
+  }
+
+  listGrowthGoals(): Promise<readonly LongTermGoalView[]> {
+    return this.bridge.listGrowthGoals();
+  }
+
+  listGrowthWorks(): Promise<readonly PersonalWorkView[]> {
+    return this.bridge.listGrowthWorks();
+  }
+
+  listGrowthSkills(): Promise<readonly VerifiedSkillView[]> {
+    return this.bridge.listGrowthSkills();
+  }
+
+  listGrowthReflections(options?: {
+    readonly period?: ReflectionPeriod;
+    readonly limit?: number;
+  }): Promise<readonly ReflectionReportView[]> {
+    return this.bridge.listGrowthReflections(options);
+  }
+
+  listGrowthAudits(options?: {
+    readonly limit?: number;
+    readonly since?: string;
+  }): Promise<readonly GrowthAuditRecordView[]> {
+    return this.bridge.listGrowthAudits(options);
+  }
+
+  syncGrowth(): Promise<GrowthSyncResultView> {
+    return this.bridge.syncGrowth();
+  }
+
+  runGrowthReflection(
+    period: ReflectionPeriod,
+    options?: GrowthReflectionRunOptions,
+  ): Promise<ReflectionReportView> {
+    return this.bridge.runGrowthReflection(period, options);
+  }
+
+  createGrowthGoal(input: GrowthGoalCreateInput): Promise<LongTermGoalView> {
+    return this.bridge.createGrowthGoal(input);
+  }
+
+  advanceGrowthWork(
+    input: GrowthWorkAdvanceInput,
+  ): Promise<GrowthWorkAdvanceResultView> {
+    return this.bridge.advanceGrowthWork(input);
   }
 
   /** 读取人格。 */

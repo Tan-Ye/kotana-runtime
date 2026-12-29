@@ -1,0 +1,614 @@
+/**
+ * 生命观测中心与日常近况视图的纯逻辑辅助函数。
+ *
+ * 注意：此模块同时供 React 页面与 Node 原生类型剥离测试复用，
+ * 只使用可擦除 TypeScript 语法、`.ts` 相对导入，不依赖浏览器全局对象。
+ */
+import type {
+  AttentionFocusKind,
+  EmotionKey,
+  ExperiencePrivacy,
+  ExperienceSource,
+  ExperienceSubjectType,
+  ExperienceVerification,
+  HomeFileEntryView,
+  HomeSubdirectory,
+  InterestStage,
+  LifeActivityKind,
+  LifeActivityStatus,
+  LongTermGoalStatus,
+  Memory,
+  MemoryStatus,
+  MoodKind,
+  NeedKey,
+  PersonalWorkStatus,
+  PersonalityTraitKey,
+  PersonalityTraits,
+  ReflectionPeriod,
+  ResolvedExperienceMeta,
+} from "./types.ts";
+
+/** 14 维人格特质有序键名与中文标签。 */
+export const PERSONALITY_TRAIT_ORDER: readonly PersonalityTraitKey[] = [
+  "openness",
+  "conscientiousness",
+  "extraversion",
+  "agreeableness",
+  "emotionalStability",
+  "curiosity",
+  "independence",
+  "creativity",
+  "empathy",
+  "patience",
+  "confidence",
+  "humor",
+  "caution",
+  "reflectiveness",
+];
+
+export const PERSONALITY_TRAIT_LABELS: Readonly<
+  Record<PersonalityTraitKey, string>
+> = {
+  openness: "开放性",
+  conscientiousness: "尽责性",
+  extraversion: "外向性",
+  agreeableness: "宜人性",
+  emotionalStability: "情绪稳定性",
+  curiosity: "好奇心",
+  independence: "独立性",
+  creativity: "创造力",
+  empathy: "同理心",
+  patience: "耐心",
+  confidence: "自信心",
+  humor: "幽默感",
+  caution: "谨慎程度",
+  reflectiveness: "反思倾向",
+};
+
+/** 7 维情绪有序键名、中文标签与自然基线。 */
+export const EMOTION_ORDER: readonly EmotionKey[] = [
+  "joy",
+  "curiosity",
+  "satisfaction",
+  "surprise",
+  "confusion",
+  "disappointment",
+  "tension",
+];
+
+export const EMOTION_LABELS: Readonly<Record<EmotionKey, string>> = {
+  joy: "开心",
+  curiosity: "好奇",
+  satisfaction: "满足",
+  surprise: "惊讶",
+  confusion: "困惑",
+  disappointment: "失望",
+  tension: "紧张",
+};
+
+export const EMOTION_BASELINES: Readonly<Record<EmotionKey, number>> = {
+  joy: 0.32,
+  curiosity: 0.38,
+  satisfaction: 0.34,
+  surprise: 0.08,
+  confusion: 0.1,
+  disappointment: 0.06,
+  tension: 0.1,
+};
+
+/** 10 维内在需求有序键名与中文标签。 */
+export const NEED_ORDER: readonly NeedKey[] = [
+  "curiosity",
+  "recreation",
+  "social",
+  "creation",
+  "expression",
+  "achievement",
+  "order",
+  "autonomy",
+  "novelty",
+  "rest",
+];
+
+export const NEED_LABELS: Readonly<Record<NeedKey, string>> = {
+  curiosity: "求知",
+  recreation: "娱乐",
+  social: "社交",
+  creation: "创造",
+  expression: "表达",
+  achievement: "成就",
+  order: "秩序",
+  autonomy: "自主",
+  novelty: "新鲜感",
+  rest: "休息",
+};
+
+export const MOOD_LABELS: Readonly<Record<MoodKind, string>> = {
+  calm: "平静",
+  focused: "专注",
+  positive: "积极",
+  fatigued: "疲惫",
+  restless: "躁动",
+};
+
+export const ATTENTION_LABELS: Readonly<Record<AttentionFocusKind, string>> = {
+  emergency_stop: "已急停冻结",
+  user_conversation: "正在与你对话",
+  active_autonomous_activity: "自主活动中",
+  idle_background: "空闲静候",
+};
+
+export const LIFE_ACTIVITY_LABELS: Readonly<Record<LifeActivityKind, string>> = {
+  read_book: "阅读本地书籍",
+  write_note: "写思考笔记",
+  write_diary: "写个人日记",
+  organize_memory: "整理记忆",
+  rest: "休息恢复",
+};
+
+export const LIFE_ACTIVITY_STATUS_LABELS: Readonly<
+  Record<LifeActivityStatus, string>
+> = {
+  completed: "已完成",
+  interrupted: "已中断",
+  skipped: "已跳过",
+  failed: "未完成",
+};
+
+/** 个人空间 8 个目录（常用 4 个置顶）。 */
+export const HOME_SUBDIR_ORDER: readonly HomeSubdirectory[] = [
+  "Diary",
+  "Books",
+  "Notes",
+  "Works",
+  "Music",
+  "Pictures",
+  "Collection",
+  "Projects",
+];
+
+export const PRIMARY_HOME_SUBDIRS: readonly HomeSubdirectory[] = [
+  "Diary",
+  "Books",
+  "Notes",
+  "Works",
+];
+
+export const HOME_SUBDIR_LABELS: Readonly<Record<HomeSubdirectory, string>> = {
+  Diary: "日记",
+  Books: "书籍",
+  Notes: "笔记",
+  Works: "作品",
+  Music: "音乐",
+  Pictures: "图片",
+  Collection: "收藏",
+  Projects: "项目",
+};
+
+export const INTEREST_STAGE_LABELS: Readonly<Record<InterestStage, string>> = {
+  unexposed: "未接触",
+  first_contact: "初次接触",
+  short_term_curiosity: "短期好奇",
+  stable_interest: "稳定兴趣",
+  deep_interest: "深度兴趣",
+  long_term_hobby: "长期爱好",
+  faded: "暂时淡化",
+  reactivated: "重新激活",
+};
+
+export const GOAL_STATUS_LABELS: Readonly<Record<LongTermGoalStatus, string>> =
+  {
+    active: "进行中",
+    paused: "已暂停",
+    completed: "已完成",
+    abandoned: "已放弃",
+  };
+
+export const WORK_STATUS_LABELS: Readonly<Record<PersonalWorkStatus, string>> =
+  {
+    draft: "草稿",
+    in_progress: "连载推进中",
+    completed: "已定稿",
+    archived: "已归档",
+  };
+
+export const REFLECTION_PERIOD_LABELS: Readonly<
+  Record<ReflectionPeriod, string>
+> = {
+  daily: "每日反思",
+  weekly: "每周复盘",
+  monthly: "月度总结",
+};
+
+export const SUBJECT_TYPE_LABELS: Readonly<
+  Record<ExperienceSubjectType, string>
+> = {
+  self: "自己",
+  owner: "用户",
+  person: "他人",
+  environment: "环境",
+  unknown: "未明主体",
+};
+
+export const EXPERIENCE_SOURCE_LABELS: Readonly<
+  Record<ExperienceSource, string>
+> = {
+  observed: "亲眼观察",
+  conversation: "对话交流",
+  action_result: "行动结果",
+  reading: "阅读收获",
+  reflection: "自我反思",
+  inference: "合理推测",
+  imagination: "构想创作",
+};
+
+export const PRIVACY_LABELS: Readonly<Record<ExperiencePrivacy, string>> = {
+  public: "公开",
+  private: "私有",
+  local_only: "仅存本机",
+};
+
+export const VERIFICATION_LABELS: Readonly<
+  Record<ExperienceVerification, string>
+> = {
+  confirmed: "已证实",
+  unverified: "待核实",
+  disputed: "存在冲突",
+};
+
+export const ORIGIN_MODE_LABELS: Readonly<Record<string, string>> = {
+  fresh_birth: "全新诞生",
+  legacy_dafeiyu: "大肥鱼模板",
+  legacy_imported: "旧配置兼容导入",
+};
+
+/** 兼容解析单条记忆的 `metadata.kotana` 经历元数据（对齐后端 readExperienceMetadata）。 */
+export function resolveMemoryExperience(memory: Memory): ResolvedExperienceMeta {
+  const metadata = memory.metadata;
+  const rawKotana =
+    metadata &&
+    typeof metadata["kotana"] === "object" &&
+    metadata["kotana"] !== null &&
+    !Array.isArray(metadata["kotana"])
+      ? (metadata["kotana"] as Record<string, unknown>)
+      : undefined;
+
+  if (rawKotana === undefined) {
+    return {
+      isLegacy: true,
+      schemaVersion: 1,
+      subjectId: "unknown",
+      subjectType: "unknown",
+      source: mapLegacyChannelSource(memory.source),
+      confidence: 0.5,
+      importance: defaultImportanceByType(memory.type),
+      occurredAt: memory.createdAt,
+      evidenceIds: [],
+      privacy: "private",
+      verification: "unverified",
+    };
+  }
+
+  const subjectType = isSubjectType(rawKotana["subjectType"])
+    ? rawKotana["subjectType"]
+    : "unknown";
+  const individualId =
+    typeof rawKotana["individualId"] === "string" &&
+    rawKotana["individualId"].trim()
+      ? rawKotana["individualId"].trim()
+      : undefined;
+  const rawSubjectId =
+    typeof rawKotana["subjectId"] === "string" && rawKotana["subjectId"].trim()
+      ? rawKotana["subjectId"].trim()
+      : undefined;
+  const source = isExperienceSource(rawKotana["source"])
+    ? rawKotana["source"]
+    : mapLegacyChannelSource(memory.source);
+  const privacy = isPrivacyLevel(rawKotana["privacy"])
+    ? rawKotana["privacy"]
+    : "private";
+  const verification = isVerification(rawKotana["verification"])
+    ? rawKotana["verification"]
+    : "unverified";
+  const confidence = clampNumber(rawKotana["confidence"], 0.5);
+  const importance = clampNumber(
+    rawKotana["importance"],
+    defaultImportanceByType(memory.type),
+  );
+  const occurredAt =
+    typeof rawKotana["occurredAt"] === "string" && rawKotana["occurredAt"].trim()
+      ? rawKotana["occurredAt"]
+      : memory.createdAt;
+  const evidenceIds = Array.isArray(rawKotana["evidenceIds"])
+    ? rawKotana["evidenceIds"].filter(
+        (item): item is string =>
+          typeof item === "string" && item.trim() !== "",
+      )
+    : [];
+
+  const rawConflict = rawKotana["conflict"];
+  const conflict =
+    rawConflict &&
+    typeof rawConflict === "object" &&
+    !Array.isArray(rawConflict) &&
+    ((rawConflict as Record<string, unknown>)["status"] === "disputed" ||
+      (rawConflict as Record<string, unknown>)["status"] === "superseded")
+      ? (rawConflict as ResolvedExperienceMeta["conflict"])
+      : undefined;
+
+  const rawForgetting = rawKotana["forgetting"];
+  const forgetting =
+    rawForgetting &&
+    typeof rawForgetting === "object" &&
+    !Array.isArray(rawForgetting) &&
+    ((rawForgetting as Record<string, unknown>)["stage"] === "active" ||
+      (rawForgetting as Record<string, unknown>)["stage"] === "demoted" ||
+      (rawForgetting as Record<string, unknown>)["stage"] === "archived_summary")
+      ? (rawForgetting as ResolvedExperienceMeta["forgetting"])
+      : undefined;
+
+  return {
+    isLegacy: false,
+    schemaVersion: 1,
+    subjectId:
+      rawSubjectId ??
+      (subjectType === "self" && individualId !== undefined
+        ? individualId
+        : subjectType),
+    subjectType,
+    source,
+    confidence,
+    importance,
+    occurredAt,
+    evidenceIds,
+    privacy,
+    verification,
+    ...(conflict === undefined ? {} : { conflict }),
+    ...(forgetting === undefined ? {} : { forgetting }),
+    ...(rawKotana["birthRecord"] === true ? { birthRecord: true } : {}),
+    ...(individualId === undefined ? {} : { individualId }),
+  };
+}
+
+/** 多维筛选条件。 */
+export interface ExperienceFilterCriteria {
+  readonly subjectType?: ExperienceSubjectType | "all";
+  readonly source?: ExperienceSource | "all";
+  readonly privacy?: ExperiencePrivacy | "all";
+  readonly verification?: ExperienceVerification | "all";
+  readonly status?: MemoryStatus | "all";
+  readonly query?: string;
+}
+
+/** 按主体、来源、隐私、核实状态、生命周期与关键词联合筛选记忆。 */
+export function filterExperienceMemories(
+  memories: readonly Memory[],
+  criteria: ExperienceFilterCriteria,
+): readonly Memory[] {
+  const keyword = (criteria.query ?? "").trim().toLowerCase();
+
+  return memories.filter((memory) => {
+    if (
+      criteria.status !== undefined &&
+      criteria.status !== "all" &&
+      memory.status !== criteria.status
+    ) {
+      return false;
+    }
+
+    const meta = resolveMemoryExperience(memory);
+
+    if (
+      criteria.subjectType !== undefined &&
+      criteria.subjectType !== "all" &&
+      meta.subjectType !== criteria.subjectType
+    ) {
+      return false;
+    }
+    if (
+      criteria.source !== undefined &&
+      criteria.source !== "all" &&
+      meta.source !== criteria.source
+    ) {
+      return false;
+    }
+    if (
+      criteria.privacy !== undefined &&
+      criteria.privacy !== "all" &&
+      meta.privacy !== criteria.privacy
+    ) {
+      return false;
+    }
+    if (
+      criteria.verification !== undefined &&
+      criteria.verification !== "all" &&
+      meta.verification !== criteria.verification
+    ) {
+      return false;
+    }
+
+    if (keyword) {
+      const hay = [
+        memory.content,
+        memory.id,
+        meta.subjectId,
+        ...(memory.tags ?? []),
+        ...meta.evidenceIds,
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!hay.includes(keyword)) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+}
+
+/** 14 维先天与后天人格对比条目。 */
+export interface PersonalityComparisonRow {
+  readonly key: PersonalityTraitKey;
+  readonly label: string;
+  readonly baseline: number;
+  readonly current: number;
+  readonly delta: number;
+  readonly absDelta: number;
+  /** 接近 ±0.25 基线偏离硬上限（≥ 0.20）时高亮提示。 */
+  readonly nearLimit: boolean;
+}
+
+/** 计算 14 维先天基线与后天当前值差值。 */
+export function buildPersonalityComparison(
+  baseline: PersonalityTraits,
+  current: PersonalityTraits,
+): readonly PersonalityComparisonRow[] {
+  return PERSONALITY_TRAIT_ORDER.map((key) => {
+    const baseVal = baseline[key];
+    const currVal = current[key];
+    const delta = Math.round((currVal - baseVal) * 10_000) / 10_000;
+    const absDelta = Math.abs(delta);
+    return {
+      key,
+      label: PERSONALITY_TRAIT_LABELS[key],
+      baseline: baseVal,
+      current: currVal,
+      delta,
+      absDelta,
+      nearLimit: absDelta >= 0.2,
+    };
+  });
+}
+
+/** 将毫秒时长格式化为中文易读时长。 */
+export function formatLifeDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return "0 分钟";
+  }
+  const totalMinutes = Math.floor(ms / 60_000);
+  if (totalMinutes < 1) {
+    return "不足 1 分钟";
+  }
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+  const minutes = totalMinutes % 60;
+
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days} 天`);
+  if (hours > 0) parts.push(`${hours} 小时`);
+  if (days === 0 && minutes > 0) parts.push(`${minutes} 分钟`);
+  return parts.join(" ");
+}
+
+/** 格式化文件字节大小。 */
+export function formatFileBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/** 按个人空间子目录统计文件数量与筛选列表。 */
+export function groupHomeFilesBySubdir(
+  files: readonly HomeFileEntryView[],
+): {
+  readonly counts: Readonly<Record<HomeSubdirectory, number>>;
+  readonly total: number;
+} {
+  const counts: Record<HomeSubdirectory, number> = {
+    Diary: 0,
+    Books: 0,
+    Notes: 0,
+    Works: 0,
+    Music: 0,
+    Pictures: 0,
+    Collection: 0,
+    Projects: 0,
+  };
+  for (const file of files) {
+    if (file.subdir in counts) {
+      counts[file.subdir] += 1;
+    }
+  }
+  return { counts, total: files.length };
+}
+
+/** 判断当前本地小时是否处于免打扰时段。 */
+export function isInDndWindow(
+  hour: number,
+  dndStartHour: number,
+  dndEndHour: number,
+): boolean {
+  if (dndStartHour === dndEndHour) return false;
+  if (dndStartHour < dndEndHour) {
+    return hour >= dndStartHour && hour < dndEndHour;
+  }
+  return hour >= dndStartHour || hour < dndEndHour;
+}
+
+function defaultImportanceByType(type: Memory["type"]): number {
+  switch (type) {
+    case "instruction":
+      return 0.7;
+    case "preference":
+      return 0.65;
+    case "fact":
+      return 0.6;
+    case "event":
+      return 0.55;
+    case "note":
+      return 0.5;
+  }
+}
+
+function mapLegacyChannelSource(source: Memory["source"]): ExperienceSource {
+  switch (source) {
+    case "cli":
+    case "qq":
+    case "web":
+      return "conversation";
+    case "collector":
+      return "observed";
+    default:
+      return "inference";
+  }
+}
+
+function isSubjectType(value: unknown): value is ExperienceSubjectType {
+  return (
+    value === "self" ||
+    value === "owner" ||
+    value === "person" ||
+    value === "environment" ||
+    value === "unknown"
+  );
+}
+
+function isExperienceSource(value: unknown): value is ExperienceSource {
+  return (
+    value === "observed" ||
+    value === "conversation" ||
+    value === "action_result" ||
+    value === "reading" ||
+    value === "reflection" ||
+    value === "inference" ||
+    value === "imagination"
+  );
+}
+
+function isPrivacyLevel(value: unknown): value is ExperiencePrivacy {
+  return value === "public" || value === "private" || value === "local_only";
+}
+
+function isVerification(value: unknown): value is ExperienceVerification {
+  return (
+    value === "confirmed" || value === "unverified" || value === "disputed"
+  );
+}
+
+function clampNumber(value: unknown, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(0, Math.min(1, value));
+}

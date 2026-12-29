@@ -19,23 +19,45 @@ import type {
   CollectorStatus,
   DispatchRecord,
   ExecutionControlView,
+  ExperiencePrivacy,
+  GrowthAuditRecordView,
+  HomeFileReadResultView,
+  HomeSubdirectory,
+  IndividualStateView,
+  IndividualTemplateId,
   InsightReport,
+  InterestItemView,
+  LifeActivityRecordView,
+  LifeCheckpointView,
+  LifeGoalView,
+  LifeSettingsView,
+  LifeStateView,
+  LongTermGoalView,
   Memory,
   MemoryType,
   OnboardingStatusView,
   OnboardingStepKey,
   OnboardingStepStatus,
   Persona,
+  PersonalityAuditRecordView,
+  PersonalityTraits,
+  PersonalWorkStatus,
+  PersonalWorkView,
   ProactiveStatus,
   ProviderConfigView,
+  ReflectionPeriod,
+  ReflectionReportView,
   RunLogEvent,
   SelfCheckResultView,
   Session,
   SoftwareScanResult,
   StewardRecord,
   Task,
+  UpdateExpressionStyleInput,
+  UpdateLifeSettingsInput,
   UsagePricingView,
   UsageSummaryView,
+  VerifiedSkillView,
   WatchStatus,
   WatchTriggerRecord,
   FactLogId,
@@ -182,6 +204,20 @@ export function createStandaloneMockResponder(
       tags: ["workflow"],
       source: "web",
       sessionKind: "companion",
+      metadata: {
+        kotana: {
+          schemaVersion: 1,
+          subjectId: "owner",
+          subjectType: "owner",
+          source: "conversation",
+          confidence: 0.95,
+          importance: 0.8,
+          occurredAt: iso(-7_200_000),
+          evidenceIds: ["msg-u-pref-1"],
+          privacy: "private",
+          verification: "confirmed",
+        },
+      },
       createdAt: iso(-7_200_000),
       updatedAt: iso(-7_200_000),
     },
@@ -193,6 +229,20 @@ export function createStandaloneMockResponder(
       tags: ["launcher"],
       source: "cli",
       sessionKind: "standard",
+      metadata: {
+        kotana: {
+          schemaVersion: 1,
+          subjectId: "owner",
+          subjectType: "owner",
+          source: "conversation",
+          confidence: 0.92,
+          importance: 0.78,
+          occurredAt: iso(-43_200_000),
+          evidenceIds: ["msg-w1"],
+          privacy: "local_only",
+          verification: "confirmed",
+        },
+      },
       createdAt: iso(-43_200_000),
       updatedAt: iso(-43_200_000),
     },
@@ -203,8 +253,93 @@ export function createStandaloneMockResponder(
       status: "active",
       source: "qq",
       sessionKind: "companion",
+      metadata: {
+        kotana: {
+          schemaVersion: 1,
+          subjectId: "ind-standalone-preview",
+          subjectType: "self",
+          source: "action_result",
+          confidence: 0.98,
+          importance: 0.65,
+          occurredAt: iso(-240_000),
+          evidenceIds: ["dsp-demo-1"],
+          privacy: "public",
+          verification: "confirmed",
+        },
+      },
       createdAt: iso(-240_000),
       updatedAt: iso(-240_000),
+    },
+    {
+      id: "mem-conflict-a",
+      type: "fact",
+      content: "本地阅读清单默认优先读完《时间简史》第一章",
+      status: "active",
+      tags: ["reading"],
+      source: "system",
+      sessionKind: "standard",
+      metadata: {
+        kotana: {
+          schemaVersion: 1,
+          subjectId: "ind-standalone-preview",
+          subjectType: "self",
+          source: "reading",
+          confidence: 0.6,
+          importance: 0.55,
+          occurredAt: iso(-12_000_000),
+          evidenceIds: ["life:activity:act-1"],
+          privacy: "private",
+          verification: "disputed",
+          conflict: {
+            status: "disputed",
+            relatedMemoryIds: ["mem-conflict-b"],
+            reason: "两段笔记对下一章阅读顺序描述不一致",
+            markedAt: iso(-1_000_000),
+          },
+        },
+      },
+      createdAt: iso(-12_000_000),
+      updatedAt: iso(-1_000_000),
+    },
+    {
+      id: "mem-conflict-b",
+      type: "fact",
+      content: "本地阅读清单优先续读《宇宙与算法》第二节",
+      status: "active",
+      tags: ["reading"],
+      source: "system",
+      sessionKind: "standard",
+      metadata: {
+        kotana: {
+          schemaVersion: 1,
+          subjectId: "ind-standalone-preview",
+          subjectType: "self",
+          source: "reflection",
+          confidence: 0.68,
+          importance: 0.55,
+          occurredAt: iso(-9_000_000),
+          evidenceIds: ["life:activity:act-2"],
+          privacy: "private",
+          verification: "disputed",
+          conflict: {
+            status: "disputed",
+            relatedMemoryIds: ["mem-conflict-a"],
+            reason: "两段笔记对下一章阅读顺序描述不一致",
+            markedAt: iso(-1_000_000),
+          },
+        },
+      },
+      createdAt: iso(-9_000_000),
+      updatedAt: iso(-1_000_000),
+    },
+    {
+      id: "mem-legacy",
+      type: "note",
+      content: "早期未标注主体的兼容历史笔记条目",
+      status: "active",
+      source: "cli",
+      createdAt: iso(-172_800_000),
+      updatedAt: iso(-172_800_000),
     },
   ];
 
@@ -934,6 +1069,502 @@ export function createStandaloneMockResponder(
     };
   }
 
+  // ==================== Stage 1–5.1 检视桩数据 ====================
+  const baseTraits: PersonalityTraits = {
+    openness: 0.54,
+    conscientiousness: 0.52,
+    extraversion: 0.46,
+    agreeableness: 0.53,
+    emotionalStability: 0.55,
+    curiosity: 0.58,
+    independence: 0.51,
+    creativity: 0.53,
+    empathy: 0.54,
+    patience: 0.52,
+    confidence: 0.49,
+    humor: 0.48,
+    caution: 0.51,
+    reflectiveness: 0.56,
+  };
+
+  const evolvedTraits: PersonalityTraits = {
+    ...baseTraits,
+    curiosity: 0.61,
+    reflectiveness: 0.58,
+  };
+
+  let individualState: IndividualStateView = {
+    identity: {
+      individualId: "ind-standalone-preview",
+      name: persona.name,
+      originMode: "legacy_imported",
+      selfAwareness: {
+        isDigitalBeing: true,
+        hasPhysicalBody: false,
+        modelDecoupled: true,
+        zeroFabricatedHistory: true,
+        relationshipPreset: "none",
+      },
+      nameHistory: [
+        {
+          previousName: null,
+          nextName: persona.name,
+          changedAt: iso(-86_400_000 * 5),
+          reason: "旧配置兼容导入",
+        },
+      ],
+    },
+    birth: {
+      bornAt: iso(-86_400_000 * 5),
+      birthTimezone: "Asia/Shanghai",
+      birthMode: "legacy_imported",
+      traitSeed: "preview-seed-01",
+      firstExperienceMemoryId: "mem-1",
+    },
+    timeline: {
+      bornAt: iso(-86_400_000 * 5),
+      accumulatedActiveMs: 86_400_000 * 1.6,
+      activeSessionStartedAt: iso(-7_200_000),
+      lastHeartbeatAt: iso(-10_000),
+      lastShutdownAt: iso(-21_600_000),
+      lastOfflineGapMs: 14_400_000,
+      totalBootCount: 12,
+    },
+    personality: {
+      baseline: baseTraits,
+      current: evolvedTraits,
+      transient: null,
+    },
+    expressionStyle: {
+      sentenceLength: "balanced",
+      humorFrequency: 0.35,
+      emojiFrequency: 0.2,
+      formality: 0.35,
+      directness: 0.68,
+      preferredAddressing: "你",
+      habitualPhrases: ["顺便一提", "我先记下来了"],
+      avoidedPhrases: ["好的收到"],
+    },
+    compatOverlay: {
+      name: persona.name,
+      summary: persona.summary,
+      description: persona.description,
+      updatedAt: persona.updatedAt,
+    },
+    revision: 4,
+    updatedAt: iso(-3_600_000),
+  };
+
+  let individualAudits: PersonalityAuditRecordView[] = [
+    {
+      schemaVersion: 1,
+      changeId: "chg-preview-1",
+      kind: "evolve",
+      revisionBefore: 2,
+      revisionAfter: 3,
+      occurredAt: iso(-86_400_000 * 2),
+      actor: "experience_reflection",
+      reason: "连续阅读本地书籍并完成笔记，好奇心与反思倾向温和提升",
+      evidenceIds: ["life:activity:act-1", "life:activity:act-2"],
+      deltas: { curiosity: 0.03, reflectiveness: 0.02 },
+      before: baseTraits,
+      after: evolvedTraits,
+    },
+  ];
+
+  let lifeState: LifeStateView = {
+    schemaVersion: 1,
+    revision: 18,
+    emotions: {
+      joy: 0.48,
+      curiosity: 0.66,
+      satisfaction: 0.52,
+      surprise: 0.14,
+      confusion: 0.12,
+      disappointment: 0.06,
+      tension: 0.1,
+    },
+    mood: {
+      current: "focused",
+      valence: 0.42,
+      arousal: 0.48,
+      updatedAt: iso(-300_000),
+    },
+    energy: 0.78,
+    needs: {
+      curiosity: 0.62,
+      recreation: 0.34,
+      social: 0.28,
+      creation: 0.56,
+      expression: 0.4,
+      achievement: 0.45,
+      order: 0.5,
+      autonomy: 0.36,
+      novelty: 0.58,
+      rest: 0.24,
+    },
+    attention: {
+      focus: "idle_background",
+      priority: 10,
+      activityId: null,
+      activityKind: null,
+      focusDepth: 0.35,
+      interruptible: true,
+      startedAt: iso(-600_000),
+      note: "等待空闲调度或新消息",
+    },
+    shareState: {
+      lastSharedAt: iso(-5_400_000),
+      dayKey: new Date(now).toISOString().slice(0, 10),
+      sharesToday: 1,
+    },
+    lastTickAt: iso(-60_000),
+    lastActivityAt: iso(-5_400_000),
+    lastActiveSeenAt: iso(-60_000),
+    updatedAt: iso(-60_000),
+  };
+
+  let lifeSettings: LifeSettingsView = {
+    schemaVersion: 1,
+    enabled: true,
+    autonomousApiEnabled: true,
+    shareEnabled: true,
+    tickIntervalMs: 30_000,
+    decisionIntervalMs: 300_000,
+    shareCooldownMs: 4 * 3_600_000,
+    maxSharesPerDay: 3,
+    dndStartHour: 23,
+    dndEndHour: 8,
+  };
+
+  const lifeCheckpoint: LifeCheckpointView | null = null;
+
+  let mockHomeFiles: {
+    relativePath: string;
+    subdir: HomeSubdirectory;
+    name: string;
+    modifiedAt: string;
+    previewable: boolean;
+    content: string;
+    reason?: string;
+  }[] = [
+    {
+      relativePath: "Diary/2026-12-29.md",
+      subdir: "Diary",
+      name: "2026-12-29.md",
+      modifiedAt: iso(-3_600_000),
+      previewable: true,
+      content:
+        "# 2026-12-29 日记\n\n今天读了一段本地书籍，整理了两段有分歧的阅读笔记。把待核实的部分留给观测页面确认，没有擅自覆盖旧记录。",
+    },
+    {
+      relativePath: "Books/cosmos-notes.md",
+      subdir: "Books",
+      name: "cosmos-notes.md",
+      modifiedAt: iso(-86_400_000 * 3),
+      previewable: true,
+      content:
+        "# 宇宙与算法（节选）\n\n## 第一章 时间的箭头\n\n记忆之所以能区分过去与未来，是因为我们不断留下可回溯的记录与证据。",
+    },
+    {
+      relativePath: "Notes/read-reflection.md",
+      subdir: "Notes",
+      name: "read-reflection.md",
+      modifiedAt: iso(-5_400_000),
+      previewable: true,
+      content:
+        "# 阅读笔记：时间与持续身份\n\n- 实际活跃时长与自然存在时长必须分开计算。\n- 离线期间不编造虚假活动。\n- 有疑问时先记入目标清单，等待空闲继续查证。",
+    },
+    {
+      relativePath: "Works/digital-journal-guide.md",
+      subdir: "Works",
+      name: "digital-journal-guide.md",
+      modifiedAt: iso(-10_800_000),
+      previewable: true,
+      content:
+        "# 数字生命笔记方法\n\n- 创作动机：整理自己对真实记录与记忆边界的理解。\n\n## v1 · 2026-12-27（创建初稿）\n\n记录每一次阅读和思考时，保留出处与时间。\n\n## v2 · 2026-12-29（补充主体隔离）\n\n把用户的偏好和自己的体验分开保存，避免混在一起。",
+    },
+    {
+      relativePath: "Pictures/sketch.png",
+      subdir: "Pictures",
+      name: "sketch.png",
+      modifiedAt: iso(-28_800_000),
+      previewable: false,
+      content: "",
+      reason: "当前文件为非文本格式，仅展示元信息。",
+    },
+  ];
+
+  let lifeActivities: LifeActivityRecordView[] = [
+    {
+      schemaVersion: 1,
+      id: "act-1",
+      kind: "read_book",
+      status: "completed",
+      startedAt: iso(-14_400_000),
+      endedAt: iso(-13_800_000),
+      summary: "续读《宇宙与算法》第一章，摘录了关于时间箭头与记忆记录的段落。",
+      reason: "求知与新鲜感需求偏高",
+      usedApi: true,
+      cognitionLevel: "L3",
+      goalId: "lgoal-1",
+      outputFiles: ["Notes/read-reflection.md"],
+      evidenceIds: ["home:Books/cosmos-notes.md", "home:Notes/read-reflection.md"],
+      memoryIds: ["mem-conflict-a"],
+    },
+    {
+      schemaVersion: 1,
+      id: "act-2",
+      kind: "write_diary",
+      status: "completed",
+      startedAt: iso(-4_200_000),
+      endedAt: iso(-3_600_000),
+      summary: "记录了今天的阅读收获与两段待核实笔记的分歧。",
+      reason: "表达与秩序需求累积",
+      usedApi: false,
+      cognitionLevel: "L1",
+      outputFiles: ["Diary/2026-12-29.md"],
+      evidenceIds: ["home:Diary/2026-12-29.md"],
+      memoryIds: ["mem-conflict-b"],
+    },
+  ];
+
+  const lifeGoals: LifeGoalView[] = [
+    {
+      id: "lgoal-1",
+      title: "梳理阅读与记忆边界",
+      question: "如何在笔记里清晰区分原文事实与自己的延展思考？",
+      status: "in_progress",
+      sourceActivityId: "act-1",
+      relatedFiles: ["Notes/read-reflection.md", "Works/digital-journal-guide.md"],
+      createdAt: iso(-13_800_000),
+      updatedAt: iso(-3_600_000),
+      progressNote: "已在思考笔记中列出三条记录规则。",
+      attemptCount: 2,
+    },
+  ];
+
+  let growthInterests: InterestItemView[] = [
+    {
+      id: "int-1",
+      topic: "时间与记忆哲学",
+      normalizedTopic: "时间与记忆哲学",
+      stage: "stable_interest",
+      strength: 0.72,
+      engagementCount: 5,
+      firstEngagedAt: iso(-86_400_000 * 4),
+      lastEngagedAt: iso(-3_600_000),
+      evidenceIds: ["life:activity:act-1", "life:activity:act-2"],
+      relatedFiles: ["Notes/read-reflection.md"],
+      updatedAt: iso(-3_600_000),
+    },
+    {
+      id: "int-2",
+      topic: "结构化写作",
+      normalizedTopic: "结构化写作",
+      stage: "short_term_curiosity",
+      strength: 0.48,
+      engagementCount: 3,
+      firstEngagedAt: iso(-86_400_000 * 2),
+      lastEngagedAt: iso(-10_800_000),
+      evidenceIds: ["growth:work:work-1:v2"],
+      relatedFiles: ["Works/digital-journal-guide.md"],
+      updatedAt: iso(-10_800_000),
+    },
+  ];
+
+  let growthGoals: LongTermGoalView[] = [
+    {
+      id: "ggoal-1",
+      title: "完成《数字生命笔记方法》三版修订",
+      why: "沉淀一套可持续维护、主体清晰的个人记录习惯",
+      status: "active",
+      planSteps: [
+        {
+          id: "step-1",
+          title: "写出初稿并明确动机",
+          status: "completed",
+          resultSummary: "已完成 v1 初稿",
+          evidenceIds: ["growth:work:work-1:v1"],
+          updatedAt: iso(-172_800_000),
+        },
+        {
+          id: "step-2",
+          title: "补充主体隔离章节",
+          status: "completed",
+          resultSummary: "已完成 v2 修订",
+          evidenceIds: ["growth:work:work-1:v2"],
+          updatedAt: iso(-10_800_000),
+        },
+        {
+          id: "step-3",
+          title: "汇总实践案例并定稿",
+          status: "pending",
+          evidenceIds: [],
+          updatedAt: iso(-10_800_000),
+        },
+      ],
+      sourceEvidenceIds: ["life:activity:act-1"],
+      resultEvidenceIds: ["growth:work:work-1:v2"],
+      relatedFiles: ["Works/digital-journal-guide.md"],
+      consecutiveFailures: 0,
+      requiresExtraPermission: false,
+      createdAt: iso(-172_800_000),
+      updatedAt: iso(-10_800_000),
+    },
+  ];
+
+  let growthWorks: PersonalWorkView[] = [
+    {
+      id: "work-1",
+      title: "数字生命笔记方法",
+      slug: "digital-journal-guide",
+      filePath: "Works/digital-journal-guide.md",
+      motivation: "整理自己对真实记录与记忆边界的理解",
+      status: "in_progress",
+      version: 2,
+      revisions: [
+        {
+          version: 1,
+          updatedAt: iso(-172_800_000),
+          summary: "创建初稿",
+          bytes: 186,
+          evidenceId: "growth:work:work-1:v1",
+        },
+        {
+          version: 2,
+          updatedAt: iso(-10_800_000),
+          summary: "补充主体隔离章节",
+          bytes: 254,
+          evidenceId: "growth:work:work-1:v2",
+        },
+      ],
+      relatedGoalId: "ggoal-1",
+      createdAt: iso(-172_800_000),
+      updatedAt: iso(-10_800_000),
+    },
+  ];
+
+  let growthSkills: VerifiedSkillView[] = [
+    {
+      id: "skill-1",
+      name: "本地书籍断点续读与摘录",
+      category: "阅读学习",
+      verified: true,
+      verifiedExecutionCount: 3,
+      firstVerifiedAt: iso(-86_400_000 * 3),
+      lastVerifiedAt: iso(-13_800_000),
+      evidenceIds: ["life:activity:act-1"],
+    },
+    {
+      id: "skill-2",
+      name: "日记与结构化思考笔记落盘",
+      category: "写作整理",
+      verified: true,
+      verifiedExecutionCount: 2,
+      firstVerifiedAt: iso(-86_400_000 * 2),
+      lastVerifiedAt: iso(-3_600_000),
+      evidenceIds: ["life:activity:act-2"],
+    },
+  ];
+
+  let growthReflections: ReflectionReportView[] = [
+    {
+      schemaVersion: 1,
+      id: "ref-preview-daily",
+      period: "daily",
+      periodKey: new Date(now).toISOString().slice(0, 10),
+      generatedAt: iso(-1_800_000),
+      rangeStart: iso(-86_400_000),
+      rangeEnd: iso(),
+      usedApi: false,
+      cognitionLevel: "L1",
+      summary: "今天完成了 1 次阅读摘录和 1 篇日记，保持了对主体隔离边界的核验。",
+      highlights: ["续读《宇宙与算法》第一章", "记录了待裁决阅读笔记分歧"],
+      unfinishedPlans: ["完成《数字生命笔记方法》第三版定稿"],
+      interestChanges: ["时间与记忆哲学保持稳定兴趣"],
+      repeatedFailureNotes: [],
+      evidenceIds: ["life:activity:act-1", "life:activity:act-2"],
+      memoryIds: [],
+    },
+    {
+      schemaVersion: 1,
+      id: "ref-preview-monthly",
+      period: "monthly",
+      periodKey: new Date(now).toISOString().slice(0, 7),
+      generatedAt: iso(-86_400_000),
+      rangeStart: iso(-86_400_000 * 30),
+      rangeEnd: iso(),
+      usedApi: true,
+      cognitionLevel: "L4",
+      summary: "本月从基础对话逐步形成稳定阅读与笔记习惯，所有记录均保留真实出处。",
+      highlights: ["作品推进至 v2"],
+      unfinishedPlans: ["完成《数字生命笔记方法》三版修订"],
+      interestChanges: ["时间与记忆哲学进入稳定兴趣"],
+      repeatedFailureNotes: [],
+      personalityCheckSummary: "全部 14 维偏离均在 ±0.03 以内，整体稳定。",
+      outputFile: "Diary/2026-12-29.md",
+      evidenceIds: ["life:activity:act-1", "growth:work:work-1:v2"],
+      memoryIds: [],
+    },
+  ];
+
+  let growthAudits: GrowthAuditRecordView[] = [
+    {
+      schemaVersion: 1,
+      id: "gaud-1",
+      at: iso(-10_800_000),
+      kind: "work.revision",
+      targetId: "work-1",
+      summary: "作品《数字生命笔记方法》更新至 v2",
+      evidenceIds: ["growth:work:work-1:v2"],
+    },
+    {
+      schemaVersion: 1,
+      id: "gaud-2",
+      at: iso(-1_800_000),
+      kind: "reflection.completed",
+      targetId: "ref-preview-daily",
+      summary: "完成今日反思汇总（纯本地）",
+      evidenceIds: ["life:activity:act-1", "life:activity:act-2"],
+    },
+  ];
+
+  const buildIndividualSnapshot = () => ({
+    state: individualState,
+    timeView: {
+      realNow: new Date().toISOString(),
+      timezone: "Asia/Shanghai",
+      existenceMs: Math.max(0, Date.now() - Date.parse(individualState.birth.bornAt)),
+      activeMs: individualState.timeline.accumulatedActiveMs,
+      isActive: !executionControl.paused,
+      lastOfflineGapMs: individualState.timeline.lastOfflineGapMs,
+      lastShutdownAt: individualState.timeline.lastShutdownAt,
+      totalBootCount: individualState.timeline.totalBootCount,
+    },
+    activeTransient: null,
+    compatiblePersona: persona,
+  });
+
+  const buildGrowthSummary = () => ({
+    interestsCount: growthInterests.length,
+    activeInterestsCount: growthInterests.filter((i) => i.stage !== "faded").length,
+    activeGoalsCount: growthGoals.filter((g) => g.status === "active").length,
+    completedGoalsCount: growthGoals.filter((g) => g.status === "completed").length,
+    worksCount: growthWorks.length,
+    verifiedSkillsCount: growthSkills.length,
+    reflectionsCount: growthReflections.length,
+    lastReflectionAt: growthReflections[0]?.generatedAt ?? null,
+  });
+
+  const buildHomeFileEntry = (item: (typeof mockHomeFiles)[number]) => ({
+    relativePath: item.relativePath,
+    subdir: item.subdir,
+    name: item.name,
+    size: item.previewable ? item.content.length * 2 : 4096,
+    modifiedAt: item.modifiedAt,
+  });
+
   function handleKotanaRequest(method: string, payload: unknown): unknown {
     const args =
       typeof payload === "object" && payload !== null
@@ -1016,6 +1647,507 @@ export function createStandaloneMockResponder(
         const before = memories.length;
         memories = memories.filter((item) => item.id !== id);
         return memories.length < before;
+      }
+      case "memory.deleteConfirmed": {
+        if (args["confirm"] !== true) {
+          throw new Error("memory.deleteConfirmed 需要 confirm=true 二次确认");
+        }
+        const id = String(args["id"] ?? "");
+        const before = memories.length;
+        memories = memories.filter((item) => item.id !== id);
+        return memories.length < before;
+      }
+      case "memory.conflicts.list":
+        return memories.filter((item) => {
+          const kotana = (item.metadata?.["kotana"] ?? {}) as Record<string, unknown>;
+          return (
+            item.status === "active" &&
+            (kotana["verification"] === "disputed" ||
+              (kotana["conflict"] as Record<string, unknown> | undefined)?.["status"] === "disputed")
+          );
+        });
+      case "memory.demote": {
+        const id = String(args["id"] ?? "");
+        const weight = typeof args["weightMultiplier"] === "number" ? args["weightMultiplier"] : 0.35;
+        const found = memories.find((item) => item.id === id);
+        if (!found) throw new Error("记忆不存在");
+        const prevMeta = (found.metadata ?? {}) as Record<string, unknown>;
+        const prevKotana = ((prevMeta["kotana"] ?? {}) as Record<string, unknown>);
+        const updated: Memory = {
+          ...found,
+          metadata: {
+            ...prevMeta,
+            kotana: {
+              ...prevKotana,
+              forgetting: {
+                stage: "demoted",
+                weightMultiplier: weight,
+                updatedAt: new Date().toISOString(),
+                ...(typeof args["reason"] === "string" ? { reason: args["reason"] } : {}),
+              },
+            },
+          },
+          updatedAt: new Date().toISOString(),
+        };
+        memories = memories.map((item) => (item.id === id ? updated : item));
+        return updated;
+      }
+      case "memory.summarizeArchive": {
+        const ids = Array.isArray(args["memoryIds"]) ? (args["memoryIds"] as string[]) : [];
+        const sources = memories.filter((item) => ids.includes(item.id) && item.status === "active");
+        const hasLocalOnly = sources.some(
+          (item) => ((item.metadata?.["kotana"] ?? {}) as Record<string, unknown>)["privacy"] === "local_only",
+        );
+        const summary: Memory = {
+          id: `mem-sum-${Date.now().toString(36)}`,
+          type: "note",
+          content: `归档摘要（共 ${sources.length} 条）：${sources.map((s) => s.content.slice(0, 24)).join("；")}`,
+          status: "active",
+          tags: ["归档摘要"],
+          source: "system",
+          metadata: {
+            kotana: {
+              schemaVersion: 1,
+              subjectId: "unknown",
+              subjectType: "unknown",
+              source: "reflection",
+              confidence: 0.8,
+              importance: 0.7,
+              occurredAt: new Date().toISOString(),
+              evidenceIds: ids,
+              privacy: hasLocalOnly ? "local_only" : "private",
+              verification: "unverified",
+            },
+          },
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+        memories = [
+          summary,
+          ...memories.map((item) =>
+            ids.includes(item.id) ? { ...item, status: "archived" as const } : item,
+          ),
+        ];
+        return {
+          summary,
+          archivedIds: sources.map((s) => s.id),
+          privacy: hasLocalOnly ? "local_only" : "private",
+          usedExternalSummarizer: false,
+        };
+      }
+      case "memory.resolveConflict": {
+        const winnerId = String(args["winnerId"] ?? "");
+        const loserIds = Array.isArray(args["loserIds"]) ? (args["loserIds"] as string[]) : [];
+        let winner: Memory | undefined;
+        memories = memories.map((item) => {
+          const prevMeta = (item.metadata ?? {}) as Record<string, unknown>;
+          const prevKotana = (prevMeta["kotana"] ?? {}) as Record<string, unknown>;
+          if (item.id === winnerId) {
+            const { conflict: _drop, ...rest } = prevKotana;
+            winner = {
+              ...item,
+              metadata: { ...prevMeta, kotana: { ...rest, verification: "confirmed" } },
+              updatedAt: new Date().toISOString(),
+            };
+            return winner;
+          }
+          if (loserIds.includes(item.id)) {
+            return {
+              ...item,
+              status: "archived" as const,
+              metadata: {
+                ...prevMeta,
+                kotana: {
+                  ...prevKotana,
+                  conflict: {
+                    status: "superseded",
+                    relatedMemoryIds: [winnerId],
+                    markedAt: new Date().toISOString(),
+                  },
+                },
+              },
+              updatedAt: new Date().toISOString(),
+            };
+          }
+          return item;
+        });
+        if (!winner) throw new Error("未找到胜出记忆");
+        return { winner, supersededIds: loserIds };
+      }
+      case "memory.privacy.set": {
+        const id = String(args["id"] ?? "");
+        const privacy = args["privacy"] as ExperiencePrivacy;
+        const found = memories.find((item) => item.id === id);
+        if (!found) throw new Error("记忆不存在");
+        const prevMeta = (found.metadata ?? {}) as Record<string, unknown>;
+        const prevKotana = (prevMeta["kotana"] ?? {}) as Record<string, unknown>;
+        const updated: Memory = {
+          ...found,
+          metadata: {
+            ...prevMeta,
+            kotana: {
+              schemaVersion: 1,
+              subjectId: "unknown",
+              subjectType: "unknown",
+              source: "conversation",
+              confidence: 0.7,
+              importance: 0.6,
+              occurredAt: found.createdAt,
+              evidenceIds: [],
+              verification: "unverified",
+              ...prevKotana,
+              privacy,
+            },
+          },
+          updatedAt: new Date().toISOString(),
+        };
+        memories = memories.map((item) => (item.id === id ? updated : item));
+        return updated;
+      }
+      case "individual.get":
+        return buildIndividualSnapshot();
+      case "individual.audit.list":
+        return individualAudits;
+      case "individual.name.set": {
+        const nextName = args["name"] === null ? null : String(args["name"] ?? "").trim() || null;
+        individualState = {
+          ...individualState,
+          identity: {
+            ...individualState.identity,
+            name: nextName,
+          },
+          revision: individualState.revision + 1,
+          updatedAt: new Date().toISOString(),
+        };
+        if (nextName) {
+          persona = { ...persona, name: nextName, updatedAt: individualState.updatedAt };
+        }
+        return individualState;
+      }
+      case "individual.style.update": {
+        const patch = args as UpdateExpressionStyleInput;
+        individualState = {
+          ...individualState,
+          expressionStyle: {
+            ...individualState.expressionStyle,
+            ...patch,
+          },
+          revision: individualState.revision + 1,
+          updatedAt: new Date().toISOString(),
+        };
+        return individualState;
+      }
+      case "individual.template.apply": {
+        const template = args["template"] as IndividualTemplateId;
+        individualState = {
+          ...individualState,
+          identity: {
+            ...individualState.identity,
+            originMode: template,
+            ...(template === "fresh_birth" ? { name: null } : { name: "大肥鱼" }),
+          },
+          revision: individualState.revision + 1,
+          updatedAt: new Date().toISOString(),
+        };
+        return individualState;
+      }
+      case "individual.personality.evolve": {
+        const deltas = (args["deltas"] ?? {}) as Partial<PersonalityTraits>;
+        const before = individualState.personality.current;
+        const after: PersonalityTraits = { ...before };
+        for (const [k, v] of Object.entries(deltas)) {
+          if (typeof v === "number") {
+            const key = k as keyof PersonalityTraits;
+            (after as Record<string, number>)[key] = Math.max(0.05, Math.min(0.95, before[key] + v));
+          }
+        }
+        const audit: PersonalityAuditRecordView = {
+          schemaVersion: 1,
+          changeId: `chg-${Date.now().toString(36)}`,
+          kind: "evolve",
+          revisionBefore: individualState.revision,
+          revisionAfter: individualState.revision + 1,
+          occurredAt: new Date().toISOString(),
+          actor: "authorized_admin_adjustment",
+          reason: String(args["reason"] ?? "检视桩演化"),
+          evidenceIds: Array.isArray(args["evidenceIds"]) ? (args["evidenceIds"] as string[]) : [],
+          deltas,
+          before,
+          after,
+        };
+        individualAudits = [...individualAudits, audit];
+        individualState = {
+          ...individualState,
+          personality: { ...individualState.personality, current: after },
+          revision: audit.revisionAfter,
+          updatedAt: audit.occurredAt,
+        };
+        return { state: individualState, audit };
+      }
+      case "individual.personality.rollback": {
+        if (args["confirm"] !== true) {
+          throw new Error("individual.personality.rollback 需要 confirm=true 二次确认");
+        }
+        const targetId = String(args["targetChangeId"] ?? "");
+        const target = individualAudits.find((a) => a.changeId === targetId);
+        if (!target) throw new Error(`未找到人格变更记录：${targetId}`);
+        const audit: PersonalityAuditRecordView = {
+          schemaVersion: 1,
+          changeId: `rb-${Date.now().toString(36)}`,
+          kind: "rollback",
+          revisionBefore: individualState.revision,
+          revisionAfter: individualState.revision + 1,
+          occurredAt: new Date().toISOString(),
+          actor: "admin_rollback",
+          reason: String(args["reason"] ?? "确认回滚"),
+          evidenceIds: [],
+          deltas: {},
+          before: individualState.personality.current,
+          after: target.before,
+          rollbackOfChangeId: target.changeId,
+        };
+        individualAudits = [...individualAudits, audit];
+        individualState = {
+          ...individualState,
+          personality: { ...individualState.personality, current: target.before },
+          revision: audit.revisionAfter,
+          updatedAt: audit.occurredAt,
+        };
+        return { state: individualState, audit };
+      }
+      case "life.get":
+        return {
+          running: !executionControl.paused,
+          paused: executionControl.paused,
+          state: lifeState,
+          settings: lifeSettings,
+          checkpoint: lifeCheckpoint,
+          activeGoalsCount: lifeGoals.filter((g) => g.status === "open" || g.status === "in_progress").length,
+          recentActivitiesCount: lifeActivities.length,
+        };
+      case "life.activities.list":
+        return lifeActivities;
+      case "life.goals.list":
+        return lifeGoals;
+      case "life.home.list": {
+        const subdir = typeof args["subdir"] === "string" ? args["subdir"] : undefined;
+        return mockHomeFiles
+          .filter((item) => subdir === undefined || item.subdir === subdir)
+          .map(buildHomeFileEntry);
+      }
+      case "life.home.read": {
+        const relativePath = String(args["relativePath"] ?? "").trim().replace(/\\/gu, "/");
+        if (relativePath.includes("..")) {
+          throw new Error("非法路径：禁止访问个人空间以外的位置");
+        }
+        const matched = mockHomeFiles.find((item) => item.relativePath === relativePath);
+        if (!matched) {
+          throw new Error(`未找到个人空间文件：${relativePath}`);
+        }
+        const maxChars = typeof args["maxChars"] === "number" ? Math.max(1_000, Math.min(64_000, Math.floor(args["maxChars"]))) : 16_000;
+        const truncated = matched.previewable && matched.content.length > maxChars;
+        const result: HomeFileReadResultView = {
+          relativePath: matched.relativePath,
+          subdir: matched.subdir,
+          name: matched.name,
+          size: matched.previewable ? matched.content.length * 2 : 4096,
+          modifiedAt: matched.modifiedAt,
+          previewable: matched.previewable,
+          content: matched.previewable ? (truncated ? matched.content.slice(0, maxChars) : matched.content) : "",
+          truncated,
+          ...(matched.reason ? { reason: matched.reason } : {}),
+        };
+        return result;
+      }
+      case "life.settings.update": {
+        const patch = args as UpdateLifeSettingsInput;
+        lifeSettings = { ...lifeSettings, ...patch };
+        return lifeSettings;
+      }
+      case "life.tick": {
+        const allowActivity = args["allowActivity"] !== false;
+        const nowIso = new Date().toISOString();
+        lifeState = {
+          ...lifeState,
+          revision: lifeState.revision + 1,
+          energy: Math.max(0.15, Math.round((lifeState.energy - 0.02) * 100) / 100),
+          lastTickAt: nowIso,
+          updatedAt: nowIso,
+        };
+        if (!allowActivity) {
+          return { state: lifeState, shared: false };
+        }
+        const act: LifeActivityRecordView = {
+          schemaVersion: 1,
+          id: `act-${Date.now().toString(36)}`,
+          kind: "write_note",
+          status: "completed",
+          startedAt: nowIso,
+          endedAt: nowIso,
+          summary: "离线检视模式模拟完成一次短笔记整理。",
+          reason: "手动触发调度",
+          usedApi: false,
+          cognitionLevel: "L1",
+          outputFiles: ["Notes/read-reflection.md"],
+          evidenceIds: ["life:tick:mock"],
+          memoryIds: [],
+        };
+        lifeActivities = [...lifeActivities, act];
+        return { state: lifeState, activity: act, shared: false };
+      }
+      case "growth.get":
+        return buildGrowthSummary();
+      case "growth.interests.list":
+        return growthInterests;
+      case "growth.goals.list":
+        return growthGoals;
+      case "growth.works.list":
+        return growthWorks;
+      case "growth.skills.list":
+        return growthSkills;
+      case "growth.reflections.list": {
+        const period = args["period"] as ReflectionPeriod | undefined;
+        return period
+          ? growthReflections.filter((r) => r.period === period)
+          : growthReflections;
+      }
+      case "growth.audit.list":
+        return growthAudits;
+      case "growth.sync":
+        return {
+          syncedActivities: 1,
+          transitionedInterests: 0,
+          fadedTopics: [],
+          pausedGoalIds: [],
+          updatedSkills: 1,
+        };
+      case "growth.reflection.run": {
+        const period = (args["period"] as ReflectionPeriod | undefined) ?? "daily";
+        const nowIso = new Date().toISOString();
+        const report: ReflectionReportView = {
+          schemaVersion: 1,
+          id: `ref-${period}-${Date.now().toString(36)}`,
+          period,
+          periodKey: period === "monthly" ? nowIso.slice(0, 7) : nowIso.slice(0, 10),
+          generatedAt: nowIso,
+          rangeStart: iso(-86_400_000),
+          rangeEnd: nowIso,
+          usedApi: false,
+          cognitionLevel: "L1",
+          summary: `离线检视模式下生成的${period === "daily" ? "每日反思" : period === "weekly" ? "每周复盘" : "月度总结"}示例报告。`,
+          highlights: ["基于当前模拟活动与目标状态汇总"],
+          unfinishedPlans: growthGoals.filter((g) => g.status === "active").map((g) => g.title),
+          interestChanges: growthInterests.map((i) => `${i.topic}（强度 ${Math.round(i.strength * 100)}%）`),
+          repeatedFailureNotes: [],
+          ...(period === "monthly"
+            ? {
+                personalityCheckSummary: "模拟一致性检查通过。",
+                outputFile: "Diary/2026-12-29.md",
+              }
+            : {}),
+          evidenceIds: ["life:activity:act-1"],
+          memoryIds: [],
+        };
+        growthReflections = [report, ...growthReflections];
+        growthAudits = [
+          ...growthAudits,
+          {
+            schemaVersion: 1,
+            id: `gaud-${Date.now().toString(36)}`,
+            at: nowIso,
+            kind: "reflection.completed",
+            targetId: report.id,
+            summary: `生成新的 ${period} 反思报告`,
+            evidenceIds: report.evidenceIds,
+          },
+        ];
+        return report;
+      }
+      case "growth.goal.create": {
+        const nowIso = new Date().toISOString();
+        const steps = Array.isArray(args["planSteps"])
+          ? (args["planSteps"] as string[])
+          : [];
+        const created: LongTermGoalView = {
+          id: `ggoal-${Date.now().toString(36)}`,
+          title: String(args["title"] ?? "新目标"),
+          why: String(args["why"] ?? ""),
+          status: "active",
+          planSteps: steps.map((title, idx) => ({
+            id: `step-${idx + 1}`,
+            title,
+            status: "pending",
+            evidenceIds: [],
+            updatedAt: nowIso,
+          })),
+          sourceEvidenceIds: [],
+          resultEvidenceIds: [],
+          relatedFiles: [],
+          consecutiveFailures: 0,
+          requiresExtraPermission: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        growthGoals = [created, ...growthGoals];
+        return created;
+      }
+      case "growth.work.advance": {
+        const title = String(args["title"] ?? "").trim();
+        const summary = String(args["revisionSummary"] ?? "推进新版本");
+        const nowIso = new Date().toISOString();
+        const existing = growthWorks.find((w) => w.title === title);
+        if (existing) {
+          const nextVersion = existing.version + 1;
+          const updated: PersonalWorkView = {
+            ...existing,
+            version: nextVersion,
+            status: (args["status"] as PersonalWorkStatus | undefined) ?? existing.status,
+            revisions: [
+              ...existing.revisions,
+              {
+                version: nextVersion,
+                updatedAt: nowIso,
+                summary,
+                bytes: 180,
+                evidenceId: `growth:work:${existing.id}:v${nextVersion}`,
+              },
+            ],
+            updatedAt: nowIso,
+          };
+          growthWorks = growthWorks.map((w) => (w.id === existing.id ? updated : w));
+          mockHomeFiles = mockHomeFiles.map((f) =>
+            f.relativePath === existing.filePath
+              ? {
+                  ...f,
+                  content: `${f.content}\n\n## v${nextVersion} · ${nowIso.slice(0, 10)}（${summary}）\n\n${String(args["content"] ?? "离线检视示例追加内容。")}`,
+                  modifiedAt: nowIso,
+                }
+              : f,
+          );
+          return { work: updated };
+        }
+        const created: PersonalWorkView = {
+          id: `work-${Date.now().toString(36)}`,
+          title,
+          slug: `work-${Date.now().toString(36)}`,
+          filePath: `Works/work-${Date.now().toString(36)}.md`,
+          motivation: String(args["motivation"] ?? "记录思考"),
+          status: "in_progress",
+          version: 1,
+          revisions: [
+            {
+              version: 1,
+              updatedAt: nowIso,
+              summary,
+              bytes: 120,
+              evidenceId: "growth:work:new:v1",
+            },
+          ],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        growthWorks = [created, ...growthWorks];
+        return { work: created };
       }
       case "memory.export":
         return JSON.stringify(

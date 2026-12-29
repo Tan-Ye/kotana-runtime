@@ -36,21 +36,37 @@ test("对话入口标题文案统一为 chat", () => {
   assert.equal(VIEW_TITLES.chat, "chat");
 });
 
-test("默认展示开关仅放行 chat / 工单 / 记忆与人格 / 设置，并收敛已关闭入口", () => {
+test("默认日常交流层放行 chat / 生活与近况 / 工单 / 记忆与人格 / 设置，开发者层放行全部", () => {
   assert.equal(isViewEnabled("chat"), true);
+  assert.equal(isViewEnabled("life"), true);
   assert.equal(isViewEnabled("orders"), true);
   assert.equal(isViewEnabled("memory"), true);
   assert.equal(isViewEnabled("system"), true);
+  assert.equal(isViewEnabled("observer"), false);
   assert.equal(isViewEnabled("overview"), false);
   assert.equal(isViewEnabled("automation"), false);
   assert.equal(isViewEnabled("runtime"), false);
+
+  assert.equal(isViewEnabled("observer", "developer"), true);
+  assert.equal(isViewEnabled("overview", "developer"), true);
+  assert.equal(isViewEnabled("automation", "developer"), true);
+  assert.equal(isViewEnabled("runtime", "developer"), true);
 
   assert.deepEqual(
     visibleSystemTabs().map((item) => item.value),
     ["settings"],
   );
+  assert.deepEqual(
+    visibleSystemTabs("developer").map((item) => item.value),
+    ["settings", "usage", "data", "doctor"],
+  );
 
   assert.deepEqual(sanitizeNavTarget({ view: "overview" }), { view: "chat" });
+  assert.deepEqual(sanitizeNavTarget({ view: "observer" }), { view: "chat" });
+  assert.deepEqual(
+    sanitizeNavTarget({ view: "observer", tab: "growth" }, "developer"),
+    { view: "observer", tab: "growth" },
+  );
   assert.deepEqual(
     sanitizeNavTarget({ view: "automation", tab: "agents" }),
     { view: "chat" },
@@ -64,6 +80,10 @@ test("默认展示开关仅放行 chat / 工单 / 记忆与人格 / 设置，并
     { view: "system", tab: "settings" },
   );
   assert.deepEqual(
+    sanitizeNavTarget({ view: "system", tab: "usage" }, "developer"),
+    { view: "system", tab: "usage" },
+  );
+  assert.deepEqual(
     sanitizeNavTarget({ view: "system", tab: "data" }),
     { view: "system", tab: "settings" },
   );
@@ -71,6 +91,28 @@ test("默认展示开关仅放行 chat / 工单 / 记忆与人格 / 设置，并
     sanitizeNavTarget({ view: "system", tab: "doctor" }),
     { view: "system", tab: "settings" },
   );
+});
+
+test("视角层切换可持久化，并兼容不含 layer 字段的旧偏好 JSON", () => {
+  const storage = new MemoryStorage();
+  storage.setItem(
+    UI_PREFERENCES_STORAGE_KEY,
+    JSON.stringify({
+      schemaVersion: 1,
+      theme: "sage",
+      activeAvatarId: DEFAULT_AVATAR_ID,
+      savedAvatars: [],
+      inspectorOpen: true,
+    }),
+  );
+
+  const loaded = new UiPreferencesStore(storage);
+  assert.equal(loaded.getSnapshot().layer, "daily");
+  assert.equal(loaded.getSnapshot().theme, "sage");
+
+  loaded.setLayer("developer");
+  const reloaded = new UiPreferencesStore(storage);
+  assert.equal(reloaded.getSnapshot().layer, "developer");
 });
 
 test("默认使用 Q 版头像，支持上传保存记录、切换、重命名与删除回退", () => {

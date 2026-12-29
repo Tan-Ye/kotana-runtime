@@ -9,6 +9,7 @@
  * 5. 安全停机检查点落盘与离线不累积负面情绪保护；
  * 6. 复用 proactiveDelivery 遵守免打扰/冷却/日上限进行主动轻分享。
  */
+import { extname } from "node:path";
 import type { ProactiveDeliveryService } from "companion-presence";
 import type { MemoryService } from "persistent-memory";
 import { createDomainId } from "../domain/identity.js";
@@ -97,6 +98,34 @@ export interface LifeTickResult {
 
 /** 默认给模型看的近期活动窗口（72 小时）。 */
 const PROMPT_ACTIVITY_WINDOW_MS = 72 * 3_600_000;
+
+/** 个人空间单文件只读预览结果（供值班台 `life.home.read` 使用）。 */
+export interface HomeFileReadResult {
+  readonly relativePath: string;
+  readonly subdir: HomeSubdirectory;
+  readonly name: string;
+  readonly size: number;
+  readonly modifiedAt: string;
+  readonly previewable: boolean;
+  readonly content: string;
+  readonly truncated: boolean;
+  readonly reason?: string;
+}
+
+/** 允许通过只读预览接口返回正文的文本文件扩展名。 */
+const PREVIEWABLE_HOME_EXTENSIONS = new Set([
+  ".md",
+  ".txt",
+  ".markdown",
+  ".json",
+  ".jsonl",
+  ".csv",
+  ".log",
+]);
+
+const DEFAULT_HOME_READ_MAX_CHARS = 16_000;
+const MIN_HOME_READ_MAX_CHARS = 1_000;
+const MAX_HOME_READ_MAX_CHARS = 64_000;
 
 /** Life Engine 应用服务。 */
 export class LifeEngineService {
@@ -675,6 +704,66 @@ export class LifeEngineService {
     subdir?: HomeSubdirectory,
   ): Promise<readonly HomeFileEntry[]> {
     return this.homeSpace.listDirectory(subdir);
+  }
+
+  /** 只读预览 `<dataDir>/home/` 内的单个文件，严格复用沙盒路径校验。 */
+  async readHomeFile(
+    relativePath: string,
+    maxChars = DEFAULT_HOME_READ_MAX_CHARS,
+  ): Promise<HomeFileReadResult> {
+    const normalized = relativePath.trim().replace(/\\/gu, "/");
+    if (!normalized) {
+      throw new Error("relativePath 必须是非空字符串");
+    }
+
+    const entries = await this.homeSpace.listDirectory();
+    const entry = entries.find((item) => item.relativePath === normalized);
+    if (entry === undefined) {
+      // 未在清单内时仍经由 homeSpace.readTextFile 触发标准沙盒路径/逃逸校验与可读错误。
+      await this.homeSpace.readTextFile(normalized, 1);
+      throw new Error(`未找到个人空间文件：${normalized}`);
+    }
+
+    const ext = extname(entry.name).toLowerCase();
+    if (!PREVIEWABLE_HOME_EXTENSIONS.has(ext)) {
+      return {
+        relativePath: entry.relativePath,
+        subdir: entry.subdir,
+        name: entry.name,
+        size: entry.size,
+        modifiedAt: entry.modifiedAt,
+        previewable: false,
+        content: "",
+        truncated: false,
+        reason: "当前文件为非文本格式，仅展示元信息。",
+      };
+    }
+
+    const safeLimit = Math.min(
+      MAX_HOME_READ_MAX_CHARS,
+      Math.max(
+        MIN_HOME_READ_MAX_CHARS,
+        Number.isFinite(maxChars)
+          ? Math.floor(maxChars)
+          : DEFAULT_HOME_READ_MAX_CHARS,
+      ),
+    );
+    const raw = await this.homeSpace.readTextFile(
+      entry.relativePath,
+      safeLimit + 1,
+    );
+    const truncated = raw.length > safeLimit;
+
+    return {
+      relativePath: entry.relativePath,
+      subdir: entry.subdir,
+      name: entry.name,
+      size: entry.size,
+      modifiedAt: entry.modifiedAt,
+      previewable: true,
+      content: truncated ? raw.slice(0, safeLimit) : raw,
+      truncated,
+    };
   }
 
   /** 校验并更新 LifeSettings，动态调整定时器。 */

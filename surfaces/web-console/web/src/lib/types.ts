@@ -1285,3 +1285,666 @@ export interface KotanaPushEvent {
   readonly at: string;
   readonly payload?: unknown;
 }
+
+// ======================== Stage 1: Individual Core ========================
+
+/** 14 维人格特质键名。 */
+export type PersonalityTraitKey =
+  | "openness"
+  | "conscientiousness"
+  | "extraversion"
+  | "agreeableness"
+  | "emotionalStability"
+  | "curiosity"
+  | "independence"
+  | "creativity"
+  | "empathy"
+  | "patience"
+  | "confidence"
+  | "humor"
+  | "caution"
+  | "reflectiveness";
+
+/** 14 维连续数值人格向量（0~1）。 */
+export type PersonalityTraits = Readonly<Record<PersonalityTraitKey, number>>;
+
+/** 个体诞生/来源模式。 */
+export type IndividualOriginMode = "fresh_birth" | "legacy_dafeiyu" | "legacy_imported";
+
+/** 可切换的显式模板。 */
+export type IndividualTemplateId = "fresh_birth" | "legacy_dafeiyu";
+
+/** 名称变更轨迹记录。 */
+export interface NameChangeRecordView {
+  readonly previousName: string | null;
+  readonly nextName: string | null;
+  readonly changedAt: string;
+  readonly reason: string;
+}
+
+/** 持续个体身份。 */
+export interface IndividualIdentityView {
+  readonly individualId: string;
+  readonly name: string | null;
+  readonly originMode: IndividualOriginMode;
+  readonly selfAwareness: Readonly<{
+    readonly isDigitalBeing: true;
+    readonly hasPhysicalBody: false;
+    readonly modelDecoupled: true;
+    readonly zeroFabricatedHistory: true;
+    readonly relationshipPreset: "none";
+  }>;
+  readonly nameHistory: readonly NameChangeRecordView[];
+}
+
+/** 出生记录。 */
+export interface BirthRecordView {
+  readonly bornAt: string;
+  readonly birthTimezone: string;
+  readonly birthMode: IndividualOriginMode;
+  readonly traitSeed: string;
+  readonly firstExperienceMemoryId: string | null;
+  readonly legacyPersonaImportedAt?: string;
+}
+
+/** 持久化时间线。 */
+export interface IndividualTimelineView {
+  readonly bornAt: string;
+  readonly accumulatedActiveMs: number;
+  readonly activeSessionStartedAt: string | null;
+  readonly lastHeartbeatAt: string | null;
+  readonly lastShutdownAt: string | null;
+  readonly lastOfflineGapMs: number;
+  readonly totalBootCount: number;
+}
+
+/** 实时计算的三套时间只读视图。 */
+export interface IndividualTimeView {
+  readonly realNow: string;
+  readonly timezone: string;
+  readonly existenceMs: number;
+  readonly activeMs: number;
+  readonly isActive: boolean;
+  readonly lastOfflineGapMs: number;
+  readonly lastShutdownAt: string | null;
+  readonly totalBootCount: number;
+}
+
+/** 易逝即时状态层。 */
+export interface TransientPersonalityStateView {
+  readonly moodHint?: string;
+  readonly energyHint?: number;
+  readonly temporaryToneNote?: string;
+  readonly updatedAt: string;
+  readonly expiresAt: string;
+}
+
+/** 三层人格状态。 */
+export interface PersonalityStateView {
+  readonly baseline: PersonalityTraits;
+  readonly current: PersonalityTraits;
+  readonly transient: TransientPersonalityStateView | null;
+}
+
+/** 独立语言风格档案。 */
+export interface ExpressionStyleView {
+  readonly sentenceLength: "concise" | "balanced" | "elaborate";
+  readonly humorFrequency: number;
+  readonly emojiFrequency: number;
+  readonly formality: number;
+  readonly directness: number;
+  readonly preferredAddressing: string;
+  readonly habitualPhrases: readonly string[];
+  readonly avoidedPhrases: readonly string[];
+}
+
+/** 更新语言风格档案输入。 */
+export interface UpdateExpressionStyleInput {
+  readonly sentenceLength?: "concise" | "balanced" | "elaborate";
+  readonly humorFrequency?: number;
+  readonly emojiFrequency?: number;
+  readonly formality?: number;
+  readonly directness?: number;
+  readonly preferredAddressing?: string;
+  readonly habitualPhrases?: readonly string[];
+  readonly avoidedPhrases?: readonly string[];
+}
+
+/** 兼容旧人格文本投影层。 */
+export interface LegacyPersonaOverlayView {
+  readonly templateId?: IndividualTemplateId;
+  readonly name?: string;
+  readonly summary: string;
+  readonly description: string;
+  readonly updatedAt: string;
+}
+
+/** 完整持续个体状态快照。 */
+export interface IndividualStateView {
+  readonly identity: IndividualIdentityView;
+  readonly birth: BirthRecordView;
+  readonly timeline: IndividualTimelineView;
+  readonly personality: PersonalityStateView;
+  readonly expressionStyle: ExpressionStyleView;
+  readonly compatOverlay: LegacyPersonaOverlayView | null;
+  readonly revision: number;
+  readonly updatedAt: string;
+}
+
+/** 个体核心综合只读快照（individual.get）。 */
+export interface IndividualSnapshotView {
+  readonly state: IndividualStateView;
+  readonly timeView: IndividualTimeView;
+  readonly activeTransient: TransientPersonalityStateView | null;
+  readonly compatiblePersona: Persona;
+}
+
+/** 后天人格变更与回滚审计记录。 */
+export interface PersonalityAuditRecordView {
+  readonly schemaVersion: 1;
+  readonly changeId: string;
+  readonly kind: "evolve" | "rollback";
+  readonly revisionBefore: number;
+  readonly revisionAfter: number;
+  readonly occurredAt: string;
+  readonly actor: "experience_reflection" | "authorized_admin_adjustment" | "admin_rollback";
+  readonly reason: string;
+  readonly evidenceIds: readonly string[];
+  readonly deltas: Readonly<Partial<Record<PersonalityTraitKey, number>>>;
+  readonly before: PersonalityTraits;
+  readonly after: PersonalityTraits;
+  readonly rollbackOfChangeId?: string;
+}
+
+/** 人格演化或回滚结果。 */
+export interface IndividualEvolutionResultView {
+  readonly state: IndividualStateView;
+  readonly audit: PersonalityAuditRecordView;
+}
+
+// ======================== Stage 2: Experience Layer ========================
+
+/** 记忆归属主体类型。 */
+export type ExperienceSubjectType = "self" | "owner" | "person" | "environment" | "unknown";
+
+/** 经历/记忆形成来源。 */
+export type ExperienceSource =
+  | "observed"
+  | "conversation"
+  | "action_result"
+  | "reading"
+  | "reflection"
+  | "inference"
+  | "imagination";
+
+/** 隐私外发级别。 */
+export type ExperiencePrivacy = "public" | "private" | "local_only";
+
+/** 真伪核实状态。 */
+export type ExperienceVerification = "confirmed" | "unverified" | "disputed";
+
+/** 三级遗忘生命周期阶段。 */
+export type ExperienceForgettingStage = "active" | "demoted" | "archived_summary";
+
+/** 冲突关系元数据。 */
+export interface ExperienceConflictMetaView {
+  readonly status: "disputed" | "superseded";
+  readonly relatedMemoryIds: readonly string[];
+  readonly reason?: string;
+  readonly markedAt: string;
+}
+
+/** 遗忘降权/归档摘要元数据。 */
+export interface ExperienceForgettingMetaView {
+  readonly stage: ExperienceForgettingStage;
+  readonly weightMultiplier: number;
+  readonly updatedAt: string;
+  readonly summarizedIntoId?: string;
+  readonly summaryOfIds?: readonly string[];
+  readonly reason?: string;
+}
+
+/** 兼容解析后的记忆经历元数据。 */
+export interface ResolvedExperienceMeta {
+  readonly isLegacy: boolean;
+  readonly schemaVersion: 1;
+  readonly subjectId: string;
+  readonly subjectType: ExperienceSubjectType;
+  readonly source: ExperienceSource;
+  readonly confidence: number;
+  readonly importance: number;
+  readonly occurredAt: string;
+  readonly evidenceIds: readonly string[];
+  readonly privacy: ExperiencePrivacy;
+  readonly verification: ExperienceVerification;
+  readonly conflict?: ExperienceConflictMetaView;
+  readonly forgetting?: ExperienceForgettingMetaView;
+  readonly birthRecord?: boolean;
+  readonly individualId?: string;
+}
+
+/** 归档摘要操作结果。 */
+export interface ArchiveWithSummaryResultView {
+  readonly summary: Memory;
+  readonly archivedIds: readonly string[];
+  readonly privacy: ExperiencePrivacy;
+  readonly usedExternalSummarizer: boolean;
+}
+
+/** 冲突裁决结果。 */
+export interface ResolveConflictResultView {
+  readonly winner: Memory;
+  readonly supersededIds: readonly string[];
+}
+
+// ======================== Stage 4: Life Engine ========================
+
+/** 个人空间 8 个标准子目录。 */
+export type HomeSubdirectory =
+  | "Diary"
+  | "Books"
+  | "Notes"
+  | "Music"
+  | "Pictures"
+  | "Collection"
+  | "Works"
+  | "Projects";
+
+/** 7 维并行情绪键名。 */
+export type EmotionKey =
+  | "joy"
+  | "curiosity"
+  | "satisfaction"
+  | "surprise"
+  | "confusion"
+  | "disappointment"
+  | "tension";
+
+/** 持续心境。 */
+export type MoodKind = "calm" | "focused" | "positive" | "fatigued" | "restless";
+
+/** 10 维内在需求键名。 */
+export type NeedKey =
+  | "curiosity"
+  | "recreation"
+  | "social"
+  | "creation"
+  | "expression"
+  | "achievement"
+  | "order"
+  | "autonomy"
+  | "novelty"
+  | "rest";
+
+/** 首期自主活动类别。 */
+export type LifeActivityKind = "read_book" | "write_note" | "write_diary" | "organize_memory" | "rest";
+
+/** 活动结果状态。 */
+export type LifeActivityStatus = "completed" | "interrupted" | "skipped" | "failed";
+
+/** 注意力焦点类别。 */
+export type AttentionFocusKind =
+  | "emergency_stop"
+  | "user_conversation"
+  | "active_autonomous_activity"
+  | "idle_background";
+
+/** 持续心境视图。 */
+export interface MoodStateView {
+  readonly current: MoodKind;
+  readonly valence: number;
+  readonly arousal: number;
+  readonly updatedAt: string;
+}
+
+/** 注意力焦点视图。 */
+export interface AttentionStateView {
+  readonly focus: AttentionFocusKind;
+  readonly priority: number;
+  readonly activityId: string | null;
+  readonly activityKind: LifeActivityKind | null;
+  readonly focusDepth: number;
+  readonly interruptible: boolean;
+  readonly startedAt: string;
+  readonly note?: string;
+}
+
+/** 主动轻分享限流状态视图。 */
+export interface LifeShareStateView {
+  readonly lastSharedAt: string | null;
+  readonly dayKey: string;
+  readonly sharesToday: number;
+}
+
+/** 内在生命状态视图。 */
+export interface LifeStateView {
+  readonly schemaVersion: 1;
+  readonly revision: number;
+  readonly emotions: Readonly<Record<EmotionKey, number>>;
+  readonly mood: MoodStateView;
+  readonly energy: number;
+  readonly needs: Readonly<Record<NeedKey, number>>;
+  readonly attention: AttentionStateView;
+  readonly shareState: LifeShareStateView;
+  readonly lastTickAt: string;
+  readonly lastActivityAt: string | null;
+  readonly lastActiveSeenAt: string;
+  readonly updatedAt: string;
+}
+
+/** 生活引擎设置视图。 */
+export interface LifeSettingsView {
+  readonly schemaVersion: 1;
+  readonly enabled: boolean;
+  readonly autonomousApiEnabled: boolean;
+  readonly shareEnabled: boolean;
+  readonly tickIntervalMs: number;
+  readonly decisionIntervalMs: number;
+  readonly shareCooldownMs: number;
+  readonly maxSharesPerDay: number;
+  readonly dndStartHour: number;
+  readonly dndEndHour: number;
+}
+
+/** 更新生活引擎设置输入。 */
+export interface UpdateLifeSettingsInput {
+  readonly enabled?: boolean;
+  readonly autonomousApiEnabled?: boolean;
+  readonly shareEnabled?: boolean;
+  readonly tickIntervalMs?: number;
+  readonly decisionIntervalMs?: number;
+  readonly shareCooldownMs?: number;
+  readonly maxSharesPerDay?: number;
+  readonly dndStartHour?: number;
+  readonly dndEndHour?: number;
+}
+
+/** 安全停机检查点视图。 */
+export interface LifeCheckpointView {
+  readonly schemaVersion: 1;
+  readonly savedAt: string;
+  readonly reason: "emergency_stop" | "user_conversation" | "shutdown";
+  readonly activityId?: string;
+  readonly activityKind?: LifeActivityKind;
+  readonly goalId?: string;
+  readonly bookPath?: string;
+  readonly charOffset?: number;
+  readonly note: string;
+}
+
+/** 生活引擎完整快照（life.get）。 */
+export interface LifeSnapshotView {
+  readonly running: boolean;
+  readonly paused: boolean;
+  readonly state: LifeStateView;
+  readonly settings: LifeSettingsView;
+  readonly checkpoint: LifeCheckpointView | null;
+  readonly activeGoalsCount: number;
+  readonly recentActivitiesCount: number;
+}
+
+/** 自主活动记录视图。 */
+export interface LifeActivityRecordView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly kind: LifeActivityKind;
+  readonly status: LifeActivityStatus;
+  readonly startedAt: string;
+  readonly endedAt: string;
+  readonly summary: string;
+  readonly reason: string;
+  readonly usedApi: boolean;
+  readonly cognitionLevel: "L0" | "L1" | "L2" | "L3";
+  readonly goalId?: string;
+  readonly outputFiles: readonly string[];
+  readonly evidenceIds: readonly string[];
+  readonly memoryIds: readonly string[];
+  readonly interruptedBy?: "emergency_stop" | "user_conversation" | "shutdown";
+  readonly error?: string;
+}
+
+/** 因果链探索目标视图。 */
+export interface LifeGoalView {
+  readonly id: string;
+  readonly title: string;
+  readonly question: string;
+  readonly status: "open" | "in_progress" | "completed" | "paused";
+  readonly sourceActivityId: string;
+  readonly relatedFiles: readonly string[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly completedAt?: string;
+  readonly progressNote?: string;
+  readonly attemptCount: number;
+}
+
+/** 个人空间文件条目视图。 */
+export interface HomeFileEntryView {
+  readonly relativePath: string;
+  readonly subdir: HomeSubdirectory;
+  readonly name: string;
+  readonly size: number;
+  readonly modifiedAt: string;
+}
+
+/** 个人空间单文件只读预览结果。 */
+export interface HomeFileReadResultView {
+  readonly relativePath: string;
+  readonly subdir: HomeSubdirectory;
+  readonly name: string;
+  readonly size: number;
+  readonly modifiedAt: string;
+  readonly previewable: boolean;
+  readonly content: string;
+  readonly truncated: boolean;
+  readonly reason?: string;
+}
+
+/** 单次生活引擎调度结果。 */
+export interface LifeTickResultView {
+  readonly state: LifeStateView;
+  readonly decision?: {
+    readonly selected?: { readonly kind: LifeActivityKind; readonly utility?: number; readonly reason?: string } | null;
+    readonly explorationMode?: string;
+  };
+  readonly activity?: LifeActivityRecordView;
+  readonly shared: boolean;
+  readonly skippedReason?: string;
+}
+
+// ======================== Stage 5.1: Growth & Reflection ========================
+
+/** 兴趣状态机阶段。 */
+export type InterestStage =
+  | "unexposed"
+  | "first_contact"
+  | "short_term_curiosity"
+  | "stable_interest"
+  | "deep_interest"
+  | "long_term_hobby"
+  | "faded"
+  | "reactivated";
+
+/** 反思周期类型。 */
+export type ReflectionPeriod = "daily" | "weekly" | "monthly";
+
+/** 单项兴趣档案视图。 */
+export interface InterestItemView {
+  readonly id: string;
+  readonly topic: string;
+  readonly normalizedTopic: string;
+  readonly stage: InterestStage;
+  readonly strength: number;
+  readonly engagementCount: number;
+  readonly firstEngagedAt: string;
+  readonly lastEngagedAt: string;
+  readonly evidenceIds: readonly string[];
+  readonly relatedFiles: readonly string[];
+  readonly fadedAt?: string;
+  readonly reactivatedAt?: string;
+  readonly updatedAt: string;
+}
+
+/** 跨日长期目标状态。 */
+export type LongTermGoalStatus = "active" | "paused" | "completed" | "abandoned";
+
+/** 长期目标步骤视图。 */
+export interface LongTermPlanStepView {
+  readonly id: string;
+  readonly title: string;
+  readonly status: "pending" | "in_progress" | "completed" | "failed";
+  readonly resultSummary?: string;
+  readonly evidenceIds: readonly string[];
+  readonly updatedAt: string;
+}
+
+/** 跨日长期目标视图。 */
+export interface LongTermGoalView {
+  readonly id: string;
+  readonly title: string;
+  readonly why: string;
+  readonly status: LongTermGoalStatus;
+  readonly planSteps: readonly LongTermPlanStepView[];
+  readonly sourceEvidenceIds: readonly string[];
+  readonly resultEvidenceIds: readonly string[];
+  readonly relatedFiles: readonly string[];
+  readonly consecutiveFailures: number;
+  readonly requiresExtraPermission: false;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly completedAt?: string;
+  readonly statusReason?: string;
+}
+
+/** 个人作品状态。 */
+export type PersonalWorkStatus = "draft" | "in_progress" | "completed" | "archived";
+
+/** 个人作品修订记录视图。 */
+export interface PersonalWorkRevisionView {
+  readonly version: number;
+  readonly updatedAt: string;
+  readonly summary: string;
+  readonly bytes: number;
+  readonly evidenceId: string;
+}
+
+/** 个人作品视图。 */
+export interface PersonalWorkView {
+  readonly id: string;
+  readonly title: string;
+  readonly slug: string;
+  readonly filePath: string;
+  readonly motivation: string;
+  readonly status: PersonalWorkStatus;
+  readonly version: number;
+  readonly revisions: readonly PersonalWorkRevisionView[];
+  readonly relatedGoalId?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** 实证技能台账条目视图。 */
+export interface VerifiedSkillView {
+  readonly id: string;
+  readonly name: string;
+  readonly category: string;
+  readonly verified: true;
+  readonly verifiedExecutionCount: number;
+  readonly firstVerifiedAt: string;
+  readonly lastVerifiedAt: string;
+  readonly evidenceIds: readonly string[];
+}
+
+/** 周期反思报告视图。 */
+export interface ReflectionReportView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly period: ReflectionPeriod;
+  readonly periodKey: string;
+  readonly generatedAt: string;
+  readonly rangeStart: string;
+  readonly rangeEnd: string;
+  readonly usedApi: boolean;
+  readonly cognitionLevel: "L1" | "L3" | "L4";
+  readonly summary: string;
+  readonly highlights: readonly string[];
+  readonly unfinishedPlans: readonly string[];
+  readonly interestChanges: readonly string[];
+  readonly repeatedFailureNotes: readonly string[];
+  readonly personalityCheckSummary?: string;
+  readonly personalityChangeId?: string;
+  readonly outputFile?: string;
+  readonly evidenceIds: readonly string[];
+  readonly memoryIds: readonly string[];
+}
+
+/** 成长审计记录类型。 */
+export type GrowthAuditKind =
+  | "interest.transition"
+  | "goal.updated"
+  | "work.revision"
+  | "skill.verified"
+  | "reflection.completed"
+  | "personality.proposal";
+
+/** 成长审计记录视图。 */
+export interface GrowthAuditRecordView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly at: string;
+  readonly kind: GrowthAuditKind;
+  readonly targetId: string;
+  readonly summary: string;
+  readonly evidenceIds: readonly string[];
+  readonly detail?: Readonly<Record<string, unknown>>;
+}
+
+/** 成长与反思汇总视图。 */
+export interface GrowthSummaryView {
+  readonly interestsCount: number;
+  readonly activeInterestsCount: number;
+  readonly activeGoalsCount: number;
+  readonly completedGoalsCount: number;
+  readonly worksCount: number;
+  readonly verifiedSkillsCount: number;
+  readonly reflectionsCount: number;
+  readonly lastReflectionAt: string | null;
+}
+
+/** 活动同步成长结果视图。 */
+export interface GrowthSyncResultView {
+  readonly syncedActivities: number;
+  readonly transitionedInterests: number;
+  readonly fadedTopics: readonly string[];
+  readonly pausedGoalIds: readonly string[];
+  readonly updatedSkills: number;
+}
+
+/** 触发反思选项。 */
+export interface GrowthReflectionRunOptions {
+  readonly force?: boolean;
+}
+
+/** 新建跨日长期目标输入。 */
+export interface GrowthGoalCreateInput {
+  readonly title: string;
+  readonly why: string;
+  readonly planSteps?: readonly string[];
+  readonly sourceEvidenceIds?: readonly string[];
+}
+
+/** 推进个人作品新版本输入。 */
+export interface GrowthWorkAdvanceInput {
+  readonly title: string;
+  readonly motivation?: string;
+  readonly content?: string;
+  readonly revisionSummary?: string;
+  readonly relatedGoalId?: string;
+  readonly status?: PersonalWorkStatus;
+}
+
+/** 推进个人作品结果视图。 */
+export interface GrowthWorkAdvanceResultView {
+  readonly work: PersonalWorkView;
+  readonly skippedReason?: string;
+}

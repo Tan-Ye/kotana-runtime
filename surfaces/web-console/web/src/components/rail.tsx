@@ -2,6 +2,10 @@ import {
   Activity,
   Brain,
   ClipboardList,
+  Compass,
+  Eye,
+  HeartHandshake,
+  LayoutGrid,
   MessageSquare,
   Play,
   RefreshCw,
@@ -16,7 +20,7 @@ import type {
   ProviderConfigView,
   Session,
 } from "@/lib/types";
-import type { UiPreferencesSnapshot } from "@/lib/ui-preferences";
+import type { ConsoleLayer, UiPreferencesSnapshot } from "@/lib/ui-preferences";
 import {
   UI_FEATURE_FLAGS,
   isViewEnabled,
@@ -35,25 +39,17 @@ interface NavItem {
   readonly primary?: boolean;
 }
 
-/**
- * 一级导航分组。
- *
- * 完整入口保留在定义中，实际展示受 `UI_FEATURE_FLAGS` / `isViewEnabled` 控制。
- */
-const GROUPS: readonly { readonly label: string; readonly items: readonly NavItem[] }[] = [
+const DAILY_GROUPS: readonly {
+  readonly label: string;
+  readonly items: readonly NavItem[];
+}[] = [
   {
-    label: "日常值班",
+    label: "日常交流",
     items: [
       { view: "chat", icon: MessageSquare, label: "chat", primary: true },
+      { view: "life", icon: Compass, label: "生活与近况" },
       { view: "orders", icon: ClipboardList, label: "派活工单" },
-    ],
-  },
-  {
-    label: "能力与记忆",
-    items: [
-      { view: "automation", icon: Zap, label: "自动化与执行者" },
       { view: "memory", icon: Brain, label: "记忆与人格" },
-      { view: "runtime", icon: Activity, label: "采集 · 器物 · 日志" },
     ],
   },
   {
@@ -62,13 +58,39 @@ const GROUPS: readonly { readonly label: string; readonly items: readonly NavIte
   },
 ];
 
-/** 一体式管家左侧栏：品牌头像、主导航、持久会话速切、多端状态与全局急停。 */
+const DEVELOPER_GROUPS: readonly {
+  readonly label: string;
+  readonly items: readonly NavItem[];
+}[] = [
+  {
+    label: "生命观测",
+    items: [
+      { view: "observer", icon: Eye, label: "生命观测", primary: true },
+      { view: "overview", icon: LayoutGrid, label: "总览" },
+    ],
+  },
+  {
+    label: "自动化与运行",
+    items: [
+      { view: "automation", icon: Zap, label: "自动化与执行" },
+      { view: "runtime", icon: Activity, label: "采集 · 软件 · 日志" },
+    ],
+  },
+  {
+    label: "系统与设置",
+    items: [{ view: "system", icon: Settings, label: "系统设置" }],
+  },
+];
+
+/** 一体式管家左侧栏：品牌头像、双层视角切换、主导航、持久会话速切与全局急停。 */
 export function Rail({
+  layer,
+  onChangeLayer,
   view,
   counts,
   approvals = 0,
   provider,
-  personaName = "大肥鱼",
+  personaName = "Kotana",
   prefs,
   onOpenAvatarModal,
   sessions,
@@ -84,6 +106,8 @@ export function Rail({
   controlBusy = false,
   onChange,
 }: {
+  layer: ConsoleLayer;
+  onChangeLayer: (next: ConsoleLayer) => void;
   view: ViewName;
   counts: RailCounts;
   approvals?: number;
@@ -106,15 +130,21 @@ export function Rail({
 }) {
   const online = provider !== null;
   const readyExecutors =
-    capabilities?.executors.filter((item) => item.status === "available").length ?? null;
-  const visibleGroups = GROUPS.map((group) => ({
-    ...group,
-    items: group.items.filter((item) => isViewEnabled(item.view)),
-  })).filter((group) => group.items.length > 0);
-  const showGroupHeaders = visibleGroups.some((group) => group.items.length > 2);
+    capabilities?.executors.filter((item) => item.status === "available")
+      .length ?? null;
+  const groups = layer === "developer" ? DEVELOPER_GROUPS : DAILY_GROUPS;
+  const visibleGroups = groups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => isViewEnabled(item.view, layer)),
+    }))
+    .filter((group) => group.items.length > 0);
+  const showGroupHeaders = visibleGroups.length > 1;
   const sortedSessions = [...sessions].sort((left, right) => {
-    const leftCompanion = left.kind === "companion" || left.id === "kotana-companion";
-    const rightCompanion = right.kind === "companion" || right.id === "kotana-companion";
+    const leftCompanion =
+      left.kind === "companion" || left.id === "kotana-companion";
+    const rightCompanion =
+      right.kind === "companion" || right.id === "kotana-companion";
     if (leftCompanion !== rightCompanion) return leftCompanion ? -1 : 1;
     return right.updatedAt.localeCompare(left.updatedAt);
   });
@@ -170,7 +200,43 @@ export function Rail({
             title="重新同步全部数据"
             className="grid size-7 shrink-0 place-items-center rounded-xl border border-transparent text-desk-muted transition hover:border-desk-line hover:bg-desk-surface hover:text-desk-ink"
           >
-            <RefreshCw className={refreshing ? "size-3.5 animate-spin" : "size-3.5"} />
+            <RefreshCw
+              className={refreshing ? "size-3.5 animate-spin" : "size-3.5"}
+            />
+          </button>
+        </div>
+
+        {/* 双层视角切换：日常交流 / 生命观测 */}
+        <div
+          role="group"
+          aria-label="切换视角层"
+          className="mt-2.5 grid grid-cols-2 gap-1 rounded-xl border border-desk-line bg-desk-surface-2 p-1"
+        >
+          <button
+            type="button"
+            aria-pressed={layer === "daily"}
+            onClick={() => onChangeLayer("daily")}
+            className={
+              layer === "daily"
+                ? "inline-flex items-center justify-center gap-1 rounded-lg bg-desk-surface px-2 py-1 text-[11.5px] font-semibold text-desk-teal shadow-[var(--k-shadow-sm)]"
+                : "inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium text-desk-muted transition hover:text-desk-ink"
+            }
+          >
+            <HeartHandshake className="size-3.5" aria-hidden="true" />
+            <span>日常交流</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={layer === "developer"}
+            onClick={() => onChangeLayer("developer")}
+            className={
+              layer === "developer"
+                ? "inline-flex items-center justify-center gap-1 rounded-lg bg-desk-surface px-2 py-1 text-[11.5px] font-semibold text-desk-teal shadow-[var(--k-shadow-sm)]"
+                : "inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium text-desk-muted transition hover:text-desk-ink"
+            }
+          >
+            <Eye className="size-3.5" aria-hidden="true" />
+            <span>生命观测</span>
           </button>
         </div>
 
@@ -269,8 +335,8 @@ export function Rail({
           ))}
         </nav>
 
-        {/* 桌面端持久会话速切列表 */}
-        {sortedSessions.length > 0 ? (
+        {/* 桌面端持久会话速切列表（日常交流层常驻） */}
+        {layer === "daily" && sortedSessions.length > 0 ? (
           <div className="mt-3.5 hidden min-h-0 flex-1 flex-col lg:flex">
             <div className="flex items-center justify-between px-2.5 pb-1.5 text-[11px] font-medium text-desk-muted">
               <span>持久会话</span>
@@ -285,7 +351,8 @@ export function Rail({
                     ? session.id === activeSessionId
                     : session === sortedSessions[0];
                 const isCompanion =
-                  session.kind === "companion" || session.id === "kotana-companion";
+                  session.kind === "companion" ||
+                  session.id === "kotana-companion";
                 const title =
                   session.title?.trim() ||
                   (isCompanion ? "长期陪伴会话" : session.id);
@@ -347,7 +414,9 @@ export function Rail({
               >
                 <i
                   className="size-1.5 rounded-full"
-                  style={{ background: online ? "var(--k-ok)" : "var(--k-border-strong)" }}
+                  style={{
+                    background: online ? "var(--k-ok)" : "var(--k-border-strong)",
+                  }}
                 />
                 {online ? "QQ / CLI 同步" : "离线"}
               </span>

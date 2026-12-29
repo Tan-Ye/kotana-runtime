@@ -31,6 +31,13 @@ import {
   PROACTIVE_MIN_MINUTES,
   parseProactiveIntervalMinutes,
 } from "@/lib/view-helpers";
+import {
+  EXPERIENCE_SOURCE_LABELS,
+  PRIVACY_LABELS,
+  SUBJECT_TYPE_LABELS,
+  VERIFICATION_LABELS,
+  resolveMemoryExperience,
+} from "@/lib/observer-helpers";
 import type { MemoryTab } from "@/lib/views";
 
 const TYPE_META: Record<
@@ -103,12 +110,15 @@ export function MemoryView({
   memories,
   actions,
   companion,
+  onOpenExperienceObserver,
 }: {
   /** 二级页签：长期记忆或人格与主动关心。 */
   tab: MemoryTab;
   memories: readonly Memory[];
   actions: MemoryActions;
   companion: CompanionActions;
+  /** 可选：跳转至开发者观测层的经历与冲突治理页。 */
+  onOpenExperienceObserver?: () => void;
 }) {
   const onSearch = actions.search;
   const searchSeqRef = useRef(0);
@@ -468,6 +478,7 @@ export function MemoryView({
             ) : (
               filtered.map((memory) => {
                 const active = memory.id === selected?.id;
+                const exp = resolveMemoryExperience(memory);
                 return (
                   <button
                     key={memory.id}
@@ -492,18 +503,29 @@ export function MemoryView({
                       >
                         {memory.content}
                       </span>
-                      {memory.tags && memory.tags.length > 0 ? (
-                        <span className="mt-1.5 flex flex-wrap gap-1">
-                          {memory.tags.slice(0, 4).map((tag) => (
-                            <span
-                              key={tag}
-                              className="rounded-md border border-desk-line bg-desk-surface-2 px-1.5 py-px text-[10.5px] text-desk-muted"
-                            >
-                              {tag}
-                            </span>
-                          ))}
+                      <span className="mt-1.5 flex flex-wrap gap-1">
+                        <span className="rounded-md border border-desk-line bg-desk-surface-2 px-1.5 py-px text-[10px] text-desk-ink-2">
+                          {SUBJECT_TYPE_LABELS[exp.subjectType]}
                         </span>
-                      ) : null}
+                        {exp.privacy === "local_only" ? (
+                          <span className="rounded-md bg-desk-amber-soft px-1.5 py-px text-[10px] font-medium text-desk-amber">
+                            {PRIVACY_LABELS.local_only}
+                          </span>
+                        ) : null}
+                        {exp.verification === "disputed" ? (
+                          <span className="rounded-md bg-desk-red-soft px-1.5 py-px text-[10px] font-medium text-desk-red">
+                            {VERIFICATION_LABELS.disputed}
+                          </span>
+                        ) : null}
+                        {(memory.tags ?? []).slice(0, 3).map((tag) => (
+                          <span
+                            key={tag}
+                            className="rounded-md border border-desk-line bg-desk-surface-2 px-1.5 py-px text-[10.5px] text-desk-muted"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </span>
                     </span>
                     <span className="pt-0.5 text-right">
                       <span className="block whitespace-nowrap font-mono text-[10.5px] text-desk-muted">
@@ -654,7 +676,42 @@ export function MemoryView({
                       ? "普通会话"
                       : "未标注"}
                 </dd>
+                {(() => {
+                  const exp = resolveMemoryExperience(selected);
+                  return (
+                    <>
+                      <dt className="text-desk-muted">主体</dt>
+                      <dd className="text-desk-ink-2">
+                        {SUBJECT_TYPE_LABELS[exp.subjectType]}
+                        {exp.isLegacy ? "（历史记录）" : ""}
+                      </dd>
+                      <dt className="text-desk-muted">经历源</dt>
+                      <dd className="text-desk-ink-2">
+                        {EXPERIENCE_SOURCE_LABELS[exp.source]}
+                      </dd>
+                      <dt className="text-desk-muted">隐私</dt>
+                      <dd className="text-desk-ink-2">
+                        {PRIVACY_LABELS[exp.privacy]}
+                        {exp.privacy === "local_only" ? "（不外发外部模型）" : ""}
+                      </dd>
+                      <dt className="text-desk-muted">核实</dt>
+                      <dd className="text-desk-ink-2">
+                        {VERIFICATION_LABELS[exp.verification]}
+                      </dd>
+                    </>
+                  );
+                })()}
               </dl>
+
+              {onOpenExperienceObserver ? (
+                <button
+                  type="button"
+                  onClick={onOpenExperienceObserver}
+                  className="mt-3 w-full rounded-xl border border-desk-line bg-desk-surface px-3 py-1.5 text-[11.5px] font-medium text-desk-teal transition hover:border-desk-teal"
+                >
+                  前往生命观测进行冲突裁决与隐私治理
+                </button>
+              ) : null}
 
               {selected.metadata && Object.keys(selected.metadata).length > 0 ? (
                 <div className="mt-3">

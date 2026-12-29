@@ -3,6 +3,7 @@ import { listen as tauriListen } from "@tauri-apps/api/event";
 import type {
   ApprovalRequest,
   ApprovalRespondResult,
+  ArchiveWithSummaryResultView,
   BackupInspectionView,
   BackupResultView,
   BudgetConfigUpdateInput,
@@ -19,9 +20,31 @@ import type {
   DiagnosticsPreviewView,
   DispatchRecord,
   ExecutionControlView,
+  ExperiencePrivacy,
   FactLogId,
+  GrowthAuditRecordView,
+  GrowthGoalCreateInput,
+  GrowthReflectionRunOptions,
+  GrowthSummaryView,
+  GrowthSyncResultView,
+  GrowthWorkAdvanceInput,
+  GrowthWorkAdvanceResultView,
+  HomeFileEntryView,
+  HomeFileReadResultView,
+  HomeSubdirectory,
+  IndividualEvolutionResultView,
+  IndividualSnapshotView,
+  IndividualStateView,
+  IndividualTemplateId,
   InsightReport,
+  InterestItemView,
   KotanaPushEvent,
+  LifeActivityRecordView,
+  LifeGoalView,
+  LifeSettingsView,
+  LifeSnapshotView,
+  LifeTickResultView,
+  LongTermGoalView,
   Memory,
   MemoryType,
   OnboardingStepKey,
@@ -29,7 +52,12 @@ import type {
   OnboardingStatusView,
   Persona,
   PersonaUpdateInput,
+  PersonalityAuditRecordView,
+  PersonalWorkView,
   ProactiveStatus,
+  ReflectionPeriod,
+  ReflectionReportView,
+  ResolveConflictResultView,
   RestoreResultView,
   RestoreStrategyView,
   RunLogEvent,
@@ -41,10 +69,13 @@ import type {
   StorageHealthReport,
   StorageLogsClearResult,
   Task,
+  UpdateExpressionStyleInput,
+  UpdateLifeSettingsInput,
   UsageExportResult,
   UsagePricingUpdateInput,
   UsagePricingView,
   UsageSummaryView,
+  VerifiedSkillView,
   WatchStatus,
   WatchTriggerRecord,
   WatchUpdateInput,
@@ -113,6 +144,96 @@ export interface RuntimeBridge {
   deleteMemory(id: string): Promise<boolean>;
   /** 导出全部记忆为 JSON 文本。 */
   exportMemories(): Promise<string>;
+  /** 列出存在冲突的记忆。 */
+  listMemoryConflicts(): Promise<readonly Memory[]>;
+  /** 一级遗忘：降低记忆检索权重。 */
+  demoteMemory(
+    id: string,
+    options?: { readonly weightMultiplier?: number; readonly reason?: string },
+  ): Promise<Memory>;
+  /** 二级遗忘：归档摘要（含仅存本机条目时强制纯本地生成）。 */
+  summarizeArchiveMemories(
+    memoryIds: readonly string[],
+    options?: { readonly summaryContent?: string; readonly reason?: string },
+  ): Promise<ArchiveWithSummaryResultView>;
+  /** 裁决冲突记忆。 */
+  resolveMemoryConflict(
+    winnerId: string,
+    loserIds: readonly string[],
+    reason?: string,
+  ): Promise<ResolveConflictResultView>;
+  /** 设置记忆隐私级别。 */
+  setMemoryPrivacy(id: string, privacy: ExperiencePrivacy): Promise<Memory>;
+  /** 三级遗忘：二次确认物理删除并清理派生向量缓存。 */
+  deleteMemoryConfirmed(id: string): Promise<boolean>;
+  /** 读取持续个体身份与三层人格快照。 */
+  getIndividual(): Promise<IndividualSnapshotView>;
+  /** 查询后天人格变更与回滚审计列表。 */
+  listIndividualAudits(options?: {
+    readonly limit?: number;
+    readonly since?: string;
+  }): Promise<readonly PersonalityAuditRecordView[]>;
+  /** 设置个体称呼。 */
+  setIndividualName(name: string | null, reason?: string): Promise<IndividualStateView>;
+  /** 更新独立语言风格档案。 */
+  updateIndividualStyle(input: UpdateExpressionStyleInput): Promise<IndividualStateView>;
+  /** 切换显式兼容模板。 */
+  applyIndividualTemplate(template: IndividualTemplateId): Promise<IndividualStateView>;
+  /** 二次确认回滚指定后天人格变更。 */
+  rollbackPersonality(
+    targetChangeId: string,
+    reason?: string,
+  ): Promise<IndividualEvolutionResultView>;
+  /** 读取生命引擎快照。 */
+  getLife(): Promise<LifeSnapshotView>;
+  /** 读取近期自主活动记录。 */
+  listLifeActivities(options?: {
+    readonly limit?: number;
+    readonly since?: string;
+  }): Promise<readonly LifeActivityRecordView[]>;
+  /** 读取因果链探索目标。 */
+  listLifeGoals(): Promise<readonly LifeGoalView[]>;
+  /** 浏览个人空间文件列表。 */
+  listHomeSpace(subdir?: HomeSubdirectory): Promise<readonly HomeFileEntryView[]>;
+  /** 只读预览个人空间单个文本文件。 */
+  readHomeFile(relativePath: string, maxChars?: number): Promise<HomeFileReadResultView>;
+  /** 更新生命引擎设置。 */
+  updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView>;
+  /** 触发一次 L0/L1 演进或自主调度。 */
+  tickLife(allowActivity?: boolean): Promise<LifeTickResultView>;
+  /** 读取成长与反思汇总指标。 */
+  getGrowthSummary(): Promise<GrowthSummaryView>;
+  /** 列出兴趣状态机条目。 */
+  listGrowthInterests(): Promise<readonly InterestItemView[]>;
+  /** 列出跨日长期目标。 */
+  listGrowthGoals(): Promise<readonly LongTermGoalView[]>;
+  /** 列出个人作品。 */
+  listGrowthWorks(): Promise<readonly PersonalWorkView[]>;
+  /** 列出实证技能台账。 */
+  listGrowthSkills(): Promise<readonly VerifiedSkillView[]>;
+  /** 列出周期反思报告。 */
+  listGrowthReflections(options?: {
+    readonly period?: ReflectionPeriod;
+    readonly limit?: number;
+  }): Promise<readonly ReflectionReportView[]>;
+  /** 列出成长审计记录。 */
+  listGrowthAudits(options?: {
+    readonly limit?: number;
+    readonly since?: string;
+  }): Promise<readonly GrowthAuditRecordView[]>;
+  /** 从已完成活动同步兴趣与技能。 */
+  syncGrowth(): Promise<GrowthSyncResultView>;
+  /** 触发日/周/月周期反思。 */
+  runGrowthReflection(
+    period: ReflectionPeriod,
+    options?: GrowthReflectionRunOptions,
+  ): Promise<ReflectionReportView>;
+  /** 创建跨日长期目标。 */
+  createGrowthGoal(input: GrowthGoalCreateInput): Promise<LongTermGoalView>;
+  /** 创建或推进个人作品新版本。 */
+  advanceGrowthWork(
+    input: GrowthWorkAdvanceInput,
+  ): Promise<GrowthWorkAdvanceResultView>;
   /** 读取人格。 */
   getPersona(): Promise<Persona>;
   /** 修改人格并立即持久化。 */
@@ -238,6 +359,41 @@ export function createRuntimeBridge(customInvoke?: TauriInvoke): RuntimeBridge {
     archiveMemory: (id) => transport.archiveMemory(id),
     deleteMemory: (id) => transport.deleteMemory(id),
     exportMemories: () => transport.exportMemories(),
+    listMemoryConflicts: () => transport.listMemoryConflicts(),
+    demoteMemory: (id, options) => transport.demoteMemory(id, options),
+    summarizeArchiveMemories: (memoryIds, options) =>
+      transport.summarizeArchiveMemories(memoryIds, options),
+    resolveMemoryConflict: (winnerId, loserIds, reason) =>
+      transport.resolveMemoryConflict(winnerId, loserIds, reason),
+    setMemoryPrivacy: (id, privacy) => transport.setMemoryPrivacy(id, privacy),
+    deleteMemoryConfirmed: (id) => transport.deleteMemoryConfirmed(id),
+    getIndividual: () => transport.getIndividual(),
+    listIndividualAudits: (options) => transport.listIndividualAudits(options),
+    setIndividualName: (name, reason) => transport.setIndividualName(name, reason),
+    updateIndividualStyle: (input) => transport.updateIndividualStyle(input),
+    applyIndividualTemplate: (template) => transport.applyIndividualTemplate(template),
+    rollbackPersonality: (targetChangeId, reason) =>
+      transport.rollbackPersonality(targetChangeId, reason),
+    getLife: () => transport.getLife(),
+    listLifeActivities: (options) => transport.listLifeActivities(options),
+    listLifeGoals: () => transport.listLifeGoals(),
+    listHomeSpace: (subdir) => transport.listHomeSpace(subdir),
+    readHomeFile: (relativePath, maxChars) =>
+      transport.readHomeFile(relativePath, maxChars),
+    updateLifeSettings: (patch) => transport.updateLifeSettings(patch),
+    tickLife: (allowActivity) => transport.tickLife(allowActivity),
+    getGrowthSummary: () => transport.getGrowthSummary(),
+    listGrowthInterests: () => transport.listGrowthInterests(),
+    listGrowthGoals: () => transport.listGrowthGoals(),
+    listGrowthWorks: () => transport.listGrowthWorks(),
+    listGrowthSkills: () => transport.listGrowthSkills(),
+    listGrowthReflections: (options) => transport.listGrowthReflections(options),
+    listGrowthAudits: (options) => transport.listGrowthAudits(options),
+    syncGrowth: () => transport.syncGrowth(),
+    runGrowthReflection: (period, options) =>
+      transport.runGrowthReflection(period, options),
+    createGrowthGoal: (input) => transport.createGrowthGoal(input),
+    advanceGrowthWork: (input) => transport.advanceGrowthWork(input),
     getPersona: () => transport.getPersona(),
     updatePersona: (input) => transport.updatePersona(input),
     resetPersona: () => transport.resetPersona(),

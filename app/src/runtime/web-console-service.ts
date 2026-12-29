@@ -252,6 +252,15 @@ export function createWebConsoleService(
         }
         return runtime.lifeEngine.listHomeSpace(subdir);
       }
+      case "life.home.read": {
+        const object = readObject(payload);
+        const relativePath = readString(object, "relativePath");
+        const maxChars = readOptionalNumber(object, "maxChars");
+        return runtime.lifeEngine.readHomeFile(
+          relativePath,
+          maxChars === undefined ? undefined : maxChars,
+        );
+      }
       case "life.settings.update": {
         const object = readObject(payload);
         return runtime.lifeEngine.updateSettings({

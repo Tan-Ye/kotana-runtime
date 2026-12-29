@@ -58,6 +58,7 @@ const READ_METHODS: readonly string[] = [
   "life.activities.list",
   "life.goals.list",
   "life.home.list",
+  "life.home.read",
   "growth.get",
   "growth.interests.list",
   "growth.goals.list",

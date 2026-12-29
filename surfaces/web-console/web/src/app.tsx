@@ -7,8 +7,10 @@ import { CollectorView } from "@/components/collector-view";
 import { DataView } from "@/components/data-view";
 import { SectionTabs } from "@/components/desk-ui";
 import { DoctorFailureView, DoctorView } from "@/components/doctor-panel";
+import { LifeDailyView } from "@/components/life-daily-view";
 import { LogsView } from "@/components/logs-view";
 import { MemoryView } from "@/components/memory-view";
+import { ObserverView } from "@/components/observer-view";
 import { OnboardingView } from "@/components/onboarding-view";
 import { OrdersView } from "@/components/orders-view";
 import { OverviewView } from "@/components/overview-view";
@@ -30,17 +32,21 @@ import type { ErrorAction, Persona } from "@/lib/types";
 import {
   getUiPreferencesStore,
   useUiPreferences,
+  type ConsoleLayer,
 } from "@/lib/ui-preferences";
 import {
   SUB_TABS,
-  UI_FEATURE_FLAGS,
   defaultTab,
+  defaultViewForLayer,
+  isViewEnabled,
   sanitizeNavTarget,
   targetForErrorView,
   visibleSystemTabs,
   type AutomationTab,
+  type LifeDailyTab,
   type MemoryTab,
   type NavTarget,
+  type ObserverTab,
   type RuntimeTab,
   type SystemTab,
   type ViewName,
@@ -61,7 +67,9 @@ export function App({
   const prefsStore = useMemo(() => getUiPreferencesStore(), []);
   const prefs = useUiPreferences(prefsStore);
   const launcher = useMemo(() => createLauncherTransport(), []);
-  const [view, setView] = useState<ViewName>("chat");
+  const [view, setView] = useState<ViewName>(() =>
+    defaultViewForLayer(prefs.layer),
+  );
   const [tab, setTab] = useState<ViewTab | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [agentFocusId, setAgentFocusId] = useState<string | null>(null);
@@ -79,11 +87,25 @@ export function App({
     document.documentElement.dataset.theme = prefs.theme;
   }, [prefs.theme]);
 
-  /** 统一跳转：经展示开关收敛目标，避免落到已关闭入口。 */
-  function navigate(target: NavTarget): void {
-    const safe = sanitizeNavTarget(target);
+  /** 统一跳转：按指定或当前视角层收敛目标，避免落到已关闭入口。 */
+  function navigate(target: NavTarget, targetLayer: ConsoleLayer = prefs.layer): void {
+    if (targetLayer !== prefs.layer) {
+      prefsStore.setLayer(targetLayer);
+    }
+    const safe = sanitizeNavTarget(target, targetLayer);
     setView(safe.view);
-    setTab(safe.tab ?? defaultTab(safe.view) ?? null);
+    setTab(safe.tab ?? defaultTab(safe.view, targetLayer) ?? null);
+  }
+
+  /** 切换日常交流层 / 开发者观测层。 */
+  function changeLayer(next: ConsoleLayer): void {
+    if (next === prefs.layer) return;
+    prefsStore.setLayer(next);
+    const nextView = isViewEnabled(view, next) && view !== "system" && view !== "chat" && view !== "orders" && view !== "memory"
+      ? view
+      : defaultViewForLayer(next);
+    setView(nextView);
+    setTab(defaultTab(nextView, next) ?? null);
   }
 
   /** 侧栏切换一级页，页签回到默认值。 */
@@ -435,27 +457,129 @@ export function App({
     );
   }
 
+  const lifeDailyActions = useMemo(
+    () => ({
+      getIndividual: () => store.getIndividual(),
+      getLife: () => store.getLife(),
+      listActivities: (options?: { readonly limit?: number }) =>
+        store.listLifeActivities(options),
+      listGoals: () => store.listLifeGoals(),
+      listHomeSpace: (subdir?: Parameters<typeof store.listHomeSpace>[0]) =>
+        store.listHomeSpace(subdir),
+      readHomeFile: (relativePath: string, maxChars?: number) =>
+        store.readHomeFile(relativePath, maxChars),
+      listWorks: () => store.listGrowthWorks(),
+      listInterests: () => store.listGrowthInterests(),
+    }),
+    [store],
+  );
+
+  const observerActions = useMemo(
+    () => ({
+      getLife: () => store.getLife(),
+      updateLifeSettings: (patch: Parameters<typeof store.updateLifeSettings>[0]) =>
+        store.updateLifeSettings(patch),
+      tickLife: (allowActivity?: boolean) => store.tickLife(allowActivity),
+      readHomeFile: (relativePath: string, maxChars?: number) =>
+        store.readHomeFile(relativePath, maxChars),
+      getIndividual: () => store.getIndividual(),
+      listIndividualAudits: (options?: { readonly limit?: number }) =>
+        store.listIndividualAudits(options),
+      setIndividualName: async (name: string | null, reason?: string) => {
+        const next = await store.setIndividualName(name, reason);
+        const loaded = await store.getPersona().catch(() => null);
+        if (loaded) setPersona(loaded);
+        return next;
+      },
+      updateIndividualStyle: (
+        input: Parameters<typeof store.updateIndividualStyle>[0],
+      ) => store.updateIndividualStyle(input),
+      applyIndividualTemplate: async (
+        template: Parameters<typeof store.applyIndividualTemplate>[0],
+      ) => {
+        const next = await store.applyIndividualTemplate(template);
+        const loaded = await store.getPersona().catch(() => null);
+        if (loaded) setPersona(loaded);
+        return next;
+      },
+      rollbackPersonality: (targetChangeId: string, reason?: string) =>
+        store.rollbackPersonality(targetChangeId, reason),
+      listMemoryConflicts: () => store.listMemoryConflicts(),
+      refreshMemories: () => store.refreshMemories(),
+      demoteMemory: (
+        id: string,
+        options?: { readonly weightMultiplier?: number; readonly reason?: string },
+      ) => store.demoteMemory(id, options),
+      summarizeArchiveMemories: (
+        memoryIds: readonly string[],
+        options?: { readonly summaryContent?: string; readonly reason?: string },
+      ) => store.summarizeArchiveMemories(memoryIds, options),
+      resolveMemoryConflict: (
+        winnerId: string,
+        loserIds: readonly string[],
+        reason?: string,
+      ) => store.resolveMemoryConflict(winnerId, loserIds, reason),
+      setMemoryPrivacy: (
+        id: string,
+        privacy: Parameters<typeof store.setMemoryPrivacy>[1],
+      ) => store.setMemoryPrivacy(id, privacy),
+      deleteMemoryConfirmed: (id: string) => store.deleteMemoryConfirmed(id),
+      getGrowthSummary: () => store.getGrowthSummary(),
+      listGrowthInterests: () => store.listGrowthInterests(),
+      listGrowthGoals: () => store.listGrowthGoals(),
+      listGrowthWorks: () => store.listGrowthWorks(),
+      listGrowthSkills: () => store.listGrowthSkills(),
+      listGrowthReflections: (
+        options?: Parameters<typeof store.listGrowthReflections>[0],
+      ) => store.listGrowthReflections(options),
+      listGrowthAudits: (options?: { readonly limit?: number }) =>
+        store.listGrowthAudits(options),
+      syncGrowth: () => store.syncGrowth(),
+      runGrowthReflection: (
+        period: Parameters<typeof store.runGrowthReflection>[0],
+        options?: Parameters<typeof store.runGrowthReflection>[1],
+      ) => store.runGrowthReflection(period, options),
+      createGrowthGoal: (
+        input: Parameters<typeof store.createGrowthGoal>[0],
+      ) => store.createGrowthGoal(input),
+      advanceGrowthWork: (
+        input: Parameters<typeof store.advanceGrowthWork>[0],
+      ) => store.advanceGrowthWork(input),
+    }),
+    [store],
+  );
+
   const counts: RailCounts = {
     overview: null,
     orders: orders.length,
     chat: null,
+    life: null,
+    observer: null,
     automation: null,
     memory: snapshot.memories.length,
     runtime: snapshot.collector?.todayTotal ?? null,
     system: null,
   };
 
+  const layer = prefs.layer;
+  const isDeveloperLayer = layer === "developer";
+  const lifeTab: LifeDailyTab =
+    tab === "home" || tab === "works" ? tab : "overview";
+  const observerTab: ObserverTab =
+    tab === "individual" || tab === "experience" || tab === "growth"
+      ? tab
+      : "vitals";
   const automationTab: AutomationTab = tab === "agents" ? "agents" : "watch";
   const memoryTab: MemoryTab = tab === "companion" ? "companion" : "memories";
   const runtimeTab: RuntimeTab =
     tab === "software" || tab === "logs" ? tab : "collector";
-  const systemTabs = visibleSystemTabs();
+  const systemTabs = visibleSystemTabs(layer);
   const systemTab: SystemTab =
-    tab === "usage" && UI_FEATURE_FLAGS.showUsageTab
+    tab === "usage" && isDeveloperLayer
       ? "usage"
-      : tab === "data" && UI_FEATURE_FLAGS.showDataTab
+      : tab === "data" && isDeveloperLayer
         ? "data"
-        : tab === "doctor" && UI_FEATURE_FLAGS.showDoctorTab
+        : tab === "doctor" && isDeveloperLayer
           ? "doctor"
           : "settings";
 
@@ -468,6 +592,8 @@ export function App({
       style={{ background: "var(--k-frame-bg)" }}
     >
       <Rail
+        layer={layer}
+        onChangeLayer={changeLayer}
         view={view}
         counts={counts}
         approvals={snapshot.approvals.length}
@@ -539,7 +665,7 @@ export function App({
           />
         ) : null}
 
-        {UI_FEATURE_FLAGS.showDataTab &&
+        {isDeveloperLayer &&
         snapshot.storageHealth?.status === "warn" ? (
           <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-desk-amber/35 bg-desk-amber-soft px-5 py-1.5 text-[11.5px] text-desk-amber">
             <span>
@@ -587,7 +713,7 @@ export function App({
               : "min-h-0 min-w-0 flex-1 overflow-auto px-5 py-4 max-[760px]:px-3 max-[760px]:py-3"
           }
         >
-          {UI_FEATURE_FLAGS.showOverviewView && view === "overview" ? (
+          {isDeveloperLayer && view === "overview" ? (
             <OverviewView
               orders={orders}
               stats={stats}
@@ -688,7 +814,43 @@ export function App({
             />
           ) : null}
 
-          {UI_FEATURE_FLAGS.showAutomationView && view === "automation" ? (
+          {view === "life" ? (
+            <section className="flex h-full min-h-0 flex-col">
+              <SectionTabs
+                label="生活与近况分区"
+                items={SUB_TABS.life ?? []}
+                value={lifeTab}
+                onChange={setTab}
+              />
+              <LifeDailyView
+                tab={lifeTab}
+                onChangeTab={(next) => setTab(next)}
+                actions={lifeDailyActions}
+              />
+            </section>
+          ) : null}
+
+          {view === "observer" ? (
+            <section className="flex h-full min-h-0 flex-col">
+              <SectionTabs
+                label="生命观测分区"
+                items={SUB_TABS.observer ?? []}
+                value={observerTab}
+                onChange={setTab}
+              />
+              <ObserverView
+                tab={observerTab}
+                memories={snapshot.memories}
+                executionControl={snapshot.executionControl}
+                controlBusy={controlBusy}
+                onEmergencyStop={() => void handleEmergencyStop()}
+                onResume={() => void handleResume()}
+                actions={observerActions}
+              />
+            </section>
+          ) : null}
+
+          {isDeveloperLayer && view === "automation" ? (
             <section className="flex min-h-full flex-col">
               <SectionTabs
                 label="自动化分区"
@@ -751,11 +913,14 @@ export function App({
                   updateProactive: (input) => store.updateProactive(input),
                   triggerProactive: () => store.triggerProactive(),
                 }}
+                onOpenExperienceObserver={() =>
+                  navigate({ view: "observer", tab: "experience" }, "developer")
+                }
               />
             </section>
           ) : null}
 
-          {UI_FEATURE_FLAGS.showRuntimeView && view === "runtime" ? (
+          {isDeveloperLayer && view === "runtime" ? (
             <section className="flex min-h-full flex-col">
               <SectionTabs
                 label="运行分区"
@@ -793,18 +958,16 @@ export function App({
               {systemTab === "settings" ? (
                 <SettingsView
                   onOpenAgents={
-                    UI_FEATURE_FLAGS.showAutomationView
+                    isDeveloperLayer
                       ? () => navigate({ view: "automation", tab: "agents" })
                       : undefined
                   }
                   onOpenOnboarding={() => void openOnboarding()}
                   onOpenDoctor={
-                    UI_FEATURE_FLAGS.showDoctorTab
-                      ? () => setTab("doctor")
-                      : undefined
+                    isDeveloperLayer ? () => setTab("doctor") : undefined
                   }
                 />
-              ) : systemTab === "usage" && UI_FEATURE_FLAGS.showUsageTab ? (
+              ) : systemTab === "usage" && isDeveloperLayer ? (
                 <UsageView
                   usage={snapshot.usage}
                   budgetStatus={snapshot.budgetStatus}
@@ -819,7 +982,7 @@ export function App({
                     store.updateCognitionRouting(roles)
                   }
                 />
-              ) : systemTab === "data" && UI_FEATURE_FLAGS.showDataTab ? (
+              ) : systemTab === "data" && isDeveloperLayer ? (
                 <DataView
                   createBackup={(outputPath, passphrase) =>
                     store.createBackup(outputPath, passphrase)
@@ -838,7 +1001,7 @@ export function App({
                   onRefreshStorageHealth={() => store.refreshStorageHealth()}
                   onClearFactLogs={(ids) => store.clearFactLogs(ids)}
                 />
-              ) : UI_FEATURE_FLAGS.showDoctorTab ? (
+              ) : isDeveloperLayer ? (
                 <DoctorView doctor={snapshot.doctor} actions={doctorActions} />
               ) : null}
             </section>

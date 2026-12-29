@@ -7,6 +7,9 @@ import type { RuntimeComponents } from "../src/runtime/create-runtime.js";
 import { ControlPlaneService } from "../src/control-plane/control-plane-service.js";
 import type { ControlAuditEntry } from "../src/control-plane/audit.js";
 import { IndividualService } from "../src/application/individual-service.js";
+import { LifeEngineService } from "../src/application/life-engine-service.js";
+import { FileHomeSpace } from "../src/adapters/persistence/file-home-space.js";
+import { FileLifeStore } from "../src/adapters/persistence/file-life-store.js";
 import {
   FileIndividualStateStore,
   FilePersonalityAuditStore,
@@ -925,5 +928,69 @@ describe("createWebConsoleService", () => {
         confirm: true,
       }),
     ).resolves.toMatchObject({ audit: { kind: "rollback" } });
+  });
+
+  it("Stage 5.2：life.home.read 只读预览、截断、非文本识别与路径穿越拦截", async () => {
+    const dataDir = makeDataDir();
+    const homeSpace = new FileHomeSpace({ dataDir });
+    await homeSpace.ensureLayout();
+    await homeSpace.writeNoteFile({
+      subdir: "Notes",
+      fileName: "hello.md",
+      content: "# 你好\n这是一条真实阅读笔记。",
+    });
+    await homeSpace.writeNoteFile({
+      subdir: "Works",
+      fileName: "long.txt",
+      content: "甲".repeat(2_000),
+    });
+    mkdirSync(join(dataDir, "home", "Pictures"), { recursive: true });
+    writeFileSync(
+      join(dataDir, "home", "Pictures", "demo.png"),
+      Buffer.from([137, 80, 78, 71]),
+    );
+    writeFileSync(join(dataDir, "secret.txt"), "top-secret", "utf8");
+
+    const { runtime } = fakeRuntime(dataDir);
+    const lifeEngine = new LifeEngineService({
+      lifeStore: new FileLifeStore({ dataDir }),
+      homeSpace,
+      cognitionGateway: {
+        runLocal: (_level: string, fn: () => unknown) => fn(),
+      } as never,
+      experienceService: {} as never,
+      memoryService: { list: async () => [] },
+      individualReader: runtime.individualService,
+    });
+    (runtime as { lifeEngine: LifeEngineService }).lifeEngine = lifeEngine;
+    const service = createWebConsoleService(runtime);
+
+    const note = (await service.handle("life.home.read", {
+      relativePath: "Notes/hello.md",
+    })) as { previewable: boolean; content: string; truncated: boolean };
+    expect(note.previewable).toBe(true);
+    expect(note.truncated).toBe(false);
+    expect(note.content).toContain("真实阅读笔记");
+
+    const long = (await service.handle("life.home.read", {
+      relativePath: "Works/long.txt",
+      maxChars: 1_000,
+    })) as { previewable: boolean; content: string; truncated: boolean };
+    expect(long.previewable).toBe(true);
+    expect(long.truncated).toBe(true);
+    expect(long.content).toHaveLength(1_000);
+
+    const image = (await service.handle("life.home.read", {
+      relativePath: "Pictures/demo.png",
+    })) as { previewable: boolean; content: string; reason?: string };
+    expect(image.previewable).toBe(false);
+    expect(image.content).toBe("");
+    expect(image.reason).toContain("非文本格式");
+
+    await expect(
+      service.handle("life.home.read", {
+        relativePath: "../secret.txt",
+      }),
+    ).rejects.toThrow();
   });
 });

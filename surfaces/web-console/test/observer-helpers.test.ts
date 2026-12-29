@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  buildPersonalityComparison,
+  filterExperienceMemories,
+  formatLifeDuration,
+  groupHomeFilesBySubdir,
+  resolveMemoryExperience,
+} from "../web/src/lib/observer-helpers.ts";
+import type {
+  HomeFileEntryView,
+  Memory,
+  PersonalityTraits,
+} from "../web/src/lib/types.ts";
+
+const makeTraits = (base: number): PersonalityTraits => ({
+  openness: base,
+  conscientiousness: base,
+  extraversion: base,
+  agreeableness: base,
+  emotionalStability: base,
+  curiosity: base,
+  independence: base,
+  creativity: base,
+  empathy: base,
+  patience: base,
+  confidence: base,
+  humor: base,
+  caution: base,
+  reflectiveness: base,
+});
+
+test("resolveMemoryExperience 对旧记忆标 unknown / unverified，不归入 self", () => {
+  const legacy: Memory = {
+    id: "m-legacy",
+    type: "note",
+    content: "旧记忆",
+    status: "active",
+    source: "cli",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  };
+  const resolved = resolveMemoryExperience(legacy);
+  assert.equal(resolved.isLegacy, true);
+  assert.equal(resolved.subjectType, "unknown");
+  assert.equal(resolved.verification, "unverified");
+  assert.equal(resolved.privacy, "private");
+});
+
+test("filterExperienceMemories 支持主体、来源、隐私、核实与关键词联合筛选", () => {
+  const memories: Memory[] = [
+    {
+      id: "m1",
+      type: "event",
+      content: "自己读完了第一章",
+      status: "active",
+      source: "system",
+      metadata: {
+        kotana: {
+          schemaVersion: 1,
+          subjectId: "self-1",
+          subjectType: "self",
+          source: "reading",
+          confidence: 0.9,
+          importance: 0.7,
+          occurredAt: "2026-12-20T00:00:00.000Z",
+          evidenceIds: ["act-1"],
+          privacy: "public",
+          verification: "confirmed",
+        },
+      },
+      createdAt: "2026-12-20T00:00:00.000Z",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+    },
+    {
+      id: "m2",
+      type: "instruction",
+      content: "本机密钥位置备忘",
+      status: "active",
+      source: "cli",
+      metadata: {
+        kotana: {
+          schemaVersion: 1,
+          subjectId: "owner",
+          subjectType: "owner",
+          source: "conversation",
+          confidence: 0.95,
+          importance: 0.8,
+          occurredAt: "2026-12-21T00:00:00.000Z",
+          evidenceIds: ["msg-1"],
+          privacy: "local_only",
+          verification: "confirmed",
+        },
+      },
+      createdAt: "2026-12-21T00:00:00.000Z",
+      updatedAt: "2026-12-21T00:00:00.000Z",
+    },
+  ];
+
+  assert.deepEqual(
+    filterExperienceMemories(memories, { subjectType: "self" }).map((m) => m.id),
+    ["m1"],
+  );
+  assert.deepEqual(
+    filterExperienceMemories(memories, { privacy: "local_only" }).map((m) => m.id),
+    ["m2"],
+  );
+  assert.deepEqual(
+    filterExperienceMemories(memories, {
+      source: "reading",
+      verification: "confirmed",
+      query: "第一章",
+    }).map((m) => m.id),
+    ["m1"],
+  );
+});
+
+test("buildPersonalityComparison 计算 14 维差值并标记接近 ±0.25 边界项", () => {
+  const baseline = makeTraits(0.5);
+  const current: PersonalityTraits = {
+    ...baseline,
+    curiosity: 0.72,
+    caution: 0.48,
+  };
+  const rows = buildPersonalityComparison(baseline, current);
+  assert.equal(rows.length, 14);
+  const curiosity = rows.find((r) => r.key === "curiosity");
+  assert.equal(curiosity?.delta, 0.22);
+  assert.equal(curiosity?.nearLimit, true);
+  const caution = rows.find((r) => r.key === "caution");
+  assert.equal(caution?.delta, -0.02);
+  assert.equal(caution?.nearLimit, false);
+});
+
+test("formatLifeDuration 与 groupHomeFilesBySubdir 正确格式化与统计", () => {
+  assert.equal(formatLifeDuration(0), "0 分钟");
+  assert.equal(formatLifeDuration(30_000), "不足 1 分钟");
+  assert.equal(formatLifeDuration(45 * 60_000), "45 分钟");
+  assert.equal(formatLifeDuration((3 * 24 + 4) * 3_600_000), "3 天 4 小时");
+
+  const files: HomeFileEntryView[] = [
+    {
+      relativePath: "Diary/a.md",
+      subdir: "Diary",
+      name: "a.md",
+      size: 100,
+      modifiedAt: "2026-12-29T00:00:00.000Z",
+    },
+    {
+      relativePath: "Notes/b.md",
+      subdir: "Notes",
+      name: "b.md",
+      size: 200,
+      modifiedAt: "2026-12-29T00:00:00.000Z",
+    },
+    {
+      relativePath: "Notes/c.md",
+      subdir: "Notes",
+      name: "c.md",
+      size: 300,
+      modifiedAt: "2026-12-29T00:00:00.000Z",
+    },
+  ];
+  const stats = groupHomeFilesBySubdir(files);
+  assert.equal(stats.total, 3);
+  assert.equal(stats.counts.Diary, 1);
+  assert.equal(stats.counts.Notes, 2);
+  assert.equal(stats.counts.Books, 0);
+});
