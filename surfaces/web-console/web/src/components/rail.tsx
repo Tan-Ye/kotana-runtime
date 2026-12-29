@@ -17,7 +17,11 @@ import type {
   Session,
 } from "@/lib/types";
 import type { UiPreferencesSnapshot } from "@/lib/ui-preferences";
-import type { ViewName } from "@/lib/views";
+import {
+  UI_FEATURE_FLAGS,
+  isViewEnabled,
+  type ViewName,
+} from "@/lib/views";
 import { formatTime } from "@/lib/format";
 import { ButlerAvatar } from "./butler-avatar";
 
@@ -34,8 +38,7 @@ interface NavItem {
 /**
  * 一级导航分组。
  *
- * 当前阶段先聚焦 `chat` 为默认主界面（暂不展示主控台 overview 入口），
- * 其余派活工单、能力与系统分区统一跟进新侧栏骨架。
+ * 完整入口保留在定义中，实际展示受 `UI_FEATURE_FLAGS` / `isViewEnabled` 控制。
  */
 const GROUPS: readonly { readonly label: string; readonly items: readonly NavItem[] }[] = [
   {
@@ -55,7 +58,7 @@ const GROUPS: readonly { readonly label: string; readonly items: readonly NavIte
   },
   {
     label: "系统",
-    items: [{ view: "system", icon: Settings, label: "系统与成本" }],
+    items: [{ view: "system", icon: Settings, label: "设置" }],
   },
 ];
 
@@ -104,6 +107,11 @@ export function Rail({
   const online = provider !== null;
   const readyExecutors =
     capabilities?.executors.filter((item) => item.status === "available").length ?? null;
+  const visibleGroups = GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => isViewEnabled(item.view)),
+  })).filter((group) => group.items.length > 0);
+  const showGroupHeaders = visibleGroups.some((group) => group.items.length > 2);
   const sortedSessions = [...sessions].sort((left, right) => {
     const leftCompanion = left.kind === "companion" || left.id === "kotana-companion";
     const rightCompanion = right.kind === "companion" || right.id === "kotana-companion";
@@ -196,11 +204,13 @@ export function Rail({
           aria-label="主导航"
           className="mt-3 flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0"
         >
-          {GROUPS.map((group, groupIndex) => (
+          {visibleGroups.map((group, groupIndex) => (
             <div key={group.label} className="flex flex-col gap-1 max-lg:contents">
-              <div className="hidden px-2.5 pb-0.5 pt-1 text-[11px] font-medium text-desk-muted lg:block">
-                {group.label}
-              </div>
+              {showGroupHeaders ? (
+                <div className="hidden px-2.5 pb-0.5 pt-1 text-[11px] font-medium text-desk-muted lg:block">
+                  {group.label}
+                </div>
+              ) : null}
 
               {group.items.map((item) => {
                 const active = item.view === view;
@@ -230,18 +240,20 @@ export function Rail({
                       >
                         {approvals > 9 ? "9+" : approvals}
                       </span>
-                    ) : item.primary ? (
+                    ) : UI_FEATURE_FLAGS.showRailBadges && item.primary ? (
                       <span className="ml-auto hidden rounded-full bg-desk-teal-soft px-2 py-0.5 text-[10.5px] font-medium text-desk-teal lg:inline">
                         主入口
                       </span>
-                    ) : item.view === "automation" && readyExecutors !== null ? (
+                    ) : UI_FEATURE_FLAGS.showRailBadges &&
+                      item.view === "automation" &&
+                      readyExecutors !== null ? (
                       <span
                         className="ml-auto hidden font-mono text-[11px] lg:inline"
                         style={{ color: "var(--k-ok)" }}
                       >
                         {readyExecutors + 1} 就绪
                       </span>
-                    ) : count !== null ? (
+                    ) : UI_FEATURE_FLAGS.showRailBadges && count !== null ? (
                       <span className="ml-auto hidden rounded-full border border-desk-line bg-desk-surface px-2 py-0.5 font-mono text-[11px] text-desk-muted lg:inline">
                         {count.toLocaleString("zh-CN")}
                       </span>
@@ -250,7 +262,7 @@ export function Rail({
                 );
               })}
 
-              {groupIndex < GROUPS.length - 1 ? (
+              {showGroupHeaders && groupIndex < visibleGroups.length - 1 ? (
                 <div className="my-1.5 hidden h-px bg-desk-line lg:block" />
               ) : null}
             </div>
@@ -323,29 +335,31 @@ export function Rail({
         ) : null}
       </div>
 
-      {/* 左栏底部：多端状态卡 + 一键急停保险 */}
+      {/* 左栏底部：多端状态卡（按开关展示） + 一键急停保险 */}
       <div className="mt-3 hidden flex-col gap-2 lg:flex">
-        <div className="rounded-xl border border-desk-line bg-desk-surface px-3 py-2.5 text-[11.5px]">
-          <div className="flex items-center justify-between">
-            <span className="text-desk-muted">多端会话</span>
-            <span
-              className="inline-flex items-center gap-1 font-medium"
-              style={{ color: online ? "var(--k-ok)" : "var(--k-muted)" }}
-            >
-              <i
-                className="size-1.5 rounded-full"
-                style={{ background: online ? "var(--k-ok)" : "var(--k-border-strong)" }}
-              />
-              {online ? "QQ / CLI 同步" : "离线"}
-            </span>
+        {UI_FEATURE_FLAGS.showRailMultiChannelCard ? (
+          <div className="rounded-xl border border-desk-line bg-desk-surface px-3 py-2.5 text-[11.5px]">
+            <div className="flex items-center justify-between">
+              <span className="text-desk-muted">多端会话</span>
+              <span
+                className="inline-flex items-center gap-1 font-medium"
+                style={{ color: online ? "var(--k-ok)" : "var(--k-muted)" }}
+              >
+                <i
+                  className="size-1.5 rounded-full"
+                  style={{ background: online ? "var(--k-ok)" : "var(--k-border-strong)" }}
+                />
+                {online ? "QQ / CLI 同步" : "离线"}
+              </span>
+            </div>
+            <div className="mt-1.5 flex items-center justify-between">
+              <span className="text-desk-muted">模型状态</span>
+              <span className="truncate pl-2 text-desk-ink-2">
+                {provider?.hasApiKey ? "凭据已就绪" : "待配置 Key"}
+              </span>
+            </div>
           </div>
-          <div className="mt-1.5 flex items-center justify-between">
-            <span className="text-desk-muted">模型状态</span>
-            <span className="truncate pl-2 text-desk-ink-2">
-              {provider?.hasApiKey ? "凭据已就绪" : "待配置 Key"}
-            </span>
-          </div>
-        </div>
+        ) : null}
 
         {executionControl.paused ? (
           <button

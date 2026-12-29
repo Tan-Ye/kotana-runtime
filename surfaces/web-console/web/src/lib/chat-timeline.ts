@@ -122,8 +122,17 @@ export interface SystemChatEvent {
   readonly error?: ActionableError;
 }
 
-/** 本地附加到会话时间线上的三类系统事件联合类型。 */
+/** 本地保留的用户消息（例如未落盘的系统命令、阻断或失败请求，防止原话消失）。 */
+export interface UserChatEvent {
+  readonly kind: "user";
+  readonly id: string;
+  readonly createdAt: string;
+  readonly content: string;
+}
+
+/** 本地附加到会话时间线上的四类事件联合类型。 */
 export type ChatTimelineEvent =
+  | UserChatEvent
   | DispatchChatEvent
   | MemoryChatEvent
   | SystemChatEvent;
@@ -202,6 +211,19 @@ export function buildChatTimeline(
 
   const mappedEvents: TimelineItem[] = events.map((event) => {
     switch (event.kind) {
+      case "user":
+        return {
+          kind: "user-message",
+          key: `e-${event.id}`,
+          at: event.createdAt,
+          message: {
+            id: event.id,
+            role: "user",
+            content: event.content,
+            createdAt: event.createdAt,
+            metadata: { origin: "web" },
+          },
+        };
       case "dispatch":
         return {
           kind: "dispatch-card",
@@ -325,6 +347,18 @@ export function createDispatchChatEvent(
     memories,
     ...(durationMs === undefined ? {} : { durationMs }),
     ...(error === undefined ? {} : { error }),
+  };
+}
+
+export function createUserChatEvent(
+  content: string,
+  nowIso = new Date().toISOString(),
+): UserChatEvent {
+  return {
+    kind: "user",
+    id: nextEventId("user"),
+    createdAt: nowIso,
+    content,
   };
 }
 

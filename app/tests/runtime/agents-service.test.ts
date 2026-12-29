@@ -93,13 +93,6 @@ describe("AgentsService", () => {
   it("复用扫描结果并映射卡片状态", async () => {
     const dataDir = await tempDir("data");
     const installDir = await tempDir("install");
-    const desktopDir = await tempDir("desktop");
-    const desktopExe = join(desktopDir, "agent-desktop-win32-x64.exe");
-    await writeFile(desktopExe, "");
-    await writeFile(
-      join(desktopDir, "version.json"),
-      JSON.stringify({ version: "1.2.3" }),
-    );
 
     const scanner = new FakeScanner();
     scanner.items = [
@@ -124,7 +117,6 @@ describe("AgentsService", () => {
       dataDir,
       installDir,
       scanner,
-      agentDesktopExe: desktopExe,
       pathEnv: await fakePathWithNpm(),
       platform: "win32",
     });
@@ -138,8 +130,7 @@ describe("AgentsService", () => {
     expect(byId.get("doubao")?.status).toBe("needs_login");
     expect(byId.get("claude")?.status).toBe("missing");
     expect(byId.get("antigravity")?.status).toBe("missing");
-    expect(byId.get("agent-desktop")?.status).toBe("available");
-    expect(byId.get("agent-desktop")?.version).toBe("1.2.3");
+    expect(byId.has("agent-desktop")).toBe(false);
 
     // 安装计划来自目录声明，不接受自由输入。
     expect(byId.get("claude")?.install?.packageName).toBe(

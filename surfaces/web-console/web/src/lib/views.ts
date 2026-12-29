@@ -37,6 +37,42 @@ export interface NavTarget {
   readonly tab?: ViewTab;
 }
 
+/**
+ * 界面展示开关。
+ *
+ * 当前阶段聚焦「对话 / 派活工单 / 记忆与人格 / 设置」四块核心体验，
+ * 其余页面与辅助组件源码保留，只在此处关闭入口展示。
+ */
+export interface UiFeatureFlags {
+  readonly showOverviewView: boolean;
+  readonly showAutomationView: boolean;
+  readonly showRuntimeView: boolean;
+  readonly showUsageTab: boolean;
+  readonly showDataTab: boolean;
+  readonly showDoctorTab: boolean;
+  readonly showRailBadges: boolean;
+  readonly showRailMultiChannelCard: boolean;
+  readonly showChatInspector: boolean;
+  readonly showChatSubtitle: boolean;
+  readonly showChatCompactExamples: boolean;
+  readonly showChatWelcomeScenarios: boolean;
+}
+
+export const UI_FEATURE_FLAGS: UiFeatureFlags = {
+  showOverviewView: false,
+  showAutomationView: false,
+  showRuntimeView: false,
+  showUsageTab: false,
+  showDataTab: false,
+  showDoctorTab: false,
+  showRailBadges: false,
+  showRailMultiChannelCard: false,
+  showChatInspector: false,
+  showChatSubtitle: false,
+  showChatCompactExamples: false,
+  showChatWelcomeScenarios: false,
+};
+
 /** 一级页标题，供导航、页头和跳转文案复用。 */
 export const VIEW_TITLES: Record<ViewName, string> = {
   overview: "总览",
@@ -45,7 +81,7 @@ export const VIEW_TITLES: Record<ViewName, string> = {
   automation: "自动化",
   memory: "记忆与人格",
   runtime: "运行",
-  system: "系统",
+  system: "设置",
 };
 
 /** 一级页所属的分组，用于页头的小字标签。 */
@@ -96,26 +132,83 @@ export const SUB_TABS: Partial<Record<ViewName, readonly SubTab[]>> = {
   system: SYSTEM_TABS,
 };
 
+/** 判断一级入口是否开启展示。 */
+export function isViewEnabled(view: ViewName): boolean {
+  switch (view) {
+    case "overview":
+      return UI_FEATURE_FLAGS.showOverviewView;
+    case "automation":
+      return UI_FEATURE_FLAGS.showAutomationView;
+    case "runtime":
+      return UI_FEATURE_FLAGS.showRuntimeView;
+    case "chat":
+    case "orders":
+    case "memory":
+    case "system":
+      return true;
+  }
+}
+
+/** 按开关过滤系统页下的二级页签。 */
+export function visibleSystemTabs(): readonly SubTab[] {
+  return SYSTEM_TABS.filter((item) => {
+    switch (item.value) {
+      case "usage":
+        return UI_FEATURE_FLAGS.showUsageTab;
+      case "data":
+        return UI_FEATURE_FLAGS.showDataTab;
+      case "doctor":
+        return UI_FEATURE_FLAGS.showDoctorTab;
+      default:
+        return true;
+    }
+  });
+}
+
 /** 一级页的默认二级页签。 */
 export function defaultTab(view: ViewName): ViewTab | undefined {
+  if (view === "system") {
+    return visibleSystemTabs()[0]?.value;
+  }
   const tabs = SUB_TABS[view];
   return tabs?.[0]?.value;
+}
+
+/** 将导航目标收敛到当前开启的入口，避免内部跳转落到已关闭页面。 */
+export function sanitizeNavTarget(target: NavTarget): NavTarget {
+  if (!isViewEnabled(target.view)) {
+    return { view: "chat" };
+  }
+
+  if (target.view === "system") {
+    const allowed = visibleSystemTabs();
+    const tab =
+      target.tab !== undefined &&
+      allowed.some((item) => item.value === target.tab)
+        ? target.tab
+        : allowed[0]?.value ?? "settings";
+    return { view: "system", tab };
+  }
+
+  return target.tab === undefined
+    ? { view: target.view }
+    : { view: target.view, tab: target.tab };
 }
 
 /** 把可操作错误里的旧视图名映射到新导航目标。 */
 export function targetForErrorView(view: ErrorView): NavTarget {
   switch (view) {
     case "settings":
-      return { view: "system", tab: "settings" };
+      return sanitizeNavTarget({ view: "system", tab: "settings" });
     case "agents":
-      return { view: "automation", tab: "agents" };
+      return sanitizeNavTarget({ view: "automation", tab: "agents" });
     case "software":
-      return { view: "runtime", tab: "software" };
+      return sanitizeNavTarget({ view: "runtime", tab: "software" });
     case "collector":
-      return { view: "runtime", tab: "collector" };
+      return sanitizeNavTarget({ view: "runtime", tab: "collector" });
     case "orders":
-      return { view: "orders" };
+      return sanitizeNavTarget({ view: "orders" });
     case "chat":
-      return { view: "chat" };
+      return sanitizeNavTarget({ view: "chat" });
   }
 }

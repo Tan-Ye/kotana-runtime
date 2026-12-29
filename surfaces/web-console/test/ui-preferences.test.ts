@@ -9,7 +9,12 @@ import {
   resolveActiveAvatarSrc,
   type KeyValueStorage,
 } from "../web/src/lib/ui-preferences.ts";
-import { VIEW_TITLES } from "../web/src/lib/views.ts";
+import {
+  VIEW_TITLES,
+  isViewEnabled,
+  sanitizeNavTarget,
+  visibleSystemTabs,
+} from "../web/src/lib/views.ts";
 
 class MemoryStorage implements KeyValueStorage {
   private readonly map = new Map<string, string>();
@@ -29,6 +34,43 @@ class MemoryStorage implements KeyValueStorage {
 
 test("对话入口标题文案统一为 chat", () => {
   assert.equal(VIEW_TITLES.chat, "chat");
+});
+
+test("默认展示开关仅放行 chat / 工单 / 记忆与人格 / 设置，并收敛已关闭入口", () => {
+  assert.equal(isViewEnabled("chat"), true);
+  assert.equal(isViewEnabled("orders"), true);
+  assert.equal(isViewEnabled("memory"), true);
+  assert.equal(isViewEnabled("system"), true);
+  assert.equal(isViewEnabled("overview"), false);
+  assert.equal(isViewEnabled("automation"), false);
+  assert.equal(isViewEnabled("runtime"), false);
+
+  assert.deepEqual(
+    visibleSystemTabs().map((item) => item.value),
+    ["settings"],
+  );
+
+  assert.deepEqual(sanitizeNavTarget({ view: "overview" }), { view: "chat" });
+  assert.deepEqual(
+    sanitizeNavTarget({ view: "automation", tab: "agents" }),
+    { view: "chat" },
+  );
+  assert.deepEqual(
+    sanitizeNavTarget({ view: "runtime", tab: "software" }),
+    { view: "chat" },
+  );
+  assert.deepEqual(
+    sanitizeNavTarget({ view: "system", tab: "usage" }),
+    { view: "system", tab: "settings" },
+  );
+  assert.deepEqual(
+    sanitizeNavTarget({ view: "system", tab: "data" }),
+    { view: "system", tab: "settings" },
+  );
+  assert.deepEqual(
+    sanitizeNavTarget({ view: "system", tab: "doctor" }),
+    { view: "system", tab: "settings" },
+  );
 });
 
 test("默认使用 Q 版头像，支持上传保存记录、切换、重命名与删除回退", () => {

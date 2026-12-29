@@ -2,7 +2,6 @@
 // node.exe + kotana-launcher.exe + app/{dist,node_modules,package.json}
 // + pet/ + web-console/ + data/
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   copyFileSync,
   cpSync,
@@ -32,7 +31,6 @@ function parseArgs(argv) {
     launcherExe: undefined,
     webConsoleExe: undefined,
     petDir: undefined,
-    agentDesktopExe: undefined,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -51,9 +49,6 @@ function parseArgs(argv) {
       case "--pet-dir":
         options.petDir = argv[++index];
         break;
-      case "--agent-desktop-exe":
-        options.agentDesktopExe = argv[++index];
-        break;
       case "--out":
         options.out = argv[++index];
         break;
@@ -65,10 +60,7 @@ function parseArgs(argv) {
   --skip-build             跳过 pnpm build
   --launcher-exe <路径>    指定启动器 exe
   --web-console-exe <路径> 指定值班台 exe
-  --pet-dir <路径>         指定桌宠目录（包含 kotana-pet.exe 与 skins/）
-  --agent-desktop-exe <路径>
-                           指定 agent-desktop 原生可执行文件（必须与
-                           agent-desktop.source.json 的 sha256 一致）`);
+  --pet-dir <路径>         指定桌宠目录（包含 kotana-pet.exe 与 skins/）`);
         process.exit(0);
         break;
       default:
@@ -167,46 +159,6 @@ function readProductVersion() {
   }
 
   return version;
-}
-
-/** 读取 agent-desktop 的锁定版本、平台与 sha256。 */
-function readAgentDesktopSource() {
-  const file = join(repoRoot, "agent-desktop.source.json");
-
-  if (!existsSync(file)) {
-    fail(`缺少 agent-desktop 版本锁定文件：${file}`);
-  }
-
-  let parsed;
-
-  try {
-    parsed = JSON.parse(readFileSync(file, "utf8"));
-  } catch (error) {
-    fail(`无法解析 ${file}：${error instanceof Error ? error.message : String(error)}`);
-  }
-
-  const required = ["repo", "tag", "asset", "platform", "binary", "sha256"];
-
-  for (const key of required) {
-    if (typeof parsed[key] !== "string" || parsed[key].trim() === "") {
-      fail(`agent-desktop.source.json 缺少字段：${key}`);
-    }
-  }
-
-  const sha256 = parsed.sha256.trim().toLowerCase();
-
-  if (!/^[a-f0-9]{64}$/u.test(sha256)) {
-    fail("agent-desktop.source.json 的 sha256 不是有效的 64 位十六进制字符串。");
-  }
-
-  return {
-    repo: parsed.repo.trim(),
-    tag: parsed.tag.trim(),
-    asset: parsed.asset.trim(),
-    platform: parsed.platform.trim(),
-    binary: parsed.binary.trim(),
-    sha256,
-  };
 }
 
 /** 递归计算目录大小。 */
@@ -401,56 +353,6 @@ for (const toolName of ["agent-scanner", "software-scanner"]) {
   copyFileSync(join(srcToolDir, "package.json"), join(dstToolDir, "package.json"));
   cpSync(join(srcToolDir, "src"), join(dstToolDir, "src"), { recursive: true });
 }
-
-// agent-desktop 是随包内置的私有原生工具：只使用 agent-desktop.source.json
-// 锁定的官方 win-x64 release 二进制，逐字节校验 sha256 后复制到 tools/。
-// 缺失或哈希不一致都直接失败，避免打出没有桌面能力或版本不明的包。
-const agentDesktopSource = readAgentDesktopSource();
-
-if (process.platform !== "win32" || process.arch !== "x64") {
-  fail(
-    `agent-desktop 只锁定了 win-x64 官方二进制，当前平台 ${process.platform}-${process.arch} 无法打包。`,
-  );
-}
-
-const agentDesktopExe = options.agentDesktopExe
-  ? resolve(repoRoot, options.agentDesktopExe)
-  : join(repoRoot, "tools", "agent-desktop", agentDesktopSource.binary);
-
-if (!existsSync(agentDesktopExe)) {
-  fail(
-    `缺少 agent-desktop 二进制：${agentDesktopExe}。请按 agent-desktop.source.json 放入官方 ${agentDesktopSource.tag} 的 win-x64 release 文件。`,
-  );
-}
-
-const executable = readFileSync(agentDesktopExe);
-const sha256 = createHash("sha256").update(executable).digest("hex");
-
-if (sha256 !== agentDesktopSource.sha256) {
-  fail(
-    `agent-desktop 校验失败：${agentDesktopExe} 的 sha256 为 ${sha256}，与 agent-desktop.source.json 的 ${agentDesktopSource.sha256} 不一致。`,
-  );
-}
-
-const agentDesktopToolDir = join(outDir, "tools", "agent-desktop");
-rmSync(agentDesktopToolDir, { recursive: true, force: true });
-mkdirSync(agentDesktopToolDir, { recursive: true });
-copyFileSync(agentDesktopExe, join(agentDesktopToolDir, agentDesktopSource.binary));
-writeFileSync(
-  join(agentDesktopToolDir, "version.json"),
-  `${JSON.stringify(
-    {
-      name: "agent-desktop",
-      version: agentDesktopSource.tag.replace(/^v/iu, ""),
-      platform: agentDesktopSource.platform,
-      executable: agentDesktopSource.binary,
-      sha256,
-    },
-    null,
-    2,
-  )}\n`,
-  "utf8",
-);
 
 mkdirSync(join(outDir, "pet"), { recursive: true });
 copyFileSync(petExePath, join(outDir, "pet", "kotana-pet.exe"));

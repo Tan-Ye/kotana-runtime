@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DispatchService } from "../../src/application/dispatch-service.js";
 import { DispatchRefusalError } from "../../src/message/dispatch-preparation.js";
-import type { DesktopTaskOutcome } from "../../src/application/desktop-task-service.js";
 import type { StewardService } from "../../src/application/steward-service.js";
 import type { AgentEvent } from "../../src/ports/agent-executor.js";
 import { agentNeedsLoginError } from "../../src/application/error-catalog.js";
@@ -26,7 +25,6 @@ async function createService(options: {
   readonly stewardResult?: Record<string, unknown>;
   readonly stewardDelayMs?: number;
   readonly prepareError?: Error;
-  readonly desktopResult?: Partial<DesktopTaskOutcome>;
   readonly agentEvents?: readonly AgentEvent[];
   readonly blockedAudit?: BlockedActionAudit;
   readonly riskAssessment?: RiskAssessmentService;
@@ -105,11 +103,6 @@ async function createService(options: {
     },
   } as unknown as StewardService;
   let prepared = 0;
-  const desktopCalls: {
-    readonly text: string;
-    readonly allowWrites: boolean;
-    readonly hasApprove: boolean;
-  }[] = [];
   const service = new DispatchService({
     hostActions,
     steward,
@@ -128,22 +121,6 @@ async function createService(options: {
         agentId: "dsh",
         agentName: "dsh",
         toolCatalog: "## 可调用工具",
-      };
-    },
-    runDesktopTask: async (input) => {
-      desktopCalls.push({
-        text: input.text,
-        allowWrites: input.allowWrites,
-        hasApprove: input.approve !== undefined,
-      });
-      input.notify?.(`[桌面] ${input.text}\n`);
-
-      return {
-        status: "done",
-        text: `桌面完成：${input.text}`,
-        rounds: 1,
-        toolCalls: 0,
-        ...options.desktopResult,
       };
     },
     ...(options.resolveAppLaunch === undefined
@@ -166,7 +143,6 @@ async function createService(options: {
     journal,
     hostCalls,
     stewardCalls,
-    desktopCalls,
     preparedCount: () => prepared,
   };
 }
@@ -197,6 +173,59 @@ describe("DispatchService", () => {
       "running",
       "completed",
     ]);
+  });
+
+  it("顺手动作：打开网址直接执行，不写派活记录、不询问审批", async () => {
+    const { service, hostCalls, journal } = await createService();
+    const outcome = await service.runQuickAction("打开 bilibili.com");
+
+    expect(outcome?.status).toBe("completed");
+    expect(outcome?.plan.kind).toBe("direct-action");
+    expect(hostCalls).toEqual([
+      {
+        action: "browser.open",
+        target: "default",
+        risk: "low",
+        url: "https://bilibili.com",
+      },
+    ]);
+    expect(await journal.list(10)).toEqual([]);
+  });
+
+  it("顺手动作：启动已登记软件不走审批；名单外软件直接说明原因", async () => {
+    const { service, hostCalls } = await createService({
+      resolveAppLaunch: async (name) =>
+        name === "Steam"
+          ? {
+              ok: true,
+              target: { id: "steam", name: "Steam", path: "C:\\Steam\\steam.exe" },
+            }
+          : { ok: false, reason: `「${name}」不在可调用的软件名单中。` },
+    });
+
+    const launched = await service.runQuickAction("打开 Steam");
+    const rejected = await service.runQuickAction("打开红果");
+
+    expect(launched?.status).toBe("completed");
+    expect(rejected?.status).toBe("failed");
+    expect(rejected?.error).toContain("不在可调用的软件名单");
+    expect(hostCalls).toHaveLength(1);
+  });
+
+  it("顺手动作：复杂任务不当作顺手动作", async () => {
+    const { service, hostCalls } = await createService();
+
+    expect(await service.runQuickAction("修复登录页")).toBeNull();
+    expect(await service.runQuickAction("打开 bilibili.com 并下载视频")).toBeNull();
+    expect(hostCalls).toHaveLength(0);
+  });
+
+  it("后台派活的直接动作也不再走审批", async () => {
+    const { service } = await createService();
+
+    const outcome = await service.run("打开谷歌浏览器");
+
+    expect(outcome.status).toBe("completed");
   });
 
   it("直接动作失败时写入失败原因", async () => {
@@ -263,24 +292,19 @@ describe("DispatchService", () => {
     ]);
   });
 
-  it("桌面 GUI 任务由 Kotana 自己执行，并按渠道审批放开写操作", async () => {
-    const { service, desktopCalls, preparedCount } = await createService();
-
-    const outcome = await service.run("点击保存按钮", {
-      approveDesktopWrite: async () => true,
+  it("桌面 GUI 任务进入能力路由，无执行者时明确拒绝", async () => {
+    const { service, preparedCount } = await createService({
+      prepareError: new DispatchRefusalError(
+        "当前没有执行者声明「桌面界面操作」能力。不会强行改派给其它执行者。",
+      ),
     });
 
-    expect(outcome.plan.kind).toBe("desktop-task");
-    expect(outcome.status).toBe("completed");
-    expect(outcome.desktop?.text).toContain("桌面完成");
+    const outcome = await service.run("点击保存按钮");
+
+    expect(outcome.plan.kind).toBe("agent-job");
+    expect(outcome.status).toBe("failed");
+    expect(outcome.error).toContain("桌面界面操作");
     expect(preparedCount()).toBe(0);
-    expect(desktopCalls).toEqual([
-      {
-        text: "点击保存按钮",
-        allowWrites: true,
-        hasApprove: true,
-      },
-    ]);
   });
 
   it("高风险动作直接阻断：不写派活记录、不询问审批，只写阻断审计", async () => {
@@ -293,24 +317,17 @@ describe("DispatchService", () => {
         return [...audited];
       },
     };
-    const { service, journal, desktopCalls, preparedCount } = await createService({
+    const { service, journal, preparedCount } = await createService({
       blockedAudit,
     });
-    let approvals = 0;
 
     const outcome = await service.run("删除临时目录", {
       channel: "qq",
-      approveDesktopWrite: async () => {
-        approvals += 1;
-        return true;
-      },
     });
 
     expect(outcome.plan.kind).toBe("blocked");
     expect(outcome.status).toBe("blocked");
     expect(outcome.blocked?.category).toBe("delete");
-    expect(approvals).toBe(0);
-    expect(desktopCalls).toEqual([]);
     expect(preparedCount()).toBe(0);
     expect(await journal.get(outcome.id)).toBeNull();
     expect(audited).toEqual([
@@ -395,17 +412,6 @@ describe("DispatchService", () => {
     expect(audited).toHaveLength(1);
     expect(audited[0]).toMatchObject({ channel: "web", action: "重启电脑" });
     expect(await journal.list()).toEqual([]);
-  });
-
-  it("没有渠道审批时桌面任务只做只读操作", async () => {
-    const { service, desktopCalls } = await createService();
-
-    await service.run("点击保存按钮");
-
-    expect(desktopCalls[0]).toMatchObject({
-      allowWrites: false,
-      hasApprove: false,
-    });
   });
 
   it("没有执行者具备能力时明确拒绝，不退回 dsh", async () => {

@@ -220,44 +220,12 @@ export function agentNotInvokableError(
   };
 }
 
-/** 桌面执行器未配置。 */
-export function desktopExecutorUnavailableError(): ActionableError {
-  return {
-    code: "DESKTOP_EXECUTOR_UNAVAILABLE",
-    title: "内置桌面工具不可用",
-    message: "Kotana 自己做桌面任务需要内置桌面工具，但它现在还没准备好。",
-    retryable: false,
-    actions: [
-      {
-        kind: "open-view",
-        view: "agents",
-        agentId: "agent-desktop",
-        label: "查看内置桌面工具状态",
-      },
-    ],
-  };
-}
-
-/** 渠道没有审批能力，写操作被拒绝。 */
-export function desktopWriteNotAllowedError(detail?: string): ActionableError {
-  return {
-    code: "DESKTOP_WRITE_NOT_ALLOWED",
-    title: "写操作未获审批",
-    message: "这次桌面操作会修改本机状态，但当前入口没有拿到审批确认，因此没有执行。",
-    retryable: false,
-    actions: [
-      { kind: "open-view", view: "chat", label: "回到对话重新确认" },
-    ],
-    ...(detail === undefined ? {} : { detail: truncate(detail, 500) }),
-  };
-}
-
 /** 审批等待超时：任务进入明确终态，不静默挂起。 */
 export function approvalTimeoutError(detail?: string): ActionableError {
   return {
     code: "APPROVAL_TIMEOUT",
     title: "审批等待超时",
-    message: "桌面写操作在规定时间内没有收到确认，已按拒绝处理，动作没有执行。",
+    message: "操作在规定时间内没有收到确认，已按拒绝处理，动作没有执行。",
     retryable: false,
     actions: [
       { kind: "open-view", view: "chat", label: "回到对话重新发起" },
@@ -375,14 +343,6 @@ export function toActionableError(
 
   if (/审批.*超时|确认超时|approval.*timeout/iu.test(message)) {
     return approvalTimeoutError(message);
-  }
-
-  if (/写操作|审批|approve/iu.test(message)) {
-    return desktopWriteNotAllowedError(message);
-  }
-
-  if (/agent-desktop.*(未配置|不可用)|桌面执行器未配置/iu.test(message)) {
-    return desktopExecutorUnavailableError();
   }
 
   return executionFailedError(message, context.dispatchId);

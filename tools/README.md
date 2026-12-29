@@ -8,7 +8,6 @@
 
 | 工具 | 技术形态与调用方式 | 简要介绍 | 详细文档 |
 | --- | --- | --- | --- |
-| **agent-desktop** | 第三方预编译 win-x64 二进制；MCP stdio 优先 / CLI 回退（懒启动） | 桌面 GUI 操控工具（按 `agent-desktop.source.json` 锁定版本与 SHA-256），暴露 9 个白名单工具，写操作逐次审批 | [agent-desktop/README.md](agent-desktop/README.md) |
 | **agent-scanner** | Node 22.18+ 原生 `.ts`；双入口库（`"."`）+ CLI（`"./entry"`） | 检测本机可用 CLI 智能体、桌面客户端与本地模型服务，提供安全健康巡检与受控 `invoke` 真实调用 | [agent-scanner/README.md](agent-scanner/README.md) |
 | **software-scanner** | Node 22.18+ 原生 `.ts`；双入口库（`"."`）+ CLI（`"./entry"`） | 检测本机可调用 CLI 软件与常见 GUI 安装（注册表 + 指定盘符），返回功能、启动方式与替代方案 | [software-scanner/README.md](software-scanner/README.md) |
 | **task-analyzer** | Node 22+ 纯 JS ESM；双入口库（`"."`）+ CLI（`"./entry"`） | 无模型依赖的规则任务预分析器，输出任务类型、复杂度、参考岗位与验收建议 | [task-analyzer/README.md](task-analyzer/README.md) |

@@ -5,8 +5,9 @@
  * 派活时先判断任务需要什么能力，再找声明了该能力且当前真的可调用的执行者。
  * 找不到就明确拒绝，不退回 dsh 硬试。
  *
- * Kotana 自身只做结构化动作：启动软件、打开浏览器、经 agent-desktop 做
- * 桌面 GUI 操作（向第三方发消息直接阻断，不作为能力声明）。这里不产生 shell 字符串。
+ * Kotana 自身只做结构化动作：启动软件、打开浏览器（向第三方发消息直接阻断，
+ * 不作为能力声明；桌面 GUI 操作暂不内置，留待具备能力的外部执行者承接）。
+ * 这里不产生 shell 字符串。
  */
 
 /** 执行者可以声明的能力。 */
@@ -74,8 +75,8 @@ export const EXECUTOR_CAPABILITIES: readonly ExecutorCapabilityDeclaration[] = [
     id: "kotana",
     name: "Kotana 自己做",
     kind: "self",
-    // 向第三方发消息属于不可执行动作，不再作为 Kotana 的能力。
-    capabilities: ["app.launch", "browser.open", "desktop.gui"],
+    // 向第三方发消息属于不可执行动作，不再作为 Kotana 的能力；桌面 GUI 暂不内置。
+    capabilities: ["app.launch", "browser.open"],
     taskTypes: ["direct"],
     note: "只执行结构化动作；不可逆或涉及他人权益的动作直接阻断",
   },
@@ -188,10 +189,10 @@ export function capabilityLabel(capability: CapabilityId): string {
 }
 
 /**
- * 识别必须由 Kotana 自己做的桌面能力。
+ * 识别桌面界面或即时消息类请求。
  *
- * 发消息和界面操作没有可靠的 CLI 入口，只能由 Kotana 经 agent-desktop
- * 的结构化工具完成；这里只做规则识别，不调用模型。
+ * 发消息由风险策略直接阻断；桌面界面操作暂不内置，交给能力路由判定。
+ * 这里只做规则识别，不调用模型。
  */
 export function detectDesktopCapability(
   text: string,
@@ -319,8 +320,8 @@ export function inferCapability(
       capability: desktop,
       reason:
         desktop === "im.send"
-          ? "需要在本机聊天软件里发送消息，只能由 Kotana 通过内置桌面工具操作界面"
-          : "需要观察或操作本机桌面界面，只能由 Kotana 通过内置桌面工具执行",
+          ? "涉及向第三方发送即时消息，属于不可执行动作"
+          : "需要观察或操作本机桌面界面，需由具备桌面操作能力的执行者完成",
     };
   }
 
@@ -611,7 +612,7 @@ export function formatCapabilityTable(
   const lines = [
     "## 能力分工",
     "路由规则：简单确定动作由 Kotana 自己做；代码开发交给 dsh；文档处理交给豆包；",
-    "桌面界面操作由 Kotana 通过内置桌面工具执行；删除、支付、向他人发消息等动作直接阻断；没有执行者具备能力时明确拒绝，不会强行改派给其它执行者。",
+    "删除、支付、向他人发消息等动作直接阻断；没有执行者具备能力时明确拒绝，不会强行改派给其它执行者。",
   ];
 
   for (const declaration of EXECUTOR_CAPABILITIES) {

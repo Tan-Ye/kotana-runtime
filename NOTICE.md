@@ -70,19 +70,7 @@
 
 ---
 
-## 5. agent-desktop 桌面工具
-
-- **源码**：[vercel-labs/agent-desktop](https://github.com/vercel-labs/agent-desktop)，采用 **Apache-2.0** 许可。
-- **随包分发**：仓库内置官方 win-x64 release 二进制 `tools/agent-desktop/agent-desktop-win32-x64.exe`，
-  版本、平台与 sha256 锁定在根目录 `agent-desktop.source.json`；便携包逐字节校验后复制到
-  `tools/agent-desktop/`，并在同目录写入 `version.json`（版本、平台、sha256）。
-- **许可文本**：上游 release 未单独附带 LICENSE 文件；分发时请按 Apache-2.0 保留上游版权与许可声明，
-  许可全文见 <https://github.com/vercel-labs/agent-desktop/blob/main/LICENSE>。
-- **修改**：本项目不修改 agent-desktop 源码或二进制，只负责复制、版本校验和进程调用。
-
----
-
-## 6. 维护约定
+## 5. 维护约定
 
 - 新增任何第三方素材（立绘、音效、动画、字体）时，必须在本文件补一节：
   出处、作者、许可、对素材做的修改。

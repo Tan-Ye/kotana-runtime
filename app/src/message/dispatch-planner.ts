@@ -27,15 +27,6 @@ export interface AppLaunchPlan {
   readonly risk: "low";
 }
 
-/** 只有 Kotana 自己能做的桌面任务：经 agent-desktop 的结构化工具执行。 */
-export interface DesktopTaskPlan {
-  readonly kind: "desktop-task";
-  /** 任务原文；由桌面任务服务规划为白名单工具调用。 */
-  readonly prompt: string;
-  readonly capability: "desktop.gui" | "im.send";
-  readonly risk: "medium";
-}
-
 /** 需要派给 agent 的复杂任务计划。 */
 export interface AgentJobPlan {
   readonly kind: "agent-job";
@@ -57,12 +48,11 @@ export interface BlockedActionPlan {
   readonly decision: BlockedActionDecision;
 }
 
-/** 一次派活的规划结果：阻断、直接动作、具名软件启动、桌面任务，或 agent 工单。 */
+/** 一次派活的规划结果：阻断、直接动作、具名软件启动，或 agent 工单。 */
 export type DispatchPlan =
   | BlockedActionPlan
   | DirectActionPlan
   | AppLaunchPlan
-  | DesktopTaskPlan
   | AgentJobPlan;
 
 /** 直接动作只接受「打开/启动 + 浏览器或 URL」这类短指令。 */
@@ -98,15 +88,14 @@ const HIGH_RISK_PATTERN =
   /删除|格式化|安装|卸载|部署|上线|权限|注册表|系统设置|写入|覆盖|重启|关机/iu;
 
 /**
- * 把一条任务文字规划成直接动作、桌面任务或 agent 工单。
+ * 把一条任务文字规划成直接动作、具名软件启动或 agent 工单。
  *
- * 纯规则实现，不调用任务分析、agent 扫描或软件扫描。桌面 GUI 操作与
- * 发送消息只能由 Kotana 自己做，因此先识别；其余仍按「打开/启动」短指令
- * 判断直接动作，剩下的才进入能力路由。
+ * 纯规则实现，不调用任务分析、agent 扫描或软件扫描。先拦截不可执行的风险动作
+ * （含向第三方发消息），再按「打开/启动」短指令判断直接动作，剩下的进入能力路由。
  */
 export function planDispatch(text: string): DispatchPlan {
   const raw = text.trim();
-  // 风险判定先于一切路由：命中后不生成审批、不启动 agent、不碰桌面。
+  // 风险判定先于一切路由：命中后不生成审批、不启动 agent。
   const blocked = assessBlockedAction(raw);
 
   if (blocked !== null) {
@@ -116,21 +105,12 @@ export function planDispatch(text: string): DispatchPlan {
   const desktop = detectDesktopCapability(raw);
 
   // 向第三方发消息不再作为可执行能力；即使规则表没有命中，也在这里
-  // 兜底阻断，确保 im.send 永远不会进入桌面执行或审批。
+  // 兜底阻断，确保 im.send 永远不会进入执行或审批。
   if (desktop === "im.send") {
     return {
       kind: "blocked",
       prompt: raw,
       decision: createBlockedActionDecision("third-party-message", raw),
-    };
-  }
-
-  if (desktop !== undefined) {
-    return {
-      kind: "desktop-task",
-      prompt: raw,
-      capability: desktop,
-      risk: "medium",
     };
   }
 

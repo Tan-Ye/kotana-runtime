@@ -255,7 +255,7 @@ export class ChannelRouter {
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         this.settleLocalApproval(false);
-        void this.sendDirect(senderId, "桌面操作确认超时，已取消。");
+        void this.sendDirect(senderId, "操作确认超时，已取消。");
       }, APPROVAL_TIMEOUT_MS);
       timer.unref?.();
 
@@ -322,9 +322,9 @@ export class ChannelRouter {
     }
 
     if (outcome.status === "expired") {
-      await this.sendDirect(senderId, "桌面操作审批超时，已取消。");
-      // 抛出让桌面任务进入明确失败态，而不是伪装成用户拒绝后继续尝试。
-      throw new Error("桌面操作审批超时，已取消执行。");
+      await this.sendDirect(senderId, "操作审批超时，已取消。");
+      // 抛出让任务进入明确失败态，而不是伪装成用户拒绝后继续尝试。
+      throw new Error("操作审批超时，已取消执行。");
     }
 
     return outcome.approved;

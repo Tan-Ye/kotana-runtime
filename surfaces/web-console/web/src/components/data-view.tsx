@@ -402,7 +402,7 @@ export function DataView({
                             ) : null}
                           </>
                         ) : (
-                          <span>暂无文件</span>
+                          <span>还没有文件</span>
                         )}
                       </span>
                     </label>

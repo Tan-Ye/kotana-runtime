@@ -42,21 +42,6 @@ describe("parseMessageIntent", () => {
     expect(intent.memoryType).toBe("instruction");
   });
 
-  it("解析桌面操作意图", () => {
-    const intent = parseMessageIntent(
-      JSON.stringify({
-        intent: "desktop",
-        task: "在记事本里查看当前内容",
-        keywords: [],
-        memory: "",
-        memoryType: "note",
-      }),
-    );
-
-    expect(intent.kind).toBe("desktop");
-    expect(intent.task).toBe("在记事本里查看当前内容");
-  });
-
   it("未知记忆分类退回 note", () => {
     const intent = parseMessageIntent(
       '{"intent":"chat","task":"","keywords":[],"memory":"","memoryType":"unknown"}',
@@ -65,12 +50,12 @@ describe("parseMessageIntent", () => {
     expect(intent.memoryType).toBe("note");
   });
 
-  it("intent 非法时抛错", () => {
+  it("intent 非法时抛错（不再接受 desktop）", () => {
     expect(() =>
       parseMessageIntent(
-        '{"intent":"other","task":"","keywords":[],"memory":""}',
+        '{"intent":"desktop","task":"","keywords":[],"memory":""}',
       ),
-    ).toThrow("intent 必须是 chat、task 或 desktop");
+    ).toThrow("intent 必须是 chat 或 task");
   });
 
   it("缺少 JSON 时抛错", () => {
@@ -127,24 +112,5 @@ describe("ModelMessageIntentClassifier", () => {
       "帮我整理今天的会议纪要",
     );
     expect(provider.requests[0]?.temperature).toBe(0);
-  });
-
-  it("把桌面操作交给桌面任务而不是派活", async () => {
-    const provider = new FakeProvider({
-      responses: [
-        {
-          content:
-            '{"intent":"desktop","task":"点击记事本里的保存按钮","keywords":[],"memory":"","memoryType":"note"}',
-          toolCalls: [],
-          finishReason: "stop",
-        },
-      ],
-    });
-    const classifier = new ModelMessageIntentClassifier({ provider });
-
-    const intent = await classifier.classify("帮我点一下记事本里的保存按钮");
-
-    expect(intent.kind).toBe("desktop");
-    expect(intent.task).toBe("点击记事本里的保存按钮");
   });
 });

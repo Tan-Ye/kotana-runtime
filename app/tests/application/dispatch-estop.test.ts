@@ -109,15 +109,6 @@ async function createService(options: {
       agentName: "dsh",
       toolCatalog: "## 可调用工具",
     }),
-    runDesktopTask: async (input) => {
-      input.notify?.(`[桌面] ${input.text}\n`);
-      return {
-        status: "done",
-        text: `桌面完成：${input.text}`,
-        rounds: 1,
-        toolCalls: 0,
-      };
-    },
     now: () => "2026-12-08T00:00:00.000Z",
   });
 
@@ -210,33 +201,11 @@ describe("全局急停与派活终态", () => {
     expect(outcome.status).toBe("completed");
   });
 
-  it("对外动作的预览先展示目标与地址，拒绝时不执行", async () => {
-    const { service, journal, hostCalls } = await createService();
-    const steps: string[] = [];
-    const outcome = await service.run("打开 https://example.com/docs", {
-      approveDesktopWrite: async (input) => {
-        steps.push(input.preview?.summary ?? "");
-        return false;
-      },
-    });
-
-    expect(outcome.status).toBe("cancelled");
-    expect(hostCalls).toEqual([]);
-    expect(steps[0]).toContain("https://example.com/docs");
-  });
-
-  it("预览与实际执行一致：批准后按同一目标打开地址", async () => {
+  it("低风险直接动作不走审批，直接执行", async () => {
     const { service, hostCalls } = await createService();
-    let approvedTarget = "";
-    const outcome = await service.run("打开 https://example.com/docs", {
-      approveDesktopWrite: async (input) => {
-        approvedTarget = input.preview?.address ?? "";
-        return true;
-      },
-    });
+    const outcome = await service.run("打开 https://example.com/docs");
 
     expect(outcome.status).toBe("completed");
     expect(hostCalls).toEqual(["browser.open"]);
-    expect(approvedTarget).toBe("https://example.com/docs");
   });
 });

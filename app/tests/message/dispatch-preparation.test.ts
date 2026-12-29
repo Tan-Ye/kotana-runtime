@@ -124,14 +124,10 @@ describe("prepareDispatch", () => {
     );
   });
 
-  it("桌面 GUI 任务由 Kotana 自己做，不需要 agent", async () => {
-    const preparation = await prepareDispatch(runtime(), "点击保存按钮");
-
-    expect(preparation).toMatchObject({
-      kind: "desktop",
-      capability: "desktop.gui",
-      capabilityLabel: "桌面界面操作",
-    });
+  it("桌面 GUI 任务在没有具备该能力的执行者时明确拒绝", async () => {
+    await expect(
+      prepareDispatch(runtime(), "点击保存按钮"),
+    ).rejects.toThrow(/桌面界面操作.*不会强行改派/u);
   });
 
   it("发消息任务直接阻断，不进入桌面任务或审批", async () => {

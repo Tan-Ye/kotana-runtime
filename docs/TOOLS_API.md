@@ -16,8 +16,6 @@
 - `tools/butler/`：库型，`new Butler({ collector, dataDir })`；同时保留独立 CLI（`./entry`）。
 - `tools/behavior-collector/`：.NET 进程型，命令行与控制管道是调用方 API；不适用 Node 包的双入口约定。作为 Kotana 工具集成时必须由宿主显式传入 `--data-dir`；程序级默认实例仅用于独立调试或人工直接启动。
 
-- `tools/agent-desktop/`：私有内置 win-x64 二进制，按 `agent-desktop.source.json` 锁定版本与 SHA-256，由宿主通过 MCP stdio / CLI 调用并显式传入状态目录。
-
 ### 2. Workspace 领域包（Libraries）
 
 - 包括：`packages/persistent-memory/`、`packages/companion-presence/`、`packages/usage-metering/`、`packages/watch-dispatch/`、`packages/data-backup/`、`packages/runtime-doctor/`。
@@ -28,7 +26,7 @@
 
 - `surfaces/qq-channel/`：长驻进程型表达通道，提供 `new QqChannelServer(options).start()` 与 stdio JSONL 协议，不裁剪 Kotana 能力。
 - `surfaces/web-console/`：Tauri 壳 + React 控制台，由 `app/` 通过 `WebConsoleService`（stdio JSONL）供数，配置写操作经 `launcher/` 控制面。
-  - 双向管道协议除 `hello` 与 `request`/`response` 外，支持 Kotana 主动推送 `event` 帧：`{"kind":"event","schemaVersion":1,"topic":"...","seq":1,"at":"<ISO>","payload":{...}}`，白名单主题为 `approvals.changed`、`execution-control.changed`、`sessions.changed`、`dispatches.changed`、`watch.changed`、`storage.warning`，由 Tauri 壳校验后经 `kotana:event` 转发给 WebView；`hello` 同步触发 `kotana:connected`。
+  - 双向管道协议除 `hello` 与 `request`/`response` 外，支持 Kotana 主动推送 `event` 帧：`{"kind":"event","schemaVersion":1,"topic":"...","seq":1,"at":"<ISO>","payload":{...}}`，白名单主题为 `approvals.changed`、`execution-control.changed`、`sessions.changed`、`dispatches.changed`、`watch.changed`、`storage.warning`、`chat.stream`，由 Tauri 壳校验后经 `kotana:event` 转发给 WebView；`hello` 同步触发 `kotana:connected`。
   - 新增容量治理接口：只读 `storage.health.get`（返回 7 个只增不减 JSONL 事实日志的流式行数/体积统计与阈值评估）与危险操作 `storage.logs.clear`（需 `confirm: true` 二次确认，按白名单标识选择性清理，不触碰会话、记忆、配置与凭据）。
 - `surfaces/kotana-pet/`：自研轻量原生桌宠（纯 Rust + Win32 单进程，无 WebView2），无业务落盘；由宿主显式传入 `--runtime-dir`（仅隔离单实例锁）与 `--skins-dir`（动态扫描生成多皮肤形象与动作列表），采用「宿主下发命令（stdin）+ 桌宠发射事件流（stdout，含 `custom` 自定义事件与 `settings.changed` 偏好同步事件）」的单向解耦协议；支持 `layerMode`（`topmost` / `normal` / `bottom`）图层优先级热生效与右键子菜单切换。
 - `launcher/`：Win32 托盘启动器，负责 Runtime 启停、凭据管理与便携包完整性校验。

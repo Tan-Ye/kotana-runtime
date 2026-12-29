@@ -62,17 +62,13 @@ describe("planDispatch", () => {
     }
   });
 
-  it("带界面操作的打开指令交给 Kotana 自己的桌面任务", () => {
+  it("带界面操作的打开指令落入 agent-job 交由能力路由判定", () => {
     const plan = planDispatch("打开 Chrome 并截图保存");
 
-    expect(plan.kind).toBe("desktop-task");
-
-    if (plan.kind === "desktop-task") {
-      expect(plan.capability).toBe("desktop.gui");
-    }
+    expect(plan.kind).toBe("agent-job");
   });
 
-  it("向第三方发消息直接阻断，不再交给 agent-desktop", () => {
+  it("向第三方发消息直接阻断", () => {
     const plan = planDispatch("在QQ里给张三发送消息");
 
     expect(plan.kind).toBe("blocked");
@@ -82,14 +78,10 @@ describe("planDispatch", () => {
     }
   });
 
-  it("点击、输入等界面操作归入桌面任务", () => {
+  it("点击、输入等界面操作落入 agent-job 交由能力路由判定", () => {
     const plan = planDispatch("点击窗口里的保存按钮");
 
-    expect(plan.kind).toBe("desktop-task");
-
-    if (plan.kind === "desktop-task") {
-      expect(plan.capability).toBe("desktop.gui");
-    }
+    expect(plan.kind).toBe("agent-job");
   });
 
   it("裸的「打开红果」识别为具名软件启动，而不是 agent 工单", () => {

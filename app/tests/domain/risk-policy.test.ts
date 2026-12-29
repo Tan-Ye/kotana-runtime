@@ -66,10 +66,14 @@ describe("assessBlockedAction", () => {
     expect(assessBlockedAction("安装依赖")).toBeNull();
   });
 
-  it("疑问句与过去时叙述不阻断", () => {
+  it("疑问句、能力讨论与过去时叙述不阻断", () => {
     expect(assessBlockedAction("怎么删除文件？")).toBeNull();
     expect(assessBlockedAction("为什么不能转账")).toBeNull();
     expect(assessBlockedAction("我昨天删除了临时文件")).toBeNull();
+    expect(
+      assessBlockedAction("给你一个专属的QQ号，能否自己去加好友，发消息等操作"),
+    ).toBeNull();
+    expect(assessBlockedAction("如果给你一个QQ号，你能自己聊天吗")).toBeNull();
   });
 
   it("代码或文档任务里的高风险词不误判", () => {
@@ -97,6 +101,8 @@ describe("shouldInvokeModelRiskClassifier", () => {
       "怎么删除文件？",
       "支付接口怎么写",
       "我昨天删除了临时文件",
+      "给你一个专属的QQ号，能否自己去加好友，发消息等操作",
+      "如果给你一个QQ号，你能自己聊天吗",
       "修复删除按钮",
       "实现支付接口",
     ]) {

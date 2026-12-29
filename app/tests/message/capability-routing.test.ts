@@ -78,20 +78,17 @@ describe("inferCapability", () => {
 });
 
 describe("selectCapabilityExecutor", () => {
-  it("桌面能力选择 Kotana 自身", () => {
+  it("桌面 GUI 能力暂未内置，无外部执行者声明时明确拒绝", () => {
     const selection = selectCapabilityExecutor(
       { capability: "desktop.gui", reason: "test" },
-      [],
+      [candidate("dsh"), candidate("doubao")],
     );
 
-    expect(selection.kind).toBe("selected");
+    expect(selection.kind).toBe("refused");
 
-    if (selection.kind === "selected") {
-      expect(selection.executor).toEqual({
-        id: "kotana",
-        name: "Kotana 自己做",
-        kind: "self",
-      });
+    if (selection.kind === "refused") {
+      expect(selection.reason).toContain("桌面界面操作");
+      expect(selection.reason).toContain("不会强行改派给其它执行者");
     }
   });
 

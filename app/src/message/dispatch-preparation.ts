@@ -26,7 +26,7 @@ import {
   type DispatchToolCatalog,
 } from "./dispatch-planner.js";
 
-/** 派活准备结果：交给外部 agent，或由 Kotana 自己做桌面任务。 */
+/** 派活准备结果：交给外部 agent 执行。 */
 export interface AgentDispatchPreparation {
   readonly kind: "agent";
   /** 这次任务需要的能力。 */
@@ -42,18 +42,8 @@ export interface AgentDispatchPreparation {
   readonly preferredAgentName?: string;
 }
 
-/** 只能由 Kotana 自己做的桌面任务。 */
-export interface DesktopDispatchPreparation {
-  readonly kind: "desktop";
-  readonly capability: "desktop.gui" | "im.send";
-  readonly capabilityLabel: string;
-  readonly toolCatalog: string;
-}
-
 /** 一次派活前的准备结果。 */
-export type DispatchPreparation =
-  | AgentDispatchPreparation
-  | DesktopDispatchPreparation;
+export type DispatchPreparation = AgentDispatchPreparation;
 
 /** 没有执行者具备所需能力时抛出的可读拒绝。 */
 export class DispatchRefusalError extends Error {
@@ -103,9 +93,8 @@ export interface DispatchPreparationRuntime {
  *
  * 路由顺序：
  * 1. 删除、支付、向第三方发消息等不可执行动作直接拒绝，不进入审批；
- * 2. 桌面 GUI 操作只能由 Kotana 自己做，准备成桌面任务；
- * 3. 代码开发优先 dsh，文档处理找豆包；
- * 4. 没有执行者具备所需能力时抛 DispatchRefusalError，不退回 dsh。
+ * 2. 代码开发优先 dsh，文档处理找豆包；
+ * 3. 没有执行者具备所需能力时抛 DispatchRefusalError，不退回 dsh。
  */
 export async function prepareDispatch(
   runtime: DispatchPreparationRuntime,
@@ -139,17 +128,6 @@ export async function prepareDispatch(
   }
 
   const requirement = inferCapability(text, analysis);
-
-  // 桌面界面操作不依赖 agent 扫描，直接交给 Kotana 自己的桌面任务服务。
-  // 向第三方发消息属于不可执行动作，已在上面被风险策略阻断；这里不再兜底。
-  if (requirement.capability === "desktop.gui") {
-    return {
-      kind: "desktop",
-      capability: requirement.capability,
-      capabilityLabel: capabilityLabel(requirement.capability),
-      toolCatalog: "",
-    };
-  }
 
   const [candidates, roles, software] = await Promise.all([
     loadAgentCandidates(runtime.agentScanner, notify),

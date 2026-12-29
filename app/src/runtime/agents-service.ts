@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -133,7 +133,6 @@ export interface AgentScanPort {
 export interface AgentCatalogEntry {
   readonly id: string;
   readonly name: string;
-  readonly builtin?: boolean;
   /** agent-scanner 使用的命令名；用于校验用户指定的路径。 */
   readonly commandNames: readonly string[];
   readonly capabilities: readonly string[];
@@ -186,14 +185,6 @@ export const AGENT_CATALOG: readonly AgentCatalogEntry[] = [
       label: "Antigravity 官方安装文档",
     },
   },
-  {
-    id: "agent-desktop",
-    name: "内置桌面工具",
-    builtin: true,
-    commandNames: [],
-    capabilities: ["启动软件", "打开浏览器或网址", "桌面界面操作", "发送即时消息"],
-    loginHint: "Kotana 内置工具，无需登录。",
-  },
 ];
 
 /** 服务构造选项。 */
@@ -204,8 +195,6 @@ export interface AgentsServiceOptions {
   readonly installDir: string;
   /** agent-scanner 适配器。 */
   readonly scanner: AgentScanPort;
-  /** agent-desktop 可执行文件路径。 */
-  readonly agentDesktopExe?: string;
   /** 当前时间函数，测试可注入。 */
   readonly now?: () => string;
   /** 固定命令执行函数，测试可注入。 */
@@ -246,7 +235,6 @@ export class AgentsService {
   private readonly dataDir: string;
   private readonly installDir: string;
   private readonly scanner: AgentScanPort;
-  private readonly agentDesktopExe: string | undefined;
   private readonly now: () => string;
   private readonly runCommand: (
     command: string,
@@ -261,7 +249,6 @@ export class AgentsService {
     this.dataDir = path.resolve(options.dataDir);
     this.installDir = path.resolve(options.installDir);
     this.scanner = options.scanner;
-    this.agentDesktopExe = options.agentDesktopExe;
     this.now = options.now ?? (() => new Date().toISOString());
     this.runCommand = options.runCommand ?? ((command, args, timeoutMs) =>
       this.defaultRunCommand(command, args, timeoutMs));
@@ -335,10 +322,6 @@ export class AgentsService {
   async test(id: string): Promise<AgentActionView> {
     const entry = requireEntry(id);
 
-    if (entry.builtin === true) {
-      throw new Error("内置桌面工具随 Kotana 提供，不需要真实测试。");
-    }
-
     const state = await this.readState();
     const pathPrepend = this.extraPathDirs(state);
     const scan = await this.scanner.scan({ pathPrepend });
@@ -373,10 +356,6 @@ export class AgentsService {
    */
   async install(id: string, scope: AgentInstallScope): Promise<AgentActionView> {
     const entry = requireEntry(id);
-
-    if (entry.builtin === true) {
-      throw new Error("内置桌面工具随 Kotana 提供，不提供安装。");
-    }
 
     if (entry.install === undefined) {
       throw new Error(`${entry.name} 没有可用的安装方式。`);
@@ -414,10 +393,6 @@ export class AgentsService {
    */
   async setPath(id: string, value: string): Promise<AgentActionView> {
     const entry = requireEntry(id);
-
-    if (entry.builtin === true) {
-      throw new Error("内置桌面工具随 Kotana 提供，不能指定安装路径。");
-    }
 
     const state = await this.readState();
     const trimmed = value.trim();
@@ -496,35 +471,6 @@ export class AgentsService {
     const lastTest = state.lastTests[entry.id];
     const install = this.buildInstallPlan(entry);
     const persistedHealth = state.health?.items[entry.id];
-
-    if (entry.builtin === true) {
-      const available =
-        this.agentDesktopExe !== undefined && existsSync(this.agentDesktopExe);
-      const version = available
-        ? readAgentDesktopVersion(this.agentDesktopExe, this.installDir)
-        : undefined;
-
-      return {
-        id: entry.id,
-        name: entry.name,
-        builtin: true,
-        status: available ? "available" : "missing",
-        ...(available ? { path: this.agentDesktopExe } : {}),
-        ...(version === undefined ? {} : { version }),
-        capabilities: entry.capabilities,
-        loginHint: entry.loginHint,
-        invokable: false,
-        health: {
-          state: available ? "healthy" : "not-installed",
-          label: available ? HEALTH_LABELS.healthy : HEALTH_LABELS["not-installed"],
-          healthy: available,
-          checkedAt,
-          detail: available ? "内置工具的可执行文件存在。" : "内置工具缺失，请重新安装 Kotana。",
-        },
-        lastCheckedAt: checkedAt,
-        note: "随 Kotana 提供的私有二进制，不提供安装入口。",
-      };
-    }
 
     const health =
       healthItem === undefined
@@ -887,59 +833,6 @@ function isAuthText(text: string | undefined): boolean {
   return /auth|login|log in|sign in|unauthorized|forbidden|401|403|credential|api[ -]?key|登录|凭据|未授权/iu.test(
     text,
   );
-}
-
-/**
- * 读取 agent-desktop 版本。
- *
- * 打包环境优先使用二进制旁的 version.json；开发环境回退到根目录
- * `agent-desktop.source.json` 的 tag。
- */
-function readAgentDesktopVersion(
-  exePath: string | undefined,
-  installDir: string,
-): string | undefined {
-  if (exePath === undefined) {
-    return undefined;
-  }
-
-  for (const filePath of [
-    path.join(path.dirname(exePath), "version.json"),
-    path.join(installDir, "agent-desktop.source.json"),
-  ]) {
-    try {
-      const parsed: unknown = JSON.parse(readFileSyncSafe(filePath));
-
-      if (typeof parsed !== "object" || parsed === null) {
-        continue;
-      }
-
-      const version = (parsed as { version?: unknown }).version;
-      const tag = (parsed as { tag?: unknown }).tag;
-
-      if (typeof version === "string" && version.trim() !== "") {
-        return version.trim();
-      }
-
-      if (typeof tag === "string" && tag.trim() !== "") {
-        return tag.trim().replace(/^v/iu, "");
-      }
-    } catch {
-      // 文件缺失或格式不符时继续尝试下一个来源。
-    }
-  }
-
-  return undefined;
-}
-
-/** 同步读取小文件；失败返回空字符串，由调用方决定是否忽略。 */
-function readFileSyncSafe(filePath: string): string {
-  try {
-    // 这里只读几十字节的版本文件，用同步读取避免把卡片组装改成异步。
-    return readFileSync(filePath, "utf8");
-  } catch {
-    return "";
-  }
 }
 
 /** 在 PATH 中查找可执行文件。 */

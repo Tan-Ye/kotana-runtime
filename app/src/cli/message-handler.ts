@@ -1,18 +1,11 @@
 import { RuntimeCancellationError } from "../application/runtime-service.js";
-import { redactSensitiveText } from "../adapters/desktop/desktop-result.js";
 import {
   formatActionableError,
   toActionableError,
 } from "../application/error-catalog.js";
 import type { ActionableError } from "../domain/actionable-error.js";
-import {
-  approvalInputFromPrompt,
-  normalizeApprovalPrompt,
-  type ApprovalPrompt,
-} from "../domain/approval.js";
 import { formatBlockedActionNotice } from "../domain/risk-policy.js";
 import { ExecutionPausedError } from "../domain/execution-control.js";
-import type { ActionPreview } from "../domain/action-preview.js";
 import type { ApprovalService } from "../application/approval-service.js";
 import { formatCapabilityTable } from "../message/capability-routing.js";
 import type { ChannelMessageContext } from "../application/channel-router.js";
@@ -60,7 +53,6 @@ export type MessageHandlerRuntime = Pick<
   | "agentRoleStore"
   | "softwareScanner"
   | "dispatchService"
-  | "desktopTaskService"
   | "executionControlService"
 >;
 
@@ -77,18 +69,9 @@ export interface HandleMessageOptions {
   /** 输出出口：CLI 写终端，QQ 写缓冲。 */
   readonly write: (text: string) => void;
   /**
-   * 桌面写操作审批回调。
-   *
-   * 审批与通道无关：CLI 在终端询问，QQ 等渠道用下一条消息确认。
-   * 未提供时只执行只读操作（例如单元测试或不带交互的调用方）。
-   */
-  readonly approveDesktopWrite?: (
-    prompt: ApprovalPrompt | string,
-  ) => Promise<boolean>;
-  /**
    * 本轮产生了派活时回调，用于值班台把派活记录带回对话流。
    *
-   * 普通聊天、桌面任务（不进入派活链路）不会触发。
+   * 普通聊天不会触发。
    */
   readonly onDispatch?: (outcome: DispatchRunOutcome) => void;
   /**
@@ -97,6 +80,8 @@ export interface HandleMessageOptions {
    * CLI / QQ 仍使用同一份文本输出，不依赖这个回调。
    */
   readonly onError?: (error: ActionableError) => void;
+  /** 模型流式文本增量回调；只透传普通聊天的真实增量，不混入派活或系统日志。 */
+  readonly onTextDelta?: (delta: string) => void;
 }
 
 /** 只保留在 CLI 执行的控制类命令；QQ 里给出提示而不是交给模型。 */
@@ -361,12 +346,16 @@ async function dispatchMessage(
       return sessionId;
     }
 
+    // 顺手动作即使用 /task 发起也不建工单。
+    if (await runQuickAction(runtime, text, write)) {
+      return sessionId;
+    }
+
     return runDispatch(
       runtime,
       text,
       sessionId,
       write,
-      options.approveDesktopWrite,
       options.onDispatch,
       options.onError,
       options.origin,
@@ -375,6 +364,12 @@ async function dispatchMessage(
 
   if (isCliOnlyCommand(line)) {
     write(cliOnlyHint(line));
+    return sessionId;
+  }
+
+  // 打开网址/浏览器/已登记软件这类短指令是顺手动作：规则规划里已先做词表阻断，
+  // 不再调用模型做风险或意图分类，也不建工单、不走审批。
+  if (await runQuickAction(runtime, line, write)) {
     return sessionId;
   }
 
@@ -390,7 +385,7 @@ async function dispatchMessage(
     return sessionId;
   }
 
-  // 模型已经参与判定时，后续派活/桌面任务不再重复调用。
+  // 模型已经参与判定时，后续派活不再重复调用。
   const riskAlreadyAssessed = preAssessment?.modelAttempted === true;
 
   // 普通输入先交给模型判断用途：任务直接走派活，聊天继续由 Runtime 回复。
@@ -398,24 +393,6 @@ async function dispatchMessage(
 
   if (intent.memory.trim() || intent.keywords.length > 0) {
     await rememberIntent(runtime, intent, sessionId, write, options.origin);
-  }
-
-  if (intent.kind === "desktop") {
-    if (runtime.executionControlService?.isPaused() === true) {
-      write("已急停：暂停接受新任务，请先 /resume。\n");
-      return sessionId;
-    }
-
-    const taskText = intent.task.trim() || line;
-    write("已识别为桌面任务，正在观察桌面。\n");
-    return runDesktopTask(
-      runtime,
-      taskText,
-      options,
-      write,
-      sessionId,
-      riskAlreadyAssessed,
-    );
   }
 
   if (intent.kind === "task") {
@@ -426,7 +403,6 @@ async function dispatchMessage(
       taskText,
       sessionId,
       write,
-      options.approveDesktopWrite,
       options.onDispatch,
       options.onError,
       options.origin,
@@ -440,7 +416,10 @@ async function dispatchMessage(
       content: line,
       ...(options.origin ? { origin: options.origin } : {}),
     }),
-    write,
+    (delta) => {
+      write(delta);
+      options.onTextDelta?.(delta);
+    },
   );
 
   for (const commandResult of result.commandResults) {
@@ -455,57 +434,7 @@ async function dispatchMessage(
 }
 
 /**
- * 执行模型判定为桌面操作的输入。
- *
- * 写操作审批由调用方提供：CLI 在终端确认，QQ 通过下一条消息确认；
- * 两者能力一致，只是确认方式不同。
- */
-async function runDesktopTask(
-  runtime: MessageHandlerRuntime,
-  text: string,
-  options: HandleMessageOptions,
-  write: (text: string) => void,
-  sessionId: string | undefined,
-  riskAlreadyAssessed = false,
-): Promise<string | undefined> {
-  const approve = options.approveDesktopWrite;
-  const outcome = await runtime.desktopTaskService.run({
-    text,
-    allowWrites: approve !== undefined,
-    ...(options.origin === undefined ? {} : { channel: options.origin }),
-    ...(riskAlreadyAssessed ? { riskAlreadyAssessed: true } : {}),
-    ...(approve === undefined
-      ? {}
-      : {
-          approve: async (input) =>
-            approve(desktopApprovalPrompt(input, text)),
-        }),
-    notify: write,
-  });
-
-  // 阻断不展示成桌面失败，也不触发错误卡片。
-  if (outcome.status === "blocked") {
-    write(`${outcome.text}\n`);
-    return sessionId;
-  }
-
-  write(`${outcome.text}\n`);
-
-  if (outcome.status !== "done") {
-    write(`桌面任务状态：${outcome.status}\n`);
-
-    if (outcome.status === "failed") {
-      options.onError?.(
-        toActionableError(new Error(outcome.error ?? outcome.text)),
-      );
-    }
-  }
-
-  return sessionId;
-}
-
-/**
- * 判断一条输入是聊天、派活还是桌面操作。
+ * 判断一条输入是聊天还是派活。
  *
  * 分类本身失败时按聊天处理：任务派发必须有明确判断，不能因为分类异常
  * 就擅自把用户的话交给下属执行；聊天路径仍会把模型错误如实报出来。
@@ -941,13 +870,37 @@ async function handleProactiveCommand(
   );
 }
 
+/**
+ * 尝试把输入当顺手动作直接执行；返回是否已处理。
+ *
+ * 顺手动作不是任务：不回调派活记录、不输出工单号、不写派活记忆。
+ */
+async function runQuickAction(
+  runtime: MessageHandlerRuntime,
+  text: string,
+  write: (text: string) => void,
+): Promise<boolean> {
+  const outcome = await runtime.dispatchService.runQuickAction?.(text);
+
+  if (outcome === undefined || outcome === null) {
+    return false;
+  }
+
+  if (outcome.host !== undefined) {
+    write(formatHostActionResult(outcome.host));
+  } else {
+    write(`没有做成：${outcome.error ?? "原因不明"}\n`);
+  }
+
+  return true;
+}
+
 /** 执行一条派活，并输出规划结果；/task 与自动分流共用。 */
 async function runDispatch(
   runtime: MessageHandlerRuntime,
   text: string,
   sessionId: string | undefined,
   write: (text: string) => void,
-  approveDesktopWrite?: (prompt: ApprovalPrompt | string) => Promise<boolean>,
   onDispatch?: (outcome: DispatchRunOutcome) => void,
   onError?: (error: ActionableError) => void,
   origin?: MessageOrigin,
@@ -958,13 +911,6 @@ async function runDispatch(
     ...(origin === undefined ? {} : { channel: origin }),
     ...(riskAlreadyAssessed ? { riskAlreadyAssessed: true } : {}),
     onAgentSelected: (preparation) => {
-      if (preparation.kind === "desktop") {
-        write(
-          `由 Kotana 自己执行（${preparation.capabilityLabel}），正在通过内置桌面工具 agent-desktop 操作……\n`,
-        );
-        return;
-      }
-
       const roleLabel =
         preparation.agentRole === undefined ? "" : `（岗位：${preparation.agentRole}）`;
       write(
@@ -981,12 +927,6 @@ async function runDispatch(
         write(`正在执行：${typeof tool === "string" ? tool : "工具调用"}\n`);
       }
     },
-    ...(approveDesktopWrite === undefined
-      ? {}
-      : {
-          approveDesktopWrite: (input) =>
-            approveDesktopWrite(desktopApprovalPrompt(input, text)),
-        }),
   });
 
   // 被阻断不是任务：不回调派活记录、不写失败记忆，只输出统一文案。
@@ -1011,22 +951,6 @@ async function runDispatch(
 
   if (outcome.actionableError !== undefined) {
     onError?.(outcome.actionableError);
-  }
-
-  if (outcome.desktop !== undefined) {
-    write(`${outcome.desktop.text}\n`);
-
-    if (outcome.desktop.status !== "done") {
-      write(`桌面任务状态：${outcome.desktop.status}\n`);
-    }
-
-    write(`工单：${outcome.id}\n`);
-
-    if (outcome.actionableError !== undefined) {
-      write(formatActionableError(outcome.actionableError));
-    }
-
-    return sessionId;
   }
 
   if (outcome.plan.kind !== "agent-job") {
@@ -1152,10 +1076,6 @@ function planLabel(plan: DispatchPlan): string {
     return `直接执行 ${plan.action.action} ${plan.target}`;
   }
 
-  if (plan.kind === "desktop-task") {
-    return `Kotana 自己执行（${plan.capability === "im.send" ? "发送消息" : "桌面操作"}）`;
-  }
-
   return plan.kind === "app-launch"
     ? `启动软件 ${plan.target}`
     : "执行者工单";
@@ -1253,43 +1173,6 @@ async function handleAgentsCommand(
   );
 }
 
-/** 桌面写操作确认提示；有结构化预览时展示目标、内容与地址。 */
-function desktopApprovalPrompt(
-  input: {
-    readonly taskId: string;
-    readonly tool: string;
-    readonly arguments: Readonly<Record<string, unknown>>;
-    readonly preview?: ActionPreview;
-  },
-  taskText: string,
-): ApprovalPrompt {
-  let args: string;
-
-  try {
-    args = JSON.stringify(input.arguments);
-  } catch {
-    args = "{}";
-  }
-
-  const redactedArgs = redactSensitiveText(args).slice(0, 300);
-  const question =
-    input.preview === undefined
-      ? `即将执行桌面写操作：${input.tool} ${redactedArgs}`
-      : `即将执行：${input.preview.summary}\n${input.preview.detail}`;
-  const detail = input.preview?.detail ?? redactedArgs;
-
-  return {
-    taskId: input.taskId,
-    title: `桌面写操作：${input.tool}`,
-    question,
-    detail,
-    taskText,
-    toolName: input.tool,
-    argsPreview: redactedArgs,
-    ...(input.preview === undefined ? {} : { preview: input.preview }),
-  };
-}
-
 /** 是否是只能在 CLI 使用的控制类命令。 */
 function isCliOnlyCommand(line: string): boolean {
   return CLI_ONLY_COMMANDS.some(
@@ -1328,23 +1211,30 @@ export interface ChannelMessageHandler {
  * 渠道提供审批能力时，桌面写操作与该渠道的对话能力一致；值班台没有
  * 「下一条消息」式的交互，因此由统一审批服务登记 pending，等 Web 收件箱答复。
  */
+/** 流式文本推送事件。 */
+export interface ChatStreamEvent {
+  readonly phase: "delta" | "end";
+  readonly sessionId: string;
+  readonly delta?: string;
+}
+
+/** 渠道消息处理可选参数。 */
+export interface ChannelMessageHandlerOptions {
+  readonly approvals?: ApprovalService;
+  readonly onStream?: (event: ChatStreamEvent) => void;
+}
+
 export function createChannelMessageHandler(
   runtime: MessageHandlerRuntime,
   origin: MessageOrigin,
-  options: { readonly approvals?: ApprovalService } = {},
+  options: ChannelMessageHandlerOptions = {},
 ): ChannelMessageHandler {
   let lastDispatch: DispatchRunOutcome | null = null;
   let lastError: ActionableError | null = null;
-  // 值班台的审批走统一收件箱：chat.send 挂起等待 approval.respond 或超时。
-  const webApprove =
-    origin === "web" && options.approvals !== undefined
-      ? (prompt: ApprovalPrompt | string) =>
-          requestWebApproval(options.approvals as ApprovalService, prompt)
-      : undefined;
 
   const handler = (async (
     text: string,
-    context: ChannelMessageContext = {},
+    _context: ChannelMessageContext = {},
   ): Promise<string> => {
     // 渠道活跃记录只用于主动问候优先回到用户刚用过的入口；失败不阻断聊天。
     if (origin === "qq" || origin === "web") {
@@ -1354,26 +1244,43 @@ export function createChannelMessageHandler(
     }
     const active = await runtime.sessionService.getActive();
     const chunks: string[] = [];
-    const approve = context.requestApproval ?? webApprove;
     lastDispatch = null;
     lastError = null;
-    const nextSessionId = await handleMessage({
-      line: text,
-      runtime,
-      sessionId: active.id,
-      origin,
-      write: (chunk) => chunks.push(chunk),
-      ...(approve === undefined ? {} : { approveDesktopWrite: approve }),
-      onDispatch: (outcome) => {
-        lastDispatch = outcome;
-      },
-      onError: (error) => {
-        lastError = error;
-      },
-    });
+    let streamed = false;
+    try {
+      const nextSessionId = await handleMessage({
+        line: text,
+        runtime,
+        sessionId: active.id,
+        origin,
+        write: (chunk) => chunks.push(chunk),
+        ...(options.onStream === undefined
+          ? {}
+          : {
+              onTextDelta: (delta: string) => {
+                streamed = true;
+                options.onStream?.({
+                  phase: "delta",
+                  sessionId: active.id,
+                  delta,
+                });
+              },
+            }),
+        onDispatch: (outcome) => {
+          lastDispatch = outcome;
+        },
+        onError: (error) => {
+          lastError = error;
+        },
+      });
 
-    if (nextSessionId !== undefined && nextSessionId !== active.id) {
-      await runtime.sessionService.activate(nextSessionId);
+      if (nextSessionId !== undefined && nextSessionId !== active.id) {
+        await runtime.sessionService.activate(nextSessionId);
+      }
+    } finally {
+      if (streamed) {
+        options.onStream?.({ phase: "end", sessionId: active.id });
+      }
     }
 
     return chunks.join("").trim();
@@ -1418,7 +1325,7 @@ export interface WebChatTurnResult {
  */
 export function createWebChatHandler(
   runtime: MessageHandlerRuntime,
-  options: { readonly approvals?: ApprovalService } = {},
+  options: ChannelMessageHandlerOptions = {},
 ): (text: string) => Promise<WebChatTurnResult> {
   const channel = createChannelMessageHandler(runtime, "web", options);
 
@@ -1471,27 +1378,4 @@ async function newMemories(
       type: memory.type,
       content: memory.content,
     }));
-}
-
-/**
- * Web 渠道的审批：登记 pending 后挂起，等值班台调用 approval.respond。
- *
- * 审批卡由 Web 定时读取 `approval.list` 渲染；这里不能默认拒绝，
- * 也不能自己再开一条终端或消息问答通道。
- */
-async function requestWebApproval(
-  approvals: ApprovalService,
-  prompt: ApprovalPrompt | string,
-): Promise<boolean> {
-  const normalized = normalizeApprovalPrompt(prompt);
-  const { result } = await approvals.request(
-    approvalInputFromPrompt(normalized, "web"),
-  );
-  const outcome = await result;
-
-  if (outcome.status === "expired") {
-    throw new Error("桌面写操作审批超时，已取消执行。");
-  }
-
-  return outcome.approved;
 }

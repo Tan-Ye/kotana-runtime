@@ -35,7 +35,6 @@ import type {
 import type { SendMessageResult } from "@/lib/store";
 import {
   firstSuccessScenarios,
-  scenarioForText,
   scenarioRunText,
 } from "@/lib/first-success";
 import { formatDuration, formatTime } from "@/lib/format";
@@ -49,6 +48,7 @@ import {
   createErrorChatEvent,
   createMemoryChatEvent,
   createOutputChatEvent,
+  createUserChatEvent,
   messageOriginLabel,
   syncDispatchEvents,
   type ChatTimelineEvent,
@@ -62,11 +62,10 @@ import {
   type UiPreferencesSnapshot,
   type UiPreferencesStore,
 } from "@/lib/ui-preferences";
-import type { NavTarget } from "@/lib/views";
+import { UI_FEATURE_FLAGS, type NavTarget } from "@/lib/views";
 import { ActionableErrorCard } from "./actionable-error-card";
 import { ButlerAvatar } from "./butler-avatar";
 import { StatusBadge } from "./desk-ui";
-import { ExecutionProgress } from "./first-success";
 
 /**
  * chat 一级主页面。
@@ -91,6 +90,7 @@ export function ChatView({
   onResumeExecution,
   capabilities = null,
   capabilitiesLoading = false,
+  streamingReply = null,
   prefs,
   prefsStore,
   onOpenAvatarModal,
@@ -121,6 +121,10 @@ export function ChatView({
   onResumeExecution?: () => void;
   capabilities?: CapabilitiesView | null;
   capabilitiesLoading?: boolean;
+  streamingReply?: {
+    readonly sessionId: string | null;
+    readonly text: string;
+  } | null;
   prefs: UiPreferencesSnapshot;
   prefsStore: UiPreferencesStore;
   onOpenAvatarModal: () => void;
@@ -147,16 +151,17 @@ export function ChatView({
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [switching, setSwitching] = useState(false);
-  const [activeRun, setActiveRun] = useState<{
+  const [pendingUser, setPendingUser] = useState<{
     readonly text: string;
-    readonly scenario: CapabilityScenarioView | null;
-    readonly startedAt: number;
+    readonly createdAt: string;
+    readonly prevUserCount: number;
   } | null>(null);
   const [events, setEvents] = useState<readonly ChatTimelineEvent[]>([]);
 
-  // 切换会话时清空旧会话的局部事件卡片，防止跨会话串线。
+  // 切换会话时清空旧会话的局部事件卡片与待确认用户消息，防止跨会话串线。
   useEffect(() => {
     setEvents([]);
+    setPendingUser(null);
   }, [session?.id]);
 
   // 将本轮派活事件与快照里的实时派活状态合并，取消/完成/步骤增长自动同步到卡片。
@@ -168,11 +173,26 @@ export function ChatView({
     () => buildChatTimeline(messages, liveEvents),
     [messages, liveEvents],
   );
+  const currentUserCount = messages.filter((item) => item.role === "user").length;
+  const showPendingUser =
+    pendingUser !== null && currentUserCount <= pendingUser.prevUserCount;
+  const activeStreamingText =
+    streamingReply !== null &&
+    streamingReply.text.length > 0 &&
+    (streamingReply.sessionId === null || streamingReply.sessionId === session?.id)
+      ? streamingReply.text
+      : null;
 
   useEffect(() => {
     const node = scrollRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [session?.id, timeline.length, sending]);
+  }, [
+    session?.id,
+    timeline.length,
+    sending,
+    pendingUser?.text,
+    activeStreamingText?.length,
+  ]);
 
   const approvalPending = approvals.length > 0;
   const paused = executionControl?.paused === true;
@@ -204,68 +224,78 @@ export function ChatView({
   }
 
   async function runScenario(scenario: CapabilityScenarioView): Promise<void> {
-    await execute(scenarioRunText(scenario), scenario);
+    await execute(scenarioRunText(scenario));
   }
 
   async function send(): Promise<void> {
-    await execute(draft.trim(), scenarioForText(draft, scenarios));
+    await execute(draft.trim());
   }
 
-  async function execute(
-    rawText: string,
-    scenario: CapabilityScenarioView | null,
-  ): Promise<void> {
+  async function execute(rawText: string): Promise<void> {
     const text = rawText.trim();
     if (!text || sending || paused) return;
 
-    const startedAt = Date.now();
+    const sentAtIso = new Date().toISOString();
+    const prevUserCount = messages.filter((item) => item.role === "user").length;
     setSending(true);
-    setActiveRun({ text, scenario, startedAt });
+    setDraft("");
+    setPendingUser({ text, createdAt: sentAtIso, prevUserCount });
 
     try {
       const result = await onSend(text);
       const dispatch = result.dispatch;
       const memoriesWritten = result.memoryWritten ?? [];
-      setDraft("");
+      const nextSession = pickSession(result.sessions, result.activeSessionId);
+      const nextMessages = conversationMessages(nextSession);
+      const nextUserCount = nextMessages.filter((item) => item.role === "user").length;
+      const persistedUser =
+        nextSession?.id === session?.id
+          ? nextUserCount > prevUserCount
+          : nextMessages.some(
+              (item) => item.role === "user" && item.content.trim() === text,
+            );
+      const nextEvents: ChatTimelineEvent[] = [];
+
+      // 若本次请求未落盘为会话消息（例如风控拦截、命令输出或派活），保留用户原话防止吞消息。
+      if (!persistedUser) {
+        nextEvents.push(createUserChatEvent(text, sentAtIso));
+      }
 
       if (result.error && dispatch === null) {
-        setEvents((previous) => [
-          ...previous,
+        nextEvents.push(
           createErrorChatEvent(
             result.error ?? "这一轮没有完成。",
             result.error ?? null,
           ),
-        ]);
+        );
       }
 
       if (dispatch !== null) {
-        setEvents((previous) => [
-          ...previous,
+        nextEvents.push(
           createDispatchChatEvent(dispatch, text, result.reply, memoriesWritten),
-        ]);
+        );
       } else {
         if (!isReflected(result) && !result.error && result.reply.trim() !== "") {
-          setEvents((previous) => [
-            ...previous,
-            createOutputChatEvent(result.reply),
-          ]);
+          nextEvents.push(createOutputChatEvent(result.reply));
         }
 
         if (memoriesWritten.length > 0) {
-          setEvents((previous) => [
-            ...previous,
-            createMemoryChatEvent(memoriesWritten),
-          ]);
+          nextEvents.push(createMemoryChatEvent(memoriesWritten));
         }
+      }
+
+      if (nextEvents.length > 0) {
+        setEvents((previous) => [...previous, ...nextEvents]);
       }
     } catch (sendError) {
       setEvents((previous) => [
         ...previous,
+        createUserChatEvent(text, sentAtIso),
         createErrorChatEvent(describeError(sendError)),
       ]);
     } finally {
+      setPendingUser(null);
       setSending(false);
-      setActiveRun(null);
     }
   }
 
@@ -300,9 +330,11 @@ export function ChatView({
                 </button>
               ) : null}
             </div>
-            <p className="mt-0.5 hidden truncate text-[12px] text-desk-muted sm:block">
-              直接聊天、派代码给 dsh、派文档给豆包，或让 {personaName} 观察操作本机界面
-            </p>
+            {UI_FEATURE_FLAGS.showChatSubtitle ? (
+              <p className="mt-0.5 hidden truncate text-[12px] text-desk-muted sm:block">
+                直接聊天、派代码给 dsh、派文档给豆包，或让 {personaName} 顺手打开软件与网页
+              </p>
+            ) : null}
           </div>
 
           {sessions.length > 1 ? (
@@ -328,20 +360,22 @@ export function ChatView({
             onChange={(next) => prefsStore.setTheme(next)}
           />
 
-          <button
-            type="button"
-            onClick={() => prefsStore.setInspectorOpen(!prefs.inspectorOpen)}
-            aria-pressed={prefs.inspectorOpen}
-            title="展开或收起右侧管家侧栏"
-            className={
-              prefs.inspectorOpen
-                ? "hidden items-center gap-1.5 rounded-xl border border-desk-teal/30 bg-desk-teal-soft px-3 py-1.5 text-[12px] font-semibold text-desk-teal transition xl:inline-flex"
-                : "hidden items-center gap-1.5 rounded-xl border border-desk-line bg-desk-surface-2 px-3 py-1.5 text-[12px] font-medium text-desk-ink-2 transition hover:text-desk-ink xl:inline-flex"
-            }
-          >
-            <PanelRight className="size-3.5" aria-hidden="true" />
-            <span>管家侧栏</span>
-          </button>
+          {UI_FEATURE_FLAGS.showChatInspector ? (
+            <button
+              type="button"
+              onClick={() => prefsStore.setInspectorOpen(!prefs.inspectorOpen)}
+              aria-pressed={prefs.inspectorOpen}
+              title="展开或收起右侧管家侧栏"
+              className={
+                prefs.inspectorOpen
+                  ? "hidden items-center gap-1.5 rounded-xl border border-desk-teal/30 bg-desk-teal-soft px-3 py-1.5 text-[12px] font-semibold text-desk-teal transition xl:inline-flex"
+                  : "hidden items-center gap-1.5 rounded-xl border border-desk-line bg-desk-surface-2 px-3 py-1.5 text-[12px] font-medium text-desk-ink-2 transition hover:text-desk-ink xl:inline-flex"
+              }
+            >
+              <PanelRight className="size-3.5" aria-hidden="true" />
+              <span>管家侧栏</span>
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -371,7 +405,7 @@ export function ChatView({
             className="min-h-0 flex-1 overflow-y-auto px-4 pb-52 pt-6 sm:px-8"
           >
             <div className="mx-auto flex min-h-full w-full max-w-[820px] flex-col">
-              {timeline.length === 0 ? (
+              {timeline.length === 0 && !showPendingUser && activeStreamingText === null ? (
                 <WelcomePanel
                   personaName={personaName}
                   prefs={prefs}
@@ -441,21 +475,33 @@ export function ChatView({
                 </div>
               )}
 
-              {sending && activeRun !== null ? (
-                <div className="mt-6 flex items-start gap-3.5">
-                  <ButlerAvatar
-                    prefs={prefs}
-                    alt={personaName}
-                    className="kn-bob mt-0.5 size-10 rounded-2xl shadow-[var(--k-shadow-sm)]"
+              {showPendingUser && pendingUser !== null ? (
+                <div className="mt-6">
+                  <UserBubble
+                    message={{
+                      id: "pending-user",
+                      role: "user",
+                      content: pendingUser.text,
+                      createdAt: pendingUser.createdAt,
+                      metadata: { origin: "web" },
+                    }}
                   />
-                  <div className="min-w-0 flex-1">
-                    <ExecutionProgress
-                      text={activeRun.text}
-                      scenario={activeRun.scenario}
-                      startedAt={activeRun.startedAt}
-                      approvalPending={approvalPending}
-                    />
-                  </div>
+                </div>
+              ) : null}
+
+              {activeStreamingText !== null ? (
+                <div className="mt-6">
+                  <AssistantBubble
+                    message={{
+                      id: "streaming-reply",
+                      role: "assistant",
+                      content: activeStreamingText,
+                      createdAt: new Date().toISOString(),
+                    }}
+                    personaName={personaName}
+                    prefs={prefs}
+                    onOpenAvatarModal={onOpenAvatarModal}
+                  />
                 </div>
               ) : null}
             </div>
@@ -481,7 +527,9 @@ export function ChatView({
                   ["--tw-ring-color" as string]: "var(--k-brand-ring)",
                 }}
               >
-                <CompactExamples scenarios={scenarios} onUse={useExample} />
+                {UI_FEATURE_FLAGS.showChatCompactExamples ? (
+                  <CompactExamples scenarios={scenarios} onUse={useExample} />
+                ) : null}
 
                 <textarea
                   ref={textareaRef}
@@ -509,7 +557,7 @@ export function ChatView({
                           ? approvalPending
                             ? "等你在上方审批条确认后继续执行…"
                             : `正在由 ${personaName} 处理…`
-                          : `和${personaName}聊聊，或直接吩咐任务（Enter 发送，Shift+Enter 换行）…`
+                          : `和${personaName}聊点什么，或直接交代任务（Enter 发送，Shift+Enter 换行）`
                   }
                   className="min-h-[48px] w-full resize-none border-0 bg-transparent px-1 py-0.5 text-[13.5px] leading-6 text-desk-ink outline-none placeholder:text-desk-muted disabled:cursor-not-allowed"
                 />
@@ -530,9 +578,11 @@ export function ChatView({
                         ? provider.model ?? provider.provider
                         : "未连接模型"}
                     </span>
-                    <span className="hidden truncate sm:inline">
-                      自动分流闲聊 · 本机轻动作 · 派活给执行者
-                    </span>
+                    {UI_FEATURE_FLAGS.showChatCompactExamples ? (
+                      <span className="hidden truncate sm:inline">
+                        自动分流闲聊 · 本机轻动作 · 派活给执行者
+                      </span>
+                    ) : null}
                   </div>
 
                   <button
@@ -555,7 +605,7 @@ export function ChatView({
           </div>
         </div>
 
-        {prefs.inspectorOpen ? (
+        {UI_FEATURE_FLAGS.showChatInspector && prefs.inspectorOpen ? (
           <ButlerInspector
             persona={persona}
             personaName={personaName}
@@ -1402,7 +1452,7 @@ function WelcomePanel({
       />
       <h2 className="mt-4 text-[18px] font-bold tracking-tight text-desk-ink">
         {hasSession
-          ? `嗨，我是${personaName}，今天想派点什么活？`
+          ? `嗨，我是${personaName}，随时可以聊，也可以直接交代任务`
           : "还没有活动会话，发第一条消息即可开启"}
       </h2>
       <p className="mt-1.5 max-w-[440px] text-[12.5px] leading-6 text-desk-muted">
@@ -1419,6 +1469,37 @@ function WelcomePanel({
           >
             去设置中心配置 →
           </button>
+        </div>
+      ) : !UI_FEATURE_FLAGS.showChatWelcomeScenarios ? (
+        <div className="mt-5 flex max-w-[540px] flex-wrap items-center justify-center gap-2">
+          {(scenarios.length > 0
+            ? scenarios.slice(0, 3).map((item) => ({
+                key: item.id,
+                label: item.title,
+                prompt: item.prompt,
+              }))
+            : [
+                {
+                  key: "intro",
+                  label: "介绍一下你自己",
+                  prompt: "介绍一下你能帮我做什么",
+                },
+                {
+                  key: "calc",
+                  label: "打开计算器",
+                  prompt: "帮我打开计算器",
+                },
+              ]
+          ).map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => onUse(item.prompt)}
+              className="rounded-full border border-desk-line bg-desk-surface px-3.5 py-1.5 text-[12px] text-desk-ink-2 transition hover:border-desk-teal/40 hover:bg-desk-teal-soft hover:text-desk-teal"
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
       ) : scenarios.length === 0 ? (
         <p className="mt-4 text-[12px] text-desk-muted">

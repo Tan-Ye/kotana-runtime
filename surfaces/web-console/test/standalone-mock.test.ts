@@ -41,5 +41,5 @@ test("独立检视桩能完整走通首屏加载、chat 发送派活、审批答
   assert.equal(status.configured, true);
   assert.equal(status.environment, "standalone-preview");
   const agents = await launcher.agentsStatus();
-  assert.equal(agents.items.length, 3);
+  assert.equal(agents.items.length, 2);
 });

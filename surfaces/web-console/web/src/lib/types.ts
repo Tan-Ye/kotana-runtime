@@ -1149,7 +1149,8 @@ export type KotanaPushEventTopic =
   | "sessions.changed"
   | "dispatches.changed"
   | "watch.changed"
-  | "storage.warning";
+  | "storage.warning"
+  | "chat.stream";
 
 /** 值班台接收到的主动推送事件帧。 */
 export interface KotanaPushEvent {

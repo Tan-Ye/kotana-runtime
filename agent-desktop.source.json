@@ -1,9 +1,0 @@
-{
-  "repo": "https://github.com/vercel-labs/agent-desktop",
-  "tag": "v1.4.0",
-  "asset": "agent-desktop-v1.4.0-x86_64-pc-windows-msvc.tar.gz",
-  "assetSha256": "d06458d3780ff3e39816940d863e3e81cb3b5150ce35d9da482b36f0f832dcad",
-  "platform": "win32-x64",
-  "binary": "agent-desktop-win32-x64.exe",
-  "sha256": "0a07be6eb122c0a27e3a21e559fe060feedf78178facb98ea8d55db7d2a9f8ff"
-}

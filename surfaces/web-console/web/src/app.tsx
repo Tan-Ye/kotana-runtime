@@ -33,8 +33,11 @@ import {
 } from "@/lib/ui-preferences";
 import {
   SUB_TABS,
+  UI_FEATURE_FLAGS,
   defaultTab,
+  sanitizeNavTarget,
   targetForErrorView,
+  visibleSystemTabs,
   type AutomationTab,
   type MemoryTab,
   type NavTarget,
@@ -76,10 +79,11 @@ export function App({
     document.documentElement.dataset.theme = prefs.theme;
   }, [prefs.theme]);
 
-  /** 统一跳转：一级页 + 可选二级页签；不传页签时落到该页第一个页签。 */
+  /** 统一跳转：经展示开关收敛目标，避免落到已关闭入口。 */
   function navigate(target: NavTarget): void {
-    setView(target.view);
-    setTab(target.tab ?? defaultTab(target.view) ?? null);
+    const safe = sanitizeNavTarget(target);
+    setView(safe.view);
+    setTab(safe.tab ?? defaultTab(safe.view) ?? null);
   }
 
   /** 侧栏切换一级页，页签回到默认值。 */
@@ -445,8 +449,15 @@ export function App({
   const memoryTab: MemoryTab = tab === "companion" ? "companion" : "memories";
   const runtimeTab: RuntimeTab =
     tab === "software" || tab === "logs" ? tab : "collector";
+  const systemTabs = visibleSystemTabs();
   const systemTab: SystemTab =
-    tab === "usage" || tab === "data" || tab === "doctor" ? tab : "settings";
+    tab === "usage" && UI_FEATURE_FLAGS.showUsageTab
+      ? "usage"
+      : tab === "data" && UI_FEATURE_FLAGS.showDataTab
+        ? "data"
+        : tab === "doctor" && UI_FEATURE_FLAGS.showDoctorTab
+          ? "doctor"
+          : "settings";
 
   const personaName = persona?.name?.trim() || "大肥鱼";
 
@@ -528,7 +539,8 @@ export function App({
           />
         ) : null}
 
-        {snapshot.storageHealth?.status === "warn" ? (
+        {UI_FEATURE_FLAGS.showDataTab &&
+        snapshot.storageHealth?.status === "warn" ? (
           <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-desk-amber/35 bg-desk-amber-soft px-5 py-1.5 text-[11.5px] text-desk-amber">
             <span>
               <strong className="font-semibold">容量提醒</strong> ·{" "}
@@ -575,7 +587,7 @@ export function App({
               : "min-h-0 min-w-0 flex-1 overflow-auto px-5 py-4 max-[760px]:px-3 max-[760px]:py-3"
           }
         >
-          {view === "overview" ? (
+          {UI_FEATURE_FLAGS.showOverviewView && view === "overview" ? (
             <OverviewView
               orders={orders}
               stats={stats}
@@ -648,6 +660,7 @@ export function App({
               onResumeExecution={() => void handleResume()}
               capabilities={snapshot.capabilities}
               capabilitiesLoading={snapshot.capabilitiesLoading}
+              streamingReply={snapshot.streamingReply}
               prefs={prefs}
               prefsStore={prefsStore}
               onOpenAvatarModal={() => setAvatarModalOpen(true)}
@@ -675,7 +688,7 @@ export function App({
             />
           ) : null}
 
-          {view === "automation" ? (
+          {UI_FEATURE_FLAGS.showAutomationView && view === "automation" ? (
             <section className="flex min-h-full flex-col">
               <SectionTabs
                 label="自动化分区"
@@ -742,7 +755,7 @@ export function App({
             </section>
           ) : null}
 
-          {view === "runtime" ? (
+          {UI_FEATURE_FLAGS.showRuntimeView && view === "runtime" ? (
             <section className="flex min-h-full flex-col">
               <SectionTabs
                 label="运行分区"
@@ -769,21 +782,29 @@ export function App({
 
           {view === "system" ? (
             <section className="flex min-h-full flex-col">
-              <SectionTabs
-                label="系统分区"
-                items={SUB_TABS.system ?? []}
-                value={systemTab}
-                onChange={setTab}
-              />
+              {systemTabs.length > 1 ? (
+                <SectionTabs
+                  label="系统分区"
+                  items={systemTabs}
+                  value={systemTab}
+                  onChange={setTab}
+                />
+              ) : null}
               {systemTab === "settings" ? (
                 <SettingsView
-                  onOpenAgents={() =>
-                    navigate({ view: "automation", tab: "agents" })
+                  onOpenAgents={
+                    UI_FEATURE_FLAGS.showAutomationView
+                      ? () => navigate({ view: "automation", tab: "agents" })
+                      : undefined
                   }
                   onOpenOnboarding={() => void openOnboarding()}
-                  onOpenDoctor={() => setTab("doctor")}
+                  onOpenDoctor={
+                    UI_FEATURE_FLAGS.showDoctorTab
+                      ? () => setTab("doctor")
+                      : undefined
+                  }
                 />
-              ) : systemTab === "usage" ? (
+              ) : systemTab === "usage" && UI_FEATURE_FLAGS.showUsageTab ? (
                 <UsageView
                   usage={snapshot.usage}
                   onRefresh={() => store.refreshUsage()}
@@ -791,7 +812,7 @@ export function App({
                   getPricing={() => store.getUsagePricing()}
                   updatePricing={(input) => store.updateUsagePricing(input)}
                 />
-              ) : systemTab === "data" ? (
+              ) : systemTab === "data" && UI_FEATURE_FLAGS.showDataTab ? (
                 <DataView
                   createBackup={(outputPath, passphrase) =>
                     store.createBackup(outputPath, passphrase)
@@ -810,9 +831,9 @@ export function App({
                   onRefreshStorageHealth={() => store.refreshStorageHealth()}
                   onClearFactLogs={(ids) => store.clearFactLogs(ids)}
                 />
-              ) : (
+              ) : UI_FEATURE_FLAGS.showDoctorTab ? (
                 <DoctorView doctor={snapshot.doctor} actions={doctorActions} />
-              )}
+              ) : null}
             </section>
           ) : null}
         </main>

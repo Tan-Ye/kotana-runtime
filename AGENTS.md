@@ -18,7 +18,7 @@ Kotana 是一个本地优先、模型解耦、有长期记忆和人格的个人�
 app/                   Kotana Runtime 核心（骨架拼接、CLI 共享消息处理、SDK、值班台接口层）
 launcher/              轻量 Rust 启动器（纯 Win32 托盘、本机控制 API、便携包）
 packages/              Workspace 领域库（persistent-memory、companion-presence、usage-metering、watch-dispatch、data-backup、runtime-doctor）
-tools/                 被 Kotana 调用的独立工具（agent-desktop、agent-scanner、behavior-collector、butler、host-actions、software-scanner、task-analyzer）
+tools/                 被 Kotana 调用的独立工具（agent-scanner、behavior-collector、butler、host-actions、software-scanner、task-analyzer）
 surfaces/              对外表达出口（web-console、qq-channel、kotana-pet）
 docs/                  工具 API 暴露规范
 ```
@@ -127,7 +127,8 @@ NODE_OPTIONS="--require <仓库绝对路径>/app/.kotana-dev/scripts/vitest-sand
 - RuntimeCommand（memory.create/update/archive）与命令执行服务
 - SessionService、ModeTaskService、RunLogger 与本地 JSONL 日志
 - StewardService + DshHeadlessExecutor / AgentCliExecutor 端到端派活与验收
-- `/task` 先分流：打开浏览器/URL 交给 host-actions 直接执行；裸的「打开 <具名软件>」先查可调用软件名单，不在名单里直接拒绝，不派给 agent；其余任务按能力路由——简单确定动作由 Kotana 自己做，代码开发给 dsh，文档处理给豆包，桌面 GUI 由 Kotana 经 agent-desktop 执行；删除、支付、向第三方发消息、修改系统设置、安装卸载、关机重启等动作直接阻断，不进入审批；没有执行者具备能力时明确拒绝，不退回 dsh
+- 顺手动作：打开浏览器/URL、启动已登记软件这类低风险短指令不是任务——普通输入与 `/task` 都先经 `DispatchService.runQuickAction` 直接交给 host-actions 执行，不做模型意图/风险分类、不建工单、不写派活记录、不走审批（风险词表仍在规划时先判定）；`/task --background` 与自动派单里的同类动作仍记工单但同样不审批
+- `/task` 先分流：打开浏览器/URL 交给 host-actions 直接执行；裸的「打开 <具名软件>」先查可调用软件名单，不在名单里直接拒绝，不派给 agent；其余任务按能力路由——简单确定动作由 Kotana 自己做，代码开发给 dsh，文档处理给豆包；删除、支付、向第三方发消息、修改系统设置、安装卸载、关机重启等动作直接阻断，不进入审批；没有执行者具备能力（含当前未内置的桌面 GUI 操作）时明确拒绝，不退回 dsh
 - CollectorProcess、ButlerInsight 以工具适配器方式接入
 - QQ 私聊通道（独立 qq-channel 工具进程，入站幂等、出站合并）
 - QQ 私聊与 CLI 共用同一套输入处理：普通聊天与 `/help`、`/session`、`/sessions`、`/new`、`/close`、`/memory`、`/analyze`、`/tools`、`/agents`（列表与岗位）、`/task` 行为一致，默认共用长期聊天会话；QQ 绑定、`/qq`、`/web`、`/exit` 与 `/agents test` 的终端确认仍只在 CLI
@@ -138,9 +139,7 @@ NODE_OPTIONS="--require <仓库绝对路径>/app/.kotana-dev/scripts/vitest-sand
 - FileAgentRoleStore：按 agent id 保存工作岗位到本地 JSON（CLI `/agents role`）
 - TaskAnalyzer：分析派活任务文本，输出任务类型、复杂度、建议岗位与验收建议（CLI `/analyze`）
 - CLI 顶层入口与流式输出
-- 桌面操作：普通输入由模型判断是否需要观察或操作本机界面，命中后通过私有 agent-desktop 执行；
-  MCP stdio 优先、CLI 回退，
-  只暴露 9 个白名单工具，写操作逐次确认，确认方式与通道一致
+- 桌面操作：已取消内置 `agent-desktop` 及其自执行桌面操作链路，留待具备桌面操作能力的外部执行者通过能力路由接入；当前桌面 GUI 请求会被能力路由明确拒绝，不退回 dsh
 - PetRuntime：管理自研轻量桌宠 `surfaces/kotana-pet`（纯 Rust + Win32 分层窗口 + `vp9dec` 实时 VP9-alpha 解码，零 WebView2 / 单进程），遵循 `docs/TOOLS_API.md` 进程型契约（显式传入 `--runtime-dir` 与 `--skins-dir`、无业务落盘，业务偏好由宿主持久化到 `<dataDir>/pet.json`），动态扫描多模型形象皮肤包（默认全量抽取 `deepseek`，预留 `claude`/`gemini`/`gpt` 扩展），支持「宿主命令下发 + 事件流监听（含原生多级右键菜单与 `custom` 事件通道）」、Per-Monitor DPI V2 双线性高清渲染、GDI+ 抗锯齿气泡以及阶段 5 玩法（桌面散步、定时睡眠、点戳/连击与拖拽惯性物理反馈），不再依赖 `dsh-pet` Electron 壳或 WebView2
 - SDK 稳定门面、LocalKotanaTransport
 - `web-console` 独立值班台工具（Tauri 壳 + React 页面，任务、记忆、日志、采集、软件、对话历史与发送）
@@ -154,7 +153,7 @@ NODE_OPTIONS="--require <仓库绝对路径>/app/.kotana-dev/scripts/vitest-sand
 - 没有 API Key 时 Runtime 仍正常启动；Provider 延迟到真正调用模型时才返回可读的配置错误
 - `launcher/` 轻量启动器：纯 Win32 托盘、单实例、设置与凭据管理、Runtime 启停；控制 API 写入 `<dataDir>/launcher/control.json`
 - 值班台设置中心：保存 Provider/模型/BaseUrl/API Key、启停与重启 Runtime、QQ 扫码绑定、桌宠开关；Provider 设置保存后由启动器自动重启 Runtime 并回到未完成的引导
-- 设置中心 Agents 页：复用 agent-scanner 展示 dsh/豆包/Claude Code/Antigravity/agent-desktop 的状态、版本、路径、能力与最近测试；提供私有目录安装（二次确认固定命令）、真实测试与指定已有路径；agent-desktop 只展示状态和版本，登录只给文字指引
+- 设置中心 Agents 页：复用 agent-scanner 展示 dsh/豆包/Claude Code/Antigravity 的状态、版本、路径、能力与最近测试；提供私有目录安装（二次确认固定命令）、真实测试与指定已有路径
 - 桌宠开关：设置中心分「本次运行」与「随 Kotana 启动」；前者只启停当前进程，后者把 `pet.autostart` 写入 `<dataDir>/config.json` 决定下次启动；旧的 `pet.enabled` 不再参与启动判断
 - 采集器控制：采集页可启动/停止、暂停/继续 BehaviorCollector，Runtime 通过控制接口调用采集器命令；采集状态每秒刷新，今日分析低频刷新
 - 值班台 `--no-tray`：由启动器管理时不创建托盘，关闭窗口只隐藏；再次打开值班台会聚焦已有窗口
@@ -163,7 +162,7 @@ NODE_OPTIONS="--require <仓库绝对路径>/app/.kotana-dev/scripts/vitest-sand
 
 ## 当前约束
 
-- 桌面能力由模型在普通输入中判断触发，与聊天、派活共用同一入口，不进入派活链路。agent-desktop 作为私有工具随包放在 `tools/agent-desktop/`，版本、平台与 sha256 锁定在根目录 `agent-desktop.source.json`；只使用这份官方 win-x64 release 副本，不再从全局 pnpm/npm 安装或 PATH 上寻找，开发环境需要换路径时用 `KOTANA_AGENT_DESKTOP_EXE` 显式覆盖。状态目录固定为 `<dataDir>/agent-desktop`，启动前按 agent-desktop 要求收紧 DACL；MCP 子进程首次桌面任务时懒启动，任务结束或 Runtime 退出时关闭。桌面快照、剪贴板和截图可能包含敏感信息，不写入常规日志，进入模型前只做脱敏和长度截断；写操作逐次确认：CLI 在终端答复，QQ 用下一条消息答复，能力一致。
+- 桌面 GUI 能力：已取消内置 `agent-desktop` 及其 MCP/CLI 自执行链路；保留 `packages/data-backup` 与 `packages/runtime-doctor` 对历史残留目录 `agent-desktop/` 与 `desktop-screenshots/` 的排除项，以及旧审批/派活记录的反序列化兼容。
 - 值班台定位为**分级权限的本地控制台**：业务历史数据默认只读，同时提供白名单内的控制与交互能力——记忆页可编辑、归档与真删除，陪伴设置可改人格与主动关心，成本与用量页可配置单价并导出，数据页可触发备份/恢复/清理，工单页可取消与重试，审批收件箱可跨入口批准/拒绝；对话页必须复用 CLI 共享消息处理；设置中心与采集页只通过 Tauri 壳的 `launcher_request` 访问启动器，不直接读写 `config.json` 或凭据。
 - 控制面与推送约定：本机控制面接口采用超时分级预算，`/status` 等高频状态读取应使用缓存状态，避免同步阻塞探测外部子进程；`WebConsoleProcess` 双向 stdio JSONL 管道预留主动推送事件帧，以替代多路 1 秒轮询。
 - 数据清理与预警：数据清理操作权留在值班台交由用户决定，但系统应对只增不减的 JSONL 事实日志（`dispatch-events`、`dispatch-steps`、`approvals`、`audit` 等）建立记录条数或磁盘占用阈值预警，超阈值时主动通知用户建议清理。
@@ -172,7 +171,7 @@ NODE_OPTIONS="--require <仓库绝对路径>/app/.kotana-dev/scripts/vitest-sand
 - 工具的运行数据统一放在当前环境的数据目录：采集器实例数据为 `<dataDir>/collector`（启动器下开发环境即仓库根 `.kotana-dev/collector`，正式环境即 `<installDir>/data/collector`），工具源码与可执行文件不放进数据目录。
 - 桌宠默认随 Kotana 启动；设置中心即时关闭只影响本次进程，不会阻止下次启动。启动失败仍让整个 Kotana 退出。被 Kotana 拉起的桌宠不再创建自己的系统托盘图标，托盘统一由 Kotana 管理。
 - 桌宠源码与素材分离：surfaces/kotana-pet 不随仓库提交上游素材，默认通过 surfaces/kotana-pet/scripts/sync-skins.mjs 将 hunmer/aboutme-pets 形象同步到 gitignore 的 surfaces/kotana-pet/skins-upstream/；无可用素材时不拉起桌宠进程。代码遵循本项目 MIT 许可，第三方形象素材仍受 CC BY-NC-SA 4.0 非商用限制，详见 NOTICE.md 与 surfaces/kotana-pet/README.md。
-- 能力分工与派活路由：简单确定性动作（打开/关闭软件、跑简单命令行等）可由 Kotana 自己做；复杂任务（代码编辑、办公文档处理等）全部交由其他 agent（如 `dsh`、豆包等）执行，并按本机已安装软件与执行者能力动态调整；桌面 GUI 由 Kotana 经 agent-desktop 执行；向第三方发消息属于不可执行动作，不再作为能力声明。没有任何声明该能力且可真实调用的执行者时明确拒绝，不回退 dsh。岗位设置只用于展示，不再决定能力路由；软件清单随工单下发。真实调用目前覆盖 dsh、Claude Code、Antigravity、豆包。对于具有外部副作用或取消中的任务，在值班台发起重试前应进行二次确认。
+- 能力分工与派活路由：简单确定性动作（打开/关闭软件、跑简单命令行等）可由 Kotana 自己做；复杂任务（代码编辑、办公文档处理等）全部交由其他 agent（如 `dsh`、豆包等）执行，并按本机已安装软件与执行者能力动态调整；向第三方发消息属于不可执行动作，不再作为能力声明。桌面 GUI 操作不再内置，留待具备该能力的外部执行者承接。没有任何声明该能力且可真实调用的执行者时明确拒绝，不回退 dsh。岗位设置只用于展示，不再决定能力路由；软件清单随工单下发。真实调用目前覆盖 dsh、Claude Code、Antigravity、豆包。对于具有外部副作用或取消中的任务，在值班台发起重试前应进行二次确认。
 - dsh `0.2.2-rc.1` 不提供终止会话/任务的 API：`dsh headless` 一次只跑一个任务且没有控制通道，SDK/JSON-RPC 文档也明确没有 cancel 或 session-close。现有 `/stop`、值班台急停与 QQ 急停只能通过 `AbortSignal → DshHeadlessExecutor.onAbort → killTree` 结束 Kotana 自己拉起的 dsh 子进程树；不属于该进程的 dsh 会话无法从 Kotana 侧停止，只能由用户手动停止。
 - 连接测试只验证命令或服务可达，不发起模型对话；真实调用只发生在 `/agents test <id>`，执行前必须在 CLI 确认，不能自动触发。Antigravity 的 `agentapi new-conversation` 是否返回文本取决于客户端版本；Gemini 桌面版只展示，不可通过 CLI 调用。
 - `/tools` 默认只展示可调用软件，`--include-uncallable` 展示目录内的不可调用软件，`--all` 追加注册表里未收录的其他已安装程序（只给名称、版本、发布者、路径，不编造功能）；注册表只用于定位已配置 GUI 软件的安装目录，不受扫描盘限制；扫描盘控制额外的文件系统搜索，默认系统盘；未安装软件只给替代方案，不自动安装。

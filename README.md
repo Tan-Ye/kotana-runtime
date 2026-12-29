@@ -22,11 +22,10 @@ Kotana 把「长期陪伴」和「可控派活」合在同一套本地运行时�
 app/                        Kotana Runtime 核心与 CLI（骨架拼接、消息处理、SDK、值班台接口层）
 launcher/                   轻量启动器（Rust + 纯 Win32 托盘，管理 Runtime、设置、凭据与便携包）
 packages/                   Workspace 领域库（persistent-memory、companion-presence、usage-metering、watch-dispatch、data-backup、runtime-doctor）
-tools/                      被 Kotana 调用的独立工具（agent-desktop、agent-scanner、behavior-collector、butler、host-actions、software-scanner、task-analyzer）
+tools/                      被 Kotana 调用的独立工具（agent-scanner、behavior-collector、butler、host-actions、software-scanner、task-analyzer）
 surfaces/                   对外表达出口（web-console、qq-channel、dsh-pet-main[按 pet.source.json 拉取，不入库]）
 docs/                       设计文档、审计记录与工具 API 暴露规范
 pet.source.json             桌宠源码固定仓库与 tag
-agent-desktop.source.json   agent-desktop 的固定版本、平台与 sha256
 ```
 
 - `app/` 只负责骨架拼接：解析配置、构造端口与适配器、组装应用服务、管理生命周期，并提供 CLI、SDK 与值班台接口层；采集、分析、扫描、QQ 传输与领域库实现均不并入核心。
@@ -35,7 +34,6 @@ agent-desktop.source.json   agent-desktop 的固定版本、平台与 sha256
 - `packages/` 存放本地 Workspace 领域包（`persistent-memory`、`companion-presence`、`usage-metering`、`watch-dispatch`、`data-backup`、`runtime-doctor`），`app/` 通过 workspace 依赖直接使用。
 - `surfaces/dsh-pet-main/` 是桌宠 Electron 源码；桌宠是 Kotana 的桌面表达出口，可在值班台设置中心开关，并由启动器托盘统一管理（被 Kotana 拉起时不再创建第二个托盘图标）。构建产物暂存到 `app/resources/pet`，源码与产物均不入库，Git 中只保留 `pet.source.json`。
 - `tools/` 下的独立工具与 `surfaces/qq-channel/` 均由 `app/` 按 [工具 API 暴露规范](docs/TOOLS_API.md) 接入。工具不拥有数据目录、程序路径或端口的默认值，由 `app/` 显式传入。
-- `tools/agent-desktop/` 是 Kotana 的私有内置工具，只使用 `agent-desktop.source.json` 锁定的官方 win-x64 release 二进制；不读取全局 pnpm/npm 安装，换机器后由仓库内副本直接运行。
 - 根目录 `package.json` 只做 workspace 脚本转发；也可以直接进入 `app/` 执行同样的 pnpm 命令。
 
 ## 快速开始
@@ -85,7 +83,7 @@ pnpm launcher:build
 pnpm pack:portable          # 输出 dist-portable/
 ```
 
-产物布局：`node.exe + kotana-launcher.exe + app/ + pet/ + tools/ + web-console/ + data/ + portable-manifest.json`。打包脚本会校验 `tools/agent-desktop` 的 SHA-256、各包版本一致性并生成固定文件清单；启动器在生产便携包拉起 Runtime 前再次校验清单，任何缺失、篡改或路径逃逸都会拒绝启动（`data/` 为可变运行数据，不纳入清单）。
+产物布局：`node.exe + kotana-launcher.exe + app/ + pet/ + tools/ + web-console/ + data/ + portable-manifest.json`。打包脚本会校验各包版本一致性并生成固定文件清单；启动器在生产便携包拉起 Runtime 前再次校验清单，任何缺失、篡改或路径逃逸都会拒绝启动（`data/` 为可变运行数据，不纳入清单）。
 
 ### 便携包全新目录安装
 
@@ -181,7 +179,7 @@ Provider 的非敏感设置也可写在 `<dataDir>/config.json`（`provider`、`
 - [领域库目录总览](packages/README.md)
 - [表达出口目录总览](surfaces/README.md)
 - [文档目录索引](docs/README.md)
-- 子项目定位：[app](app/README.md)、[launcher](launcher/README.md)、[web-console](surfaces/web-console/README.md)、[qq-channel](surfaces/qq-channel/README.md)、[agent-desktop](tools/agent-desktop/README.md)、[agent-scanner](tools/agent-scanner/README.md)、[behavior-collector](tools/behavior-collector/README.md)、[butler](tools/butler/README.md)、[host-actions](tools/host-actions/README.md)、[software-scanner](tools/software-scanner/README.md)、[task-analyzer](tools/task-analyzer/README.md)、[persistent-memory](packages/persistent-memory/README.md)、[companion-presence](packages/companion-presence/README.md)、[usage-metering](packages/usage-metering/README.md)、[watch-dispatch](packages/watch-dispatch/README.md)、[data-backup](packages/data-backup/README.md)、[runtime-doctor](packages/runtime-doctor/README.md)
+- 子项目定位：[app](app/README.md)、[launcher](launcher/README.md)、[web-console](surfaces/web-console/README.md)、[qq-channel](surfaces/qq-channel/README.md)、[agent-scanner](tools/agent-scanner/README.md)、[behavior-collector](tools/behavior-collector/README.md)、[butler](tools/butler/README.md)、[host-actions](tools/host-actions/README.md)、[software-scanner](tools/software-scanner/README.md)、[task-analyzer](tools/task-analyzer/README.md)、[persistent-memory](packages/persistent-memory/README.md)、[companion-presence](packages/companion-presence/README.md)、[usage-metering](packages/usage-metering/README.md)、[watch-dispatch](packages/watch-dispatch/README.md)、[data-backup](packages/data-backup/README.md)、[runtime-doctor](packages/runtime-doctor/README.md)
 
 ## 许可
 

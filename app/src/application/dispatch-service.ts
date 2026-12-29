@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import type { AgentEvent } from "../ports/agent-executor.js";
 import type {
+  HostAction,
   HostActionExecutor,
   HostActionResult,
 } from "../ports/host-action-executor.js";
@@ -26,7 +27,6 @@ import {
 } from "./risk-assessment-service.js";
 import {
   approvalRequiredError,
-  desktopExecutorUnavailableError,
   executionFailedError,
   executionTimeoutError,
   noCapableExecutorError,
@@ -37,16 +37,16 @@ import { sanitizeStepText } from "./step-sanitizer.js";
 import type { TaskResultNotification } from "./task-result-notifier.js";
 import {
   planDispatch,
+  type AppLaunchPlan,
   type BlockedActionPlan,
-  type DesktopTaskPlan,
+  type DirectActionPlan,
   type DispatchPlan,
 } from "../message/dispatch-planner.js";
 import {
   DispatchRefusalError,
   type DispatchPreparation,
 } from "../message/dispatch-preparation.js";
-import type { DesktopTaskOutcome, DesktopActionEvent } from "./desktop-task-service.js";
-import { buildHostActionPreview, type ActionPreview } from "../domain/action-preview.js";
+import { buildHostActionPreview } from "../domain/action-preview.js";
 import {
   ExecutionPausedError,
 } from "../domain/execution-control.js";
@@ -70,30 +70,6 @@ export type AppLaunchResolution =
   | { readonly ok: true; readonly target: AppLaunchTarget }
   | { readonly ok: false; readonly reason: string };
 
-/** 桌面任务的写操作审批输入。 */
-export interface DesktopWriteApprovalRequest {
-  /** 桌面任务运行 ID；审批必须绑定到这次运行。 */
-  readonly taskId: string;
-  readonly tool: string;
-  readonly arguments: Readonly<Record<string, unknown>>;
-  /** 将要执行的具体内容；审批提示必须据此展示。 */
-  readonly preview?: ActionPreview;
-}
-
-/** 一次桌面任务的执行输入。 */
-export interface DesktopTaskRunInput {
-  readonly text: string;
-  /** 是否有渠道可以完成写操作确认。 */
-  readonly allowWrites: boolean;
-  readonly approve?: (
-    input: DesktopWriteApprovalRequest,
-  ) => Promise<boolean>;
-  /** 动作生命周期回调；用于把实际执行的动作写进步骤。 */
-  readonly onAction?: (event: DesktopActionEvent) => void;
-  readonly notify?: (text: string) => void;
-  readonly signal?: AbortSignal;
-}
-
 /** 派活记录/步骤/报告变更事件（供值班台事件推送合并刷新）。 */
 export interface DispatchChangeEvent {
   readonly dispatchId?: string;
@@ -107,15 +83,11 @@ export interface DispatchServiceOptions {
   readonly hostActions: HostActionExecutor;
   readonly steward: StewardService;
   readonly journal: DispatchRecordStore;
-  /** 把任务准备成 agent 工单或桌面任务；只有非直接动作才会调用。 */
+  /** 把任务准备成 agent 工单；只有非直接动作才会调用。 */
   readonly prepareAgentJob: (
     text: string,
     notify: (text: string) => void,
   ) => Promise<DispatchPreparation>;
-  /** 执行 Kotana 自己的桌面任务；未提供时桌面任务直接失败。 */
-  readonly runDesktopTask?: (
-    input: DesktopTaskRunInput,
-  ) => Promise<DesktopTaskOutcome>;
   /** 派活时下属的工作目录。 */
   readonly cwd: string;
   /** 被风险策略阻断的操作审计；未提供时不落盘，但阻断仍然生效。 */
@@ -160,10 +132,6 @@ export interface DispatchRunHooks {
   readonly invokeModelRisk?: boolean;
   /** 消息入口已经完成风险判定时跳过重复判定，避免多一次模型调用。 */
   readonly riskAlreadyAssessed?: boolean;
-  /** 桌面写操作审批；未提供时桌面任务只做只读操作。 */
-  readonly approveDesktopWrite?: (
-    input: DesktopWriteApprovalRequest,
-  ) => Promise<boolean>;
 }
 
 /** 一次派活的运行状态；blocked 不落派活记录，也不算失败任务。 */
@@ -176,7 +144,6 @@ export interface DispatchRunOutcome {
   readonly status: DispatchRunStatus;
   readonly preparation?: DispatchPreparation;
   readonly host?: HostActionResult;
-  readonly desktop?: DesktopTaskOutcome;
   readonly report?: StewardReport;
   /** 被风险策略直接阻断时的判定结果。 */
   readonly blocked?: BlockedActionDecision;
@@ -217,6 +184,20 @@ interface DispatchEventInput {
 export interface DispatchHandle {
   readonly id: string;
   readonly plan: DispatchPlan;
+}
+
+/**
+ * 顺手动作的结果。
+ *
+ * 打开网址、打开浏览器、启动已登记软件这类低风险确定动作不是任务：
+ * 不生成工单、不写派活记录、不走审批，只把宿主机执行结果带回给调用方。
+ */
+export interface QuickActionOutcome {
+  readonly plan: DirectActionPlan | AppLaunchPlan;
+  readonly status: "completed" | "failed";
+  readonly host?: HostActionResult;
+  /** 失败原因；成功时省略。 */
+  readonly error?: string;
 }
 
 /** 结束状态。 */
@@ -263,7 +244,6 @@ export class DispatchService {
   private readonly steward: StewardService;
   private readonly journal: DispatchRecordStore;
   private readonly prepareAgentJob: DispatchServiceOptions["prepareAgentJob"];
-  private readonly runDesktopTask: DispatchServiceOptions["runDesktopTask"];
   private readonly cwd: string;
   private readonly riskAssessment: RiskAssessmentService;
   private readonly now: () => string;
@@ -291,7 +271,6 @@ export class DispatchService {
     this.steward = options.steward;
     this.journal = options.journal;
     this.prepareAgentJob = options.prepareAgentJob;
-    this.runDesktopTask = options.runDesktopTask;
     this.cwd = options.cwd;
     this.now = options.now ?? (() => new Date().toISOString());
     this.generateId =
@@ -407,6 +386,65 @@ export class DispatchService {
         this.onError(error);
       }
     }
+  }
+
+  /**
+   * 尝试把输入当作顺手动作直接执行。
+   *
+   * 只有规则规划为「直接动作 / 具名软件启动」的短指令才会执行，其余返回
+   * null，由调用方继续走聊天或派活。风险词表已在 planDispatch 里先行判定；
+   * 顺手动作只打开东西，不删除、不改设置、不对外发消息，因此不进审批，
+   * 也不写派活记录。急停期间与派活一样拒绝执行。
+   */
+  async runQuickAction(
+    text: string,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<QuickActionOutcome | null> {
+    const plan = planDispatch(text);
+
+    if (plan.kind !== "direct-action" && plan.kind !== "app-launch") {
+      return null;
+    }
+
+    this.assertAccepting();
+    let action: HostAction;
+
+    if (plan.kind === "app-launch") {
+      const resolved =
+        this.resolveAppLaunch === undefined
+          ? {
+              ok: false as const,
+              reason: `当前没有可用的软件清单，无法确认「${plan.target}」是否可启动。`,
+            }
+          : await this.resolveAppLaunch(plan.target);
+
+      if (!resolved.ok) {
+        return { plan, status: "failed", error: resolved.reason };
+      }
+
+      action = {
+        action: "app.launch",
+        target: resolved.target.id,
+        path: resolved.target.path,
+        risk: "low",
+      };
+    } else {
+      action = plan.action;
+    }
+
+    const host = await this.hostActions.run(
+      action,
+      options.signal === undefined ? {} : { signal: options.signal },
+    );
+
+    return host.ok
+      ? { plan, status: "completed", host }
+      : {
+          plan,
+          status: "failed",
+          host,
+          error: host.error?.message ?? "执行失败",
+        };
   }
 
   /** 前台执行一条任务，返回结果；失败收敛成 status，不向调用方抛异常。 */
@@ -778,8 +816,6 @@ export class DispatchService {
         outcome = await this.executeDirectAction(id, plan, text, hooks, executionController);
       } else if (plan.kind === "app-launch") {
         outcome = await this.executeAppLaunch(id, plan, text, hooks, executionController);
-      } else if (plan.kind === "desktop-task") {
-        outcome = await this.executeDesktopTask(id, plan, text, hooks, executionController);
       } else {
         outcome = await this.executeAgentJob(id, plan, text, hooks, executionController);
       }
@@ -879,39 +915,6 @@ export class DispatchService {
     };
   }
 
-  /**
-   * 对外动作的确认：有交互渠道时展示目标与地址，用户放行后才执行。
-   *
-   * 没有确认回调的场景（无头自动化）保持原有行为，预览仍写入步骤供回看。
-   */
-  private async approveHostAction(
-    id: string,
-    preview: ActionPreview,
-    action: {
-      readonly action: string;
-      readonly target?: string;
-      readonly path?: string;
-    },
-    hooks: DispatchRunHooks,
-  ): Promise<boolean> {
-    const approve = hooks.approveDesktopWrite;
-
-    if (approve === undefined) {
-      return true;
-    }
-
-    return approve({
-      taskId: id,
-      tool: preview.action,
-      arguments: {
-        target: action.target,
-        ...(action.path === undefined ? {} : { path: action.path }),
-        ...(preview.address === undefined ? {} : { address: preview.address }),
-      },
-      preview,
-    });
-  }
-
   /** 判断任务是否已经收到取消请求；用于阻止取消竞态下启动新的外部副作用。 */
   private async shouldStopBeforeExecution(id: string): Promise<boolean> {
     if (this.runs.get(id)?.cancelRequested === true) return true;
@@ -957,22 +960,7 @@ export class DispatchService {
       return this.cancelledOutcome(id, plan, text);
     }
 
-    // 有交互渠道时，对外动作必须先让用户看到目标与地址再执行。
-    if (!(await this.approveHostAction(id, preview, plan.action, hooks))) {
-      await this.recordStep(id, {
-        kind: "status",
-        title: "用户拒绝执行",
-        detail: preview.detail,
-      });
-      const persisted = await this.append({
-        id,
-        status: "cancelled",
-        text,
-        plan,
-        message: "用户拒绝执行",
-      });
-      return { id, plan, status: persisted, error: "用户拒绝执行" };
-    }
+    // 打开浏览器/网址是低风险确定动作，不进审批；风险词表已在规划前判定。
 
     const host = await this.hostActions.run(plan.action, {
       signal: controller.signal,
@@ -1071,21 +1059,7 @@ export class DispatchService {
       return this.cancelledOutcome(id, plan, text);
     }
 
-    if (!(await this.approveHostAction(id, preview, launchAction, hooks))) {
-      await this.recordStep(id, {
-        kind: "status",
-        title: "用户拒绝执行",
-        detail: preview.detail,
-      });
-      const rejected = await this.append({
-        id,
-        status: "cancelled",
-        text,
-        plan,
-        message: "用户拒绝执行",
-      });
-      return { id, plan, status: rejected, error: "用户拒绝执行" };
-    }
+    // 启动已登记软件是低风险确定动作，不进审批；名单外的软件在上面已拒绝。
 
     const host = await this.hostActions.run(
       launchAction,
@@ -1127,146 +1101,6 @@ export class DispatchService {
     };
   }
 
-  /**
-   * Kotana 自己的桌面任务。
-   *
-   * 只经 agent-desktop 的白名单结构化工具执行，不接受 shell 字符串；
-   * 写操作是否放行由渠道是否提供审批回调决定。
-   */
-  private async executeDesktopTask(
-    id: string,
-    plan: DesktopTaskPlan,
-    text: string,
-    hooks: DispatchRunHooks,
-    controller: AbortController,
-  ): Promise<DispatchRunOutcome> {
-    // 防御性重复判定：即使规划阶段漏掉，也不创建派活记录或询问审批。
-    const blocked = assessBlockedAction(text);
-
-    if (blocked !== null) {
-      await this.riskAssessment.record(
-        text,
-        blocked,
-        "rule",
-        hooks.channel ?? "unknown",
-      );
-      return { id, plan, status: "blocked", blocked };
-    }
-
-    if (this.runDesktopTask === undefined) {
-      const message = "桌面工具还没准备好，Kotana 暂时无法自己执行桌面任务。";
-      const actionable = desktopExecutorUnavailableError();
-      const persistedStatus = await this.append({
-        id,
-        status: "failed",
-        text,
-        plan,
-        message,
-        error: actionable,
-      });
-      return {
-        id,
-        plan,
-        status: persistedStatus,
-        ...(persistedStatus === "failed"
-          ? { error: message, actionableError: actionable }
-          : {}),
-      };
-    }
-
-    await this.append({ id, status: "dispatched", text, plan });
-    await this.append({ id, status: "running", text, plan });
-    await this.recordStep(id, {
-      kind: "status",
-      title: `开始处理桌面任务：${plan.capability === "im.send" ? "发送消息" : "桌面操作"}`,
-    });
-
-    hooks.notify?.(
-      `Kotana 正在通过内置桌面工具 agent-desktop 执行「${plan.capability === "im.send" ? "发送消息" : "桌面操作"}」。\n`,
-    );
-
-    if (await this.shouldStopBeforeExecution(id)) {
-      return this.cancelledOutcome(id, plan, text);
-    }
-    const allowWrites = hooks.approveDesktopWrite !== undefined;
-    // 把每个桌面动作（含预览）顺序写入步骤，任务结束后可回看实际做了什么。
-    let actionChain: Promise<void> = Promise.resolve();
-    const onAction = (event: DesktopActionEvent): void => {
-      actionChain = actionChain.then(async () => {
-        if (event.phase === "start") {
-          await this.recordStep(id, {
-            kind: "tool_call",
-            title: event.preview.summary,
-            detail: event.preview.detail,
-          });
-          return;
-        }
-
-        if (event.phase === "done") {
-          await this.recordStep(id, {
-            kind: "tool_result",
-            title: `已完成：${event.preview.summary}`,
-            detail: event.preview.detail,
-          });
-          return;
-        }
-
-        await this.recordStep(id, {
-          kind: "status",
-          title: `失败：${event.preview.summary}`,
-          detail:
-            event.errorCode === undefined
-              ? event.preview.detail
-              : `${event.preview.detail}\n错误：${event.errorCode}`,
-        });
-      });
-    };
-    const outcome = await this.runDesktopTask({
-      text,
-      allowWrites,
-      ...(hooks.approveDesktopWrite === undefined
-        ? {}
-        : { approve: hooks.approveDesktopWrite }),
-      ...(hooks.notify === undefined ? {} : { notify: hooks.notify }),
-      onAction,
-      signal: controller.signal,
-    });
-    await actionChain;
-    const status = desktopStatus(outcome);
-    const message =
-      outcome.status === "done" ? outcome.text : outcome.error ?? outcome.text;
-    const actionable =
-      status === "failed"
-        ? toActionableError(new Error(message), { dispatchId: id })
-        : undefined;
-
-    await this.recordStep(id, {
-      kind: status === "failed" ? "status" : "final",
-      title: status === "failed" ? "桌面任务失败" : "桌面任务结束",
-      detail: message,
-    });
-    const persistedStatus = await this.append({
-      id,
-      status,
-      text,
-      plan,
-      ...(outcome.status === "done"
-        ? { conclusion: outcome.text }
-        : { message: message.slice(0, 500) }),
-      ...(actionable === undefined ? {} : { error: actionable }),
-    });
-
-    return {
-      id,
-      plan,
-      status: persistedStatus,
-      desktop: outcome,
-      ...(persistedStatus === "failed" ? { error: message } : {}),
-      ...(persistedStatus === "failed" && actionable !== undefined
-        ? { actionableError: actionable }
-        : {}),
-    };
-  }
   /** agent 工单：先做派活准备，再把完整执行契约交给管家。 */
   private async executeAgentJob(
     id: string,
@@ -1308,22 +1142,6 @@ export class DispatchService {
 
       throw error;
     }
-    // 能力路由判定为 Kotana 自执行的桌面任务。
-    if (preparation.kind === "desktop") {
-      return this.executeDesktopTask(
-        id,
-        {
-          kind: "desktop-task",
-          prompt: text,
-          capability: preparation.capability,
-          risk: "medium",
-        },
-        text,
-        hooks,
-        controller,
-      );
-    }
-
     hooks.onAgentSelected?.(preparation);
 
     const contract = resolveContract(this.cwd, {
@@ -1662,21 +1480,6 @@ function reportStatus(outcome: StewardReport["outcome"]): DispatchRecordStatus {
     case "cancelled":
       return "cancelled";
     case "failed":
-      return "failed";
-  }
-}
-
-/** 桌面任务结束状态映射成派活状态。 */
-function desktopStatus(outcome: DesktopTaskOutcome): DispatchRecordStatus {
-  switch (outcome.status) {
-    case "done":
-      return "completed";
-    case "cancelled":
-      return "cancelled";
-    case "failed":
-    case "max-rounds":
-    case "blocked":
-      // blocked 已在进入桌面任务前处理；这里只做类型收敛，不会落成失败任务。
       return "failed";
   }
 }

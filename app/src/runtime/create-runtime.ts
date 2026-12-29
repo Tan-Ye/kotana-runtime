@@ -8,12 +8,6 @@ import { CapabilitiesService } from "./capabilities-service.js";
 import { TaskAnalyzer } from "../adapters/analysis/task-analyzer.js";
 import { SoftwareScanner } from "../adapters/software/software-scanner.js";
 import { HostActionsToolExecutor } from "../adapters/host/host-actions-executor.js";
-import { AgentDesktopCliExecutor } from "../adapters/desktop/agent-desktop-cli-executor.js";
-import {
-  AgentDesktopMcpExecutor,
-  FallbackDesktopToolExecutor,
-} from "../adapters/desktop/agent-desktop-mcp-executor.js";
-import { DesktopTaskService } from "../application/desktop-task-service.js";
 import { RiskAssessmentService } from "../application/risk-assessment-service.js";
 import { ModelRiskClassifier } from "../message/risk-classifier.js";
 import { FileDispatchRecordStore } from "../adapters/persistence/file-dispatch-record-store.js";
@@ -143,7 +137,6 @@ import type { Provider } from "../ports/provider.js";
 import type { AgentExecutor } from "../ports/agent-executor.js";
 import type { AgentRoleStore } from "../ports/agent-role-store.js";
 import type { HostActionExecutor } from "../ports/host-action-executor.js";
-import type { DesktopToolExecutor } from "../ports/desktop-tool-executor.js";
 import type { DispatchRecordStore } from "../ports/dispatch-record-store.js";
 import type { ActiveSessionStore } from "../ports/active-session-store.js";
 import type { ApprovalStore } from "../ports/approval-store.js";
@@ -233,8 +226,6 @@ export interface CreateRuntimeOptions {
   readonly softwareScanner?: SoftwareScanner;
   /** 宿主机动作执行器；未提供时使用独立工具 host-actions。 */
   readonly hostActionExecutor?: HostActionExecutor;
-  /** 桌面工具执行器；未提供时使用 agent-desktop 的 MCP + CLI 组合。 */
-  readonly desktopToolExecutor?: DesktopToolExecutor;
   /** 派活记录存储；未提供时写入 `<dataDir>/steward`。 */
   readonly dispatchRecordStore?: DispatchRecordStore;
   /** 目录监听与自动派单服务；未提供时按数据目录组装。 */
@@ -267,7 +258,7 @@ export interface CreateRuntimeOptions {
 export interface RuntimeComponents {
   /** 实际生效的运行时配置。 */
   readonly config: RuntimeConfig;
-  /** 独立工具的解析路径；设置中心 Agents 页用它定位内置 agent-desktop。 */
+  /** 独立工具的解析路径。 */
   readonly toolPaths: ToolPaths;
   /** 当前 Provider。 */
   readonly provider: Provider;
@@ -335,10 +326,6 @@ export interface RuntimeComponents {
   readonly softwareScanner: SoftwareScanner;
   /** 宿主机动作执行器：启动软件与打开 URL。 */
   readonly hostActionExecutor: HostActionExecutor;
-  /** 桌面工具执行器：agent-desktop 的 MCP + CLI 组合。 */
-  readonly desktopToolExecutor: DesktopToolExecutor;
-  /** 桌面任务：模型驱动的桌面观察与操作。 */
-  readonly desktopTaskService: DesktopTaskService;
   /** 派活编排：直接动作分流、agent 工单、记录与取消。 */
   readonly dispatchService: DispatchService;
   /** 目录监听与自动派单：规则、去重与触发记录。 */
@@ -610,8 +597,6 @@ export function createRuntime(
     messageIntentClassifier: tooling.messageIntentClassifier,
     softwareScanner: tooling.softwareScanner,
     hostActionExecutor: tooling.hostActionExecutor,
-    desktopToolExecutor: tooling.desktopToolExecutor,
-    desktopTaskService: execution.desktopTaskService,
     dispatchService: execution.dispatchService,
     watchService: execution.watchService,
     taskNotifier: companion.taskNotifier,
@@ -790,7 +775,6 @@ function assembleToolingAndCapabilities(input: {
       dataDir: config.dataDir,
       installDir: config.installDir,
       scanner: agentScanner,
-      agentDesktopExe: toolPaths.agentDesktopExe,
     });
   const capabilitiesService = new CapabilitiesService({
     agents: agentsService,
@@ -801,20 +785,6 @@ function assembleToolingAndCapabilities(input: {
   const hostActionExecutor =
     options.hostActionExecutor ??
     new HostActionsToolExecutor({ entryPath: toolPaths.hostActionsEntry });
-  // 桌面工具同样走独立工具：MCP 优先复用同一进程和快照状态，
-  // 传输层失败时回退到短命 CLI。两者都不在 Kotana 进程内操作 UI。
-  const desktopToolExecutor =
-    options.desktopToolExecutor ??
-    new FallbackDesktopToolExecutor({
-      primary: new AgentDesktopMcpExecutor({
-        exePath: toolPaths.agentDesktopExe,
-        stateDir: toolPaths.agentDesktopStateDir,
-      }),
-      fallback: new AgentDesktopCliExecutor({
-        exePath: toolPaths.agentDesktopExe,
-        stateDir: toolPaths.agentDesktopStateDir,
-      }),
-    });
 
   return {
     runtimePathEnv,
@@ -828,7 +798,6 @@ function assembleToolingAndCapabilities(input: {
     agentsService,
     capabilitiesService,
     hostActionExecutor,
-    desktopToolExecutor,
   };
 }
 
@@ -1008,17 +977,6 @@ function assembleSafetyAndExecution(input: {
       }),
       ...(now ? { now } : {}),
     });
-  // 桌面任务由模型在普通输入中判断触发，不进入派活链路。
-  const desktopTaskService = new DesktopTaskService({
-    provider,
-    executor: tooling.desktopToolExecutor,
-    runLogger,
-    blockedAudit: blockedActionAudit,
-    riskAssessment,
-    screenshotDir: path.join(dataDir, "desktop-screenshots"),
-    control: executionControlService,
-    ...(now ? { now } : {}),
-  });
   // 管家只负责派活和验收；工作目录显式给出，避免下属跑到别的地方。
   // dsh 用自己的流式执行器；Claude Code、Antigravity、豆包走 agent-scanner 的真实调用。
   // 所有执行器都显式注册；未注册的 agent 不会静默回退到 dsh。
@@ -1078,8 +1036,6 @@ function assembleSafetyAndExecution(input: {
         text,
         notify,
       ),
-    // 能力路由判定为 Kotana 自执行的桌面任务，统一走 agent-desktop 白名单工具。
-    runDesktopTask: (desktopInput) => desktopTaskService.run(desktopInput),
     resolveAppLaunch: (name) => resolveAppLaunch(tooling.softwareScanner, name),
     blockedAudit: blockedActionAudit,
     riskAssessment,
@@ -1151,7 +1107,6 @@ function assembleSafetyAndExecution(input: {
 
   return {
     executionControlService,
-    desktopTaskService,
     stewardService,
     approvalService,
     dispatchService,
@@ -1462,8 +1417,6 @@ function toWatchResult(outcome: DispatchRunOutcome): WatchDispatchResult {
     preparation !== undefined && preparation.kind === "agent"
       ? preparation
       : undefined;
-  const desktopCapability =
-    outcome.plan.kind === "desktop-task" ? outcome.plan.capability : undefined;
   const error = outcome.actionableError?.message ?? outcome.error;
   const message =
     outcome.status === "blocked" && outcome.blocked !== undefined
@@ -1485,9 +1438,6 @@ function toWatchResult(outcome: DispatchRunOutcome): WatchDispatchResult {
           capability: agent.capability,
           capabilityLabel: agent.capabilityLabel,
         }),
-    ...(agent === undefined && desktopCapability !== undefined
-      ? { capability: desktopCapability }
-      : {}),
     ...(message === undefined ? {} : { message }),
     ...(error === undefined ? {} : { error }),
   };

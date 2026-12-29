@@ -14,7 +14,7 @@ Kotana 是一个本地优先、模型解耦的个人管家运行时。
 - `surfaces/qq-channel/`：表达出口之一（QQ 外接进程），只负责连接、凭据、扫码、消息收发与主动推送 outbox，与 CLI 共用同一套消息处理。见 [qq-channel/README.md](../../surfaces/qq-channel/README.md)。
 - `surfaces/dsh-pet-main/`：表达出口之一（桌宠 Electron 源码），按根目录 `pet.source.json` 拉取，不入 Git。生产便携包模式下禁用其独立热更新，统一随 Kotana 整包升级。
 - 领域库（`packages/`）：`persistent-memory/`、`companion-presence/`、`usage-metering/`、`watch-dispatch/`、`data-backup/`、`runtime-doctor/`，作为纯 TS 库由 `app/` 装配使用。见 [packages/README.md](../../packages/README.md)。
-- 独立工具（`tools/`）：`agent-scanner/`、`software-scanner/`、`task-analyzer/`、`host-actions/`、`behavior-collector/`、`butler/`、`agent-desktop/`，遵守 [工具 API 暴露规范](../../docs/TOOLS_API.md)。见 [tools/README.md](../../tools/README.md)。
+- 独立工具（`tools/`）：`agent-scanner/`、`software-scanner/`、`task-analyzer/`、`host-actions/`、`behavior-collector/`、`butler/`，遵守 [工具 API 暴露规范](../../docs/TOOLS_API.md)。见 [tools/README.md](../../tools/README.md)。
 
 工具类的子项目都必须遵守仓库根目录的 [工具 API 暴露规范](../../docs/TOOLS_API.md)：基础配置显式传入，工具不自行发现数据目录或兄弟仓库路径。各子项目的负责与不负责范围以各自 README 为准。
 
@@ -23,7 +23,7 @@ Kotana 是一个本地优先、模型解耦的个人管家运行时。
 ```text
 src/domain         领域模型和领域规则（含不可执行动作风控策略）
 src/ports          核心端口和抽象接口
-src/application    应用服务（对话、派活、审批、记忆抽取、桌面任务、活动上下文等）
+src/application    应用服务（对话、派活、审批、记忆抽取、活动上下文等）
 src/message        消息流程层（意图分类、任务规划、能力路由、派活准备、模型风控分类）
 src/control-plane  控制面治理（白名单策略、确认机制、限流、脱敏与审计）
 src/adapters       文件存储、Provider、执行器与工具适配器等具体实现
@@ -54,8 +54,8 @@ runtime        → application/message/control-plane/ports/adapters/domain
 | --- | --- | --- |
 | 基础配置 | 解析环境变量、`config.json`、工具路径与数据目录 | 不解析基础配置，只使用已装配组件 |
 | 组件构造 | 选择 Provider、存储、执行器与工具适配器，构造应用服务 | 不构造组件，不启动进程 |
-| 输入接入 | 把 CLI / QQ / 值班台入口接到共享消息处理上 | 解析命令、判断聊天/任务/桌面、维护会话 |
-| 任务路由 | 只提供服务与执行器注册表 | `src/message/dispatch-planner.ts` 规划直接动作、软件启动、桌面任务或 agent 工单；`src/message/capability-routing.ts` 选择执行者或明确拒绝；`dispatch-service` / `steward-service` 编排与验收 |
+| 输入接入 | 把 CLI / QQ / 值班台入口接到共享消息处理上 | 解析命令、判断聊天/任务、维护会话 |
+| 任务路由 | 只提供服务与执行器注册表 | `src/message/dispatch-planner.ts` 规划直接动作、软件启动或 agent 工单；`src/message/capability-routing.ts` 选择执行者或明确拒绝；`dispatch-service` / `steward-service` 编排与验收 |
 | 失败处理 | 启动失败、配置非法、工具不可达时显式报错 | 把错误转成可读回复；不静默降级，不按渠道裁剪能力 |
 
 规则：
@@ -81,15 +81,15 @@ runtime        → application/message/control-plane/ports/adapters/domain
 
 ### 派活
 
-1. 输入先经过消息处理层：`/task`，或被 `src/message/message-intent.ts` 判为任务的普通输入，由 `src/message/dispatch-planner.ts` 规划成直接动作、具名软件启动、桌面任务或 agent 工单。
-2. `task-analyzer` 分析任务文字；`src/message/capability-routing.ts` 按能力选择执行者：简单确定性动作与桌面 GUI（经 `agent-desktop`）由 Kotana 自己做，代码开发优先 dsh，文档处理找豆包；向第三方发消息直接阻断，不再作为能力声明；没有执行者具备该能力时明确拒绝，不退回 dsh。
+1. 输入先经过消息处理层：`/task`，或被 `src/message/message-intent.ts` 判为任务的普通输入，由 `src/message/dispatch-planner.ts` 规划成直接动作、具名软件启动或 agent 工单。
+2. `task-analyzer` 分析任务文字；`src/message/capability-routing.ts` 按能力选择执行者：简单确定性动作由 Kotana 自己做，代码开发优先 dsh，文档处理找豆包；向第三方发消息直接阻断，不再作为能力声明；没有执行者具备该能力（含当前未内置的桌面 GUI 操作）时明确拒绝，不退回 dsh。
 3. 选中 agent 时，`src/message/dispatch-preparation.ts` 扫描本机 agent、读取岗位（仅用于展示，不再决定能力路由），并用 `software-scanner` 生成可用工具与替代方案清单写进工单。
-4. `dispatch-service` / `StewardService` 执行工单：dsh 走 `DshHeadlessExecutor`，Claude Code / Antigravity / 豆包走 `AgentCliExecutor`；桌面任务走 `DesktopTaskService`，直接动作走 `host-actions`。
+4. `dispatch-service` / `StewardService` 执行工单：dsh 走 `DshHeadlessExecutor`，Claude Code / Antigravity / 豆包走 `AgentCliExecutor`；直接动作走 `host-actions`。
 5. 执行者返回结果后，`StewardService` 验收并生成一句话汇报。
 
 ### 工具接入
 
-1. `createRuntime()` 统一解析独立工具路径与数据目录：环境变量优先，开发环境用仓库根 `tools/` 下的 `butler/`、`behavior-collector/`、`host-actions/`、`agent-desktop/`，正式环境用 `<installDir>/tools/…`；不再从运行数据目录 `<dataDir>/tools` 猜测。采集器实例数据属于运行数据，固定放在 `<dataDir>/collector`（启动器下开发环境即仓库根 `.kotana-dev/collector`，正式环境即 `<installDir>/data/collector`）。
+1. `createRuntime()` 统一解析独立工具路径与数据目录：环境变量优先，开发环境用仓库根 `tools/` 下的 `butler/`、`behavior-collector/`、`host-actions/`，正式环境用 `<installDir>/tools/…`；不再从运行数据目录 `<dataDir>/tools` 猜测。采集器实例数据属于运行数据，固定放在 `<dataDir>/collector`（启动器下开发环境即仓库根 `.kotana-dev/collector`，正式环境即 `<installDir>/data/collector`）。
 2. 适配器只在被调用时启动进程或加载库，不阻塞 Runtime 启动。
 3. QQ 通道由独立工具进程 `surfaces/qq-channel` 提供：Kotana 拉起子进程后通过 stdio JSONL 收发，连接、凭据、扫码与 outbox 都在工具内，Runtime 只保留 `ChannelRouter` 编排。
 4. 本机 agent 检测由 `agent-scanner` 提供：每次 `/agents` 起一次短命进程读取 JSON，不在 Runtime 内扫描 PATH；除 CLI 智能体和本地模型服务外，也会列出已安装的桌面客户端（仅展示、不可调用）。检测结果同时包含连接测试：CLI 执行版本或帮助命令，服务请求元数据接口，失败时返回错误与可能原因，不发起模型对话。`/agents test <id>` 会在用户确认后真实调用一次 dsh、Claude Code、Antigravity 或豆包，并展示输出、耗时与失败原因。

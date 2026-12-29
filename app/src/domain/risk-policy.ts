@@ -44,9 +44,13 @@ const MAX_MATCH_LENGTH = 80;
 const PURE_INFO_QUESTION =
   /(?:为什么|如何|怎么|什么是|在哪|原理|区别|意思)/u;
 
-/** 明确的请求执行语气：即使带「吗」「？」「能不能」，仍属于要动手的指令。 */
+/** 明确的请求执行语气：要求立刻动手时才按执行指令处理。 */
 const ACTION_REQUEST_PREFIX =
-  /(?:帮我|替我|给我|请|麻烦|能不能(?:帮我|替我)?|可不可以(?:帮我|替我)?|能否(?:帮我|替我)?|可以(?:帮我|替我))/u;
+  /(?:帮我|替我|给我|请|麻烦)/u;
+
+/** 假设、脑洞或能力探讨句（不含立刻执行祈使时视为聊天讨论，不阻断）。 */
+const CAPABILITY_OR_HYPOTHETICAL_QUESTION =
+  /(?:如果|假如|假设|要是|给你一个|给你个|你能否|你能自己|能否自己|能不能自己|可不可以自己|支不支持|有没有办法|能否|能不能|可不可以)/u;
 
 const PAST_NARRATION_PREFIX =
   /^(?:我|我们|他|她|它|他们|她们|昨天|今天|刚才|之前|上次|已经|曾经|刚刚)/u;
@@ -288,13 +292,13 @@ export function shouldInvokeModelRiskClassifier(text: string): boolean {
   return true;
 }
 
-/** 判断一句话是纯信息提问还是对已发生事情的回顾（礼貌的执行请求不放行）。 */
+/** 判断一句话是纯信息提问、假设/能力讨论还是对已发生事情的回顾。 */
 function isQuestionOrNarration(text: string): boolean {
   if (ACTION_REQUEST_PREFIX.test(text)) {
     return false;
   }
 
-  if (PURE_INFO_QUESTION.test(text)) {
+  if (PURE_INFO_QUESTION.test(text) || CAPABILITY_OR_HYPOTHETICAL_QUESTION.test(text)) {
     return true;
   }
 

@@ -83,6 +83,11 @@ export interface KotanaSnapshot {
   readonly doctor: SelfCheckResultView | null;
   /** JSONL 事实日志容量健康报告。 */
   readonly storageHealth: StorageHealthReport | null;
+  /** 当前流式生成中的回复片段；落盘并刷新会话后清空。 */
+  readonly streamingReply: {
+    readonly sessionId: string | null;
+    readonly text: string;
+  } | null;
   /** 自动派单变更序号；收到 watch.changed 推送时递增，驱动 WatchView 按需刷新。 */
   readonly watchRevision: number;
   readonly memories: readonly Memory[];
@@ -135,6 +140,7 @@ export class KotanaStore {
     usage: null,
     doctor: null,
     storageHealth: null,
+    streamingReply: null,
     watchRevision: 0,
     memories: [],
     refreshing: false,
@@ -157,6 +163,7 @@ export class KotanaStore {
   >();
   private approvalsLoading = false;
   private capabilitiesLoading = false;
+  private sendingMessage = false;
   private lastEventAtMs = 0;
   private sessionRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private dispatchRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -475,6 +482,29 @@ export class KotanaStore {
         this.set({ watchRevision: this.snapshot.watchRevision + 1 });
         break;
       }
+      case "chat.stream": {
+        const phase = payload["phase"];
+        const sessionId =
+          typeof payload["sessionId"] === "string" && payload["sessionId"].trim() !== ""
+            ? payload["sessionId"]
+            : null;
+        if (phase === "delta") {
+          const delta = payload["delta"];
+          if (typeof delta === "string" && delta.length > 0) {
+            const current = this.snapshot.streamingReply;
+            const sameSession = current !== null && current.sessionId === sessionId;
+            this.set({
+              streamingReply: {
+                sessionId,
+                text: sameSession ? current.text + delta : delta,
+              },
+            });
+          }
+        } else if (phase === "end" && !this.sendingMessage) {
+          this.set({ streamingReply: null });
+        }
+        break;
+      }
     }
   }
 
@@ -651,27 +681,37 @@ export class KotanaStore {
 
   /** 发送一条消息，并把共享消息链路写入的会话与派活记录重新读回来。 */
   async sendMessage(text: string): Promise<SendMessageResult> {
-    const result = await this.bridge.sendMessage(text);
-    const dispatchesRevision = ++this.dispatchesRevision;
-    const [sessions, dispatches, meta] = await Promise.all([
-      this.bridge.listSessions(),
-      this.bridge.listDispatches(40),
-      this.bridge.hydrate(),
-    ]);
-    this.set({
-      sessions,
-      ...(dispatchesRevision === this.dispatchesRevision ? { dispatches } : {}),
-      provider: meta.provider,
-      activeSessionId: meta.activeSessionId,
-    });
-    return {
-      reply: result.text,
-      dispatch: result.dispatch,
-      error: result.error ?? null,
-      memoryWritten: result.memoryWritten ?? [],
-      sessions,
-      activeSessionId: meta.activeSessionId,
-    };
+    this.sendingMessage = true;
+    this.set({ streamingReply: null });
+    try {
+      const result = await this.bridge.sendMessage(text);
+      const dispatchesRevision = ++this.dispatchesRevision;
+      const [sessions, dispatches, meta] = await Promise.all([
+        this.bridge.listSessions(),
+        this.bridge.listDispatches(40),
+        this.bridge.hydrate(),
+      ]);
+      this.set({
+        sessions,
+        streamingReply: null,
+        ...(dispatchesRevision === this.dispatchesRevision ? { dispatches } : {}),
+        provider: meta.provider,
+        activeSessionId: meta.activeSessionId,
+      });
+      return {
+        reply: result.text,
+        dispatch: result.dispatch,
+        error: result.error ?? null,
+        memoryWritten: result.memoryWritten ?? [],
+        sessions,
+        activeSessionId: meta.activeSessionId,
+      };
+    } catch (error) {
+      this.set({ streamingReply: null });
+      throw error;
+    } finally {
+      this.sendingMessage = false;
+    }
   }
 
   /**

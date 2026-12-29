@@ -52,9 +52,9 @@ export function SettingsView({
   onOpenOnboarding,
   onOpenDoctor,
 }: {
-  onOpenAgents: () => void;
+  onOpenAgents?: () => void;
   onOpenOnboarding: () => void;
-  onOpenDoctor: () => void;
+  onOpenDoctor?: () => void;
 }) {
   const launcher = useMemo(() => createLauncherTransport(), []);
   const [status, setStatus] = useState<LauncherStatus | null>(null);
@@ -437,25 +437,37 @@ export function SettingsView({
             onToggle={(enabled) => void toggleAutostart(enabled)}
           />
 
-          <div className="grid gap-2.5 sm:grid-cols-3">
+          <div
+            className={
+              onOpenAgents && onOpenDoctor
+                ? "grid gap-2.5 sm:grid-cols-3"
+                : onOpenAgents || onOpenDoctor
+                  ? "grid gap-2.5 sm:grid-cols-2"
+                  : "grid gap-2.5"
+            }
+          >
             <ShortcutCard
               title="首次使用引导"
               hint="连接模型服务 → 安装执行者 → 试第一句。"
               action="重新打开 →"
               onClick={onOpenOnboarding}
             />
-            <ShortcutCard
-              title="执行者管理"
-              hint="安装、测试与指定路径。"
-              action="打开执行者 →"
-              onClick={onOpenAgents}
-            />
-            <ShortcutCard
-              title="自检与诊断"
-              hint="检查数据目录、模型服务与磁盘，导出诊断包。"
-              action="打开自检 →"
-              onClick={onOpenDoctor}
-            />
+            {onOpenAgents ? (
+              <ShortcutCard
+                title="执行者管理"
+                hint="安装、测试与指定路径。"
+                action="打开执行者 →"
+                onClick={onOpenAgents}
+              />
+            ) : null}
+            {onOpenDoctor ? (
+              <ShortcutCard
+                title="自检与诊断"
+                hint="检查数据目录、模型服务与磁盘，导出诊断包。"
+                action="打开自检 →"
+                onClick={onOpenDoctor}
+              />
+            ) : null}
           </div>
         </>
       )}

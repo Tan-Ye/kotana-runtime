@@ -25,7 +25,7 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Runtime 退出兜底。
 ///
-/// Runtime 会拉起桌宠、值班台和 agent-desktop 等子进程。启动器退出时只靠
+/// Runtime 会拉起桌宠、值班台等子进程。启动器退出时只靠
 /// 一次 HTTP 退出请求并不可靠：Runtime 可能正忙、清理可能超时，Electron
 /// 子进程还可能先换过主进程。把 Runtime 放进一个「句柄关闭即结束」的作业
 /// 对象后，无论启动器是托盘退出、崩溃还是被任务管理器结束，作业里的整棵
@@ -194,8 +194,8 @@ pub fn start(layout: &Layout, options: &StartOptions<'_>) -> Result<RuntimeStatu
     let mut child = command
         .spawn()
         .map_err(|error| format!("启动 Runtime 失败：{error}"))?;
-    // 先绑进启动器退出作业，再等待就绪；此后 Runtime 拉起的桌宠、值班台和
-    // agent-desktop 都会继承同一作业，启动器退出时一起结束。
+    // 先绑进启动器退出作业，再等待就绪；此后 Runtime 拉起的桌宠和值班台
+    // 都会继承同一作业，启动器退出时一起结束。
     job::assign(&child);
 
     wait_until_ready(layout, &mut child, &log_path, node)
@@ -329,7 +329,7 @@ fn wait_until_ready(
 /// 等待 Runtime 进程真正退出。
 ///
 /// 只等 `control.json` 被删除是不够的：Runtime 会先关闭控制接口，再清理
-/// 桌宠、值班台和 agent-desktop。启动器必须等到进程本身结束，否则提前退出
+/// 桌宠和值班台。启动器必须等到进程本身结束，否则提前退出
 /// 会把仍在清理的子进程留在后台。
 fn wait_for_process_exit(pid: u32, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;

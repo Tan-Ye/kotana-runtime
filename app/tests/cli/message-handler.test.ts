@@ -4,47 +4,11 @@ import {
   handleMessage,
   type MessageHandlerRuntime,
 } from "../../src/cli/message-handler.js";
-import { ApprovalService } from "../../src/application/approval-service.js";
-import type {
-  ApprovalAuditEvent,
-  ApprovalRequest,
-} from "../../src/domain/approval.js";
-import type { ApprovalStore } from "../../src/ports/approval-store.js";
 import {
   assessBlockedAction,
   formatBlockedActionNotice,
 } from "../../src/domain/risk-policy.js";
 import type { MessageOrigin } from "../../src/domain/message.js";
-
-/** 内存审计存储。 */
-class MemoryApprovalStore implements ApprovalStore {
-  readonly events: ApprovalAuditEvent[] = [];
-
-  async append(event: ApprovalAuditEvent): Promise<void> {
-    this.events.push(event);
-  }
-
-  async readAll(): Promise<readonly ApprovalAuditEvent[]> {
-    return [...this.events];
-  }
-}
-
-/** 等待审批登记完成。 */
-async function waitForApproval(
-  service: ApprovalService,
-): Promise<ApprovalRequest> {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    const pending = service.list()[0];
-
-    if (pending !== undefined) {
-      return pending;
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-
-  throw new Error("审批请求没有被登记");
-}
 
 interface FakeSession {
   id: string;
@@ -63,7 +27,7 @@ interface FakeRuntimeOptions {
   }[];
   /** 意图分类器的返回值；默认是聊天。 */
   readonly intent?: {
-    readonly kind: "chat" | "task" | "desktop";
+    readonly kind: "chat" | "task";
     readonly task?: string;
     readonly keywords?: readonly string[];
     readonly memory?: string;
@@ -81,11 +45,6 @@ function createFakeRuntime(options: FakeRuntimeOptions = {}): {
     runs: string[];
     dispatches: number;
     classifications: string[];
-    desktopRuns: {
-      text: string;
-      allowWrites: boolean;
-      hasApprove: boolean;
-    }[];
     memories: {
       type?: string;
       content: string;
@@ -98,11 +57,6 @@ function createFakeRuntime(options: FakeRuntimeOptions = {}): {
     runs: [] as string[],
     dispatches: 0,
     classifications: [] as string[],
-    desktopRuns: [] as {
-      text: string;
-      allowWrites: boolean;
-      hasApprove: boolean;
-    }[],
     memories: [] as {
       type?: string;
       content: string;
@@ -291,31 +245,6 @@ function createFakeRuntime(options: FakeRuntimeOptions = {}): {
     softwareScanner: {
       scan: async () => ({ scannedAt: new Date().toISOString(), items: [] }),
     },
-    desktopTaskService: {
-      run: async (input: {
-        text: string;
-        allowWrites: boolean;
-        approve?: (request: {
-          tool: string;
-          arguments: Readonly<Record<string, unknown>>;
-        }) => Promise<boolean>;
-        notify?: (text: string) => void;
-      }) => {
-        events.desktopRuns.push({
-          text: input.text,
-          allowWrites: input.allowWrites,
-          hasApprove: input.approve !== undefined,
-        });
-        input.notify?.("[桌面] 测试执行\n");
-
-        return {
-          status: "done" as const,
-          text: `桌面任务：${input.text}`,
-          rounds: 1,
-          toolCalls: 0,
-        };
-      },
-    },
     dispatchService: {
       run: async (text: string, hooks: { onAgentSelected?: (value: unknown) => void }) => {
         events.dispatches += 1;
@@ -433,54 +362,6 @@ describe("handleMessage", () => {
 
     expect(result.output).toContain("/task");
     expect(result.output).toContain("/tools");
-  });
-
-  it("模型判断为桌面操作时在 CLI 传递审批回调", async () => {
-    const { runtime, events } = createFakeRuntime({
-      intent: {
-        kind: "desktop",
-        task: "打开记事本并读取内容",
-      },
-    });
-    const chunks: string[] = [];
-
-    const sessionId = await handleMessage({
-      line: "帮我看看记事本里写了什么",
-      runtime,
-      sessionId: "kotana-companion",
-      write: (text) => chunks.push(text),
-      approveDesktopWrite: async () => true,
-    });
-
-    expect(chunks.join("")).toContain("桌面任务：打开记事本并读取内容");
-    expect(events.desktopRuns[0]).toEqual({
-      text: "打开记事本并读取内容",
-      allowWrites: true,
-      hasApprove: true,
-    });
-    expect(sessionId).toBe("kotana-companion");
-  });
-
-  it("模型判断为桌面操作但渠道没有审批回调时只读", async () => {
-    const { runtime, events } = createFakeRuntime({
-      intent: {
-        kind: "desktop",
-        task: "看看当前窗口",
-      },
-    });
-
-    await handleMessage({
-      line: "看看当前窗口",
-      runtime,
-      sessionId: "kotana-companion",
-      write: () => undefined,
-    });
-
-    expect(events.desktopRuns[0]).toEqual({
-      text: "看看当前窗口",
-      allowWrites: false,
-      hasApprove: false,
-    });
   });
 
   it("/new 创建会话并返回新 ID", async () => {
@@ -668,6 +549,48 @@ describe("handleMessage", () => {
     expect(result.output).toContain("验收结论：done");
   });
 
+  it("打开网址是顺手动作：不分类、不派活、不输出工单", async () => {
+    const { runtime, events } = createFakeRuntime();
+    const outcomes: string[] = [];
+    (runtime.dispatchService as unknown as { runQuickAction: unknown }).runQuickAction =
+      async (text: string) =>
+        text.includes("bilibili.com")
+          ? {
+              plan: {
+                kind: "direct-action",
+                target: "default",
+                risk: "low",
+                action: { action: "browser.open", target: "default", risk: "low" },
+              },
+              status: "completed",
+              host: {
+                ok: true,
+                action: "browser.open default",
+                target: "default",
+                program: "默认浏览器",
+                durationMs: 3,
+              },
+            }
+          : null;
+
+    const chunks: string[] = [];
+    await handleMessage({
+      line: "打开 bilibili.com",
+      runtime,
+      sessionId: "kotana-companion",
+      write: (chunk) => chunks.push(chunk),
+      onDispatch: (outcome) => outcomes.push(outcome.id),
+    });
+    const output = chunks.join("");
+
+    expect(events.classifications).toEqual([]);
+    expect(events.dispatches).toBe(0);
+    expect(outcomes).toEqual([]);
+    expect(output).toContain("已完成：默认浏览器");
+    expect(output).not.toContain("工单");
+    expect(output).not.toContain("已识别为任务");
+  });
+
   it("能力示例的普通话术不依赖模型即判为任务", async () => {
     const { runtime, events } = createFakeRuntime();
 
@@ -817,120 +740,5 @@ describe("createChannelMessageHandler", () => {
 
     expect(handler.takeLastDispatch()?.id).toBe("dispatch-test");
     expect(handler.takeLastDispatch()).toBeNull();
-  });
-
-  it("值班台通过审批收件箱批准桌面写操作，而不是默认拒绝", async () => {
-    const { runtime } = createFakeRuntime({
-      intent: { kind: "desktop", task: "点击保存按钮" },
-    });
-    const approvals = new ApprovalService({ store: new MemoryApprovalStore() });
-    const outcomes: boolean[] = [];
-    const runtimeWithDesktop = {
-      ...runtime,
-      desktopTaskService: {
-        run: async (input: {
-          readonly allowWrites: boolean;
-          readonly approve?: (request: {
-            readonly tool: string;
-            readonly arguments: Readonly<Record<string, unknown>>;
-          }) => Promise<boolean>;
-        }) => {
-          const approved =
-            input.allowWrites && input.approve !== undefined
-              ? await input.approve({
-                  tool: "desktop_click",
-                  arguments: { target: "保存" },
-                })
-              : false;
-          outcomes.push(approved);
-          return {
-            status: "done" as const,
-            text: approved ? "已点击保存" : "未执行写操作",
-            rounds: 1,
-            toolCalls: 1,
-          };
-        },
-      },
-    } as unknown as MessageHandlerRuntime;
-    const handler = createChannelMessageHandler(runtimeWithDesktop, "web", {
-      approvals,
-    });
-
-    const pendingReply = handler("点击保存按钮");
-    const request = await waitForApproval(approvals);
-
-    expect(request).toMatchObject({
-      origin: "web",
-      toolName: "desktop_click",
-      status: "pending",
-    });
-
-    await approvals.respond(request.id, true, { origin: "web" });
-
-    await expect(pendingReply).resolves.toContain("已点击保存");
-    expect(outcomes).toEqual([true]);
-  });
-
-  it("值班台拒绝审批时桌面写操作不执行", async () => {
-    const { runtime } = createFakeRuntime({
-      intent: { kind: "desktop", task: "点击保存按钮" },
-    });
-    const approvals = new ApprovalService({ store: new MemoryApprovalStore() });
-    const outcomes: boolean[] = [];
-    const runtimeWithDesktop = {
-      ...runtime,
-      desktopTaskService: {
-        run: async (input: {
-          readonly allowWrites: boolean;
-          readonly approve?: (request: {
-            readonly tool: string;
-            readonly arguments: Readonly<Record<string, unknown>>;
-          }) => Promise<boolean>;
-        }) => {
-          const approved =
-            input.allowWrites && input.approve !== undefined
-              ? await input.approve({
-                  tool: "desktop_click",
-                  arguments: { target: "保存" },
-                })
-              : false;
-          outcomes.push(approved);
-          return {
-            status: "done" as const,
-            text: approved ? "已点击保存" : "用户拒绝了这次桌面操作",
-            rounds: 1,
-            toolCalls: 1,
-          };
-        },
-      },
-    } as unknown as MessageHandlerRuntime;
-    const handler = createChannelMessageHandler(runtimeWithDesktop, "web", {
-      approvals,
-    });
-
-    const pendingReply = handler("点击保存按钮");
-    const request = await waitForApproval(approvals);
-    await approvals.respond(request.id, false, { origin: "web" });
-
-    await expect(pendingReply).resolves.toContain("用户拒绝了这次桌面操作");
-    expect(outcomes).toEqual([false]);
-  });
-
-  it("渠道提供审批时桌面写操作照常执行", async () => {
-    const { runtime, events } = createFakeRuntime({
-      intent: { kind: "desktop", task: "点击保存按钮" },
-    });
-    const handler = createChannelMessageHandler(runtime, "web");
-
-    const reply = await handler("点击保存按钮", {
-      requestApproval: async () => true,
-    });
-
-    expect(reply).toContain("桌面任务：点击保存按钮");
-    expect(events.desktopRuns[0]).toEqual({
-      text: "点击保存按钮",
-      allowWrites: true,
-      hasApprove: true,
-    });
   });
 });

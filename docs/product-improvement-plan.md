@@ -90,7 +90,7 @@
 
 **已确认的事实：**
 
-- 能力路由表集中声明在 `EXECUTOR_CAPABILITIES`：Kotana 自身负责 `app.launch/browser.open/desktop.gui/im.send`，dsh 负责 `code.dev/ops/general`，豆包负责 `doc.process/research/data`（`app/src/message/capability-routing.ts:72-111`）。
+- 能力路由表集中声明在 `EXECUTOR_CAPABILITIES`：Kotana 自身负责 `app.launch/browser.open`（原 `desktop.gui` 自执行链路已取消，向第三方发消息直接阻断），dsh 负责 `code.dev/ops/general`，豆包负责 `doc.process/research/data`（`app/src/message/capability-routing.ts`）。
 - 路由只选“声明了该能力、已安装、可真实调用、连接未失败”的 agent，找不到就明确拒绝，不回退 dsh（`capability-routing.ts:341-407`）。
 - CLI `/agents` 会打印能力表（`capability-routing.ts:483+`；`app/src/cli/message-handler.ts:210-212`）。
 - Agents 页展示每个 agent 的能力、状态、登录提示、安装/测试入口（`app/src/runtime/agents-service.ts:117-162`；`agents-view.tsx:24-110`）。
@@ -103,10 +103,10 @@
 
 **已确认的事实：**
 
-- 桌面写操作由 `DesktopTaskService` 判断：`risk === "write"` 且 `allowWrites === false` 时直接拒绝；否则调用 `input.approve`，未提供审批器默认拒绝（`app/src/application/desktop-task-service.ts:288-325`）。
-- CLI 在终端用 `[y/N]` 确认（`app/src/cli/main.ts:243-257`）。
-- QQ 通过 `ChannelRouter.requestApproval` 发问题，下一条同一发送者的消息作为答复；有 120 秒超时，同一时刻只保留一个待确认（`app/src/application/channel-router.ts:13-22`、`43-48`、`69-73`、`181-237`）。
-- 值班台的 `chat.send` 走 `createChannelMessageHandler(runtime)`，没有传入 `approveDesktopWrite`，所以 `allowWrites=false`，桌面写操作被直接拒绝（`app/src/cli/main.ts:57-66`；`app/src/cli/message-handler.ts:684-712`；`desktop-task-service.ts:158-162`）。
+-（历史设计记录：原桌面写操作由已移除的 `DesktopTaskService` 判断：`risk === "write"` 且 `allowWrites === false` 时直接拒绝；否则调用 `input.approve`，未提供审批器默认拒绝。）
+- CLI 在终端用 `[y/N]` 确认。
+- QQ 通过 `ChannelRouter.requestApproval` 发问题，下一条同一发送者的消息作为答复；有 120 秒超时，同一时刻只保留一个待确认（`app/src/application/channel-router.ts`）。
+-（历史设计记录：早期值班台的 `chat.send` 没有传入审批回调，写操作被直接拒绝；后续已取消内置桌面操作链路，保留通用 `ApprovalService`。）
 - 审批没有持久化：QQ 的 pending 只在 `ChannelRouter` 内存里；Runtime 重启即丢。
 - 值班台接口白名单没有 `approval.*`，Tauri 壳白名单同样没有（`app/src/runtime/web-console-service.ts:17-36`；`web-console/src-tauri/src/lib.rs:37-65`）。
 - 值班台 Web 进程对每个请求独立处理，不串行阻塞（`app/src/adapters/web-console/web-console-process.ts:320-322`），因此在 `chat.send` 等待审批时，另开 `approval.list/respond` 请求在协议上可行。
@@ -361,9 +361,9 @@ export interface ActionableError {
 | `AGENT_NEEDS_LOGIN` | Agents 状态 `needs_login` | 打开 Agents，复制登录命令 |
 | `AGENT_NOT_INVOKABLE` | 已安装但不可真实调用 | 打开 Agents，提示测试 |
 | `NO_CAPABLE_EXECUTOR` | 能力路由拒绝 | 打开 Agents + 能力说明 |
-| `SOFTWARE_NOT_CALLABLE` | 具名软件不在清单 | 打开 Software，展示替代方案 |
-| `DESKTOP_EXECUTOR_UNAVAILABLE` | agent-desktop 未配置 | 打开 Agents 内置项 |
-| `DESKTOP_WRITE_NOT_ALLOWED` | 渠道无审批能力 | 触发审批（问题五后） |
+| `SOFTWARE_NOT_CALLABLE` | 具名软件不在清单 | 打开 Software 页，展示替代方案 |
+| `DESKTOP_EXECUTOR_UNAVAILABLE` |（已随内置桌面工具移除） | — |
+| `DESKTOP_WRITE_NOT_ALLOWED` |（已随内置桌面工具移除） | — |
 | `EXECUTION_TIMEOUT` | 下游超时 | 显示耗时 + 重试 |
 | `SESSION_NOT_FOUND` | 会话被删/关闭 | 回到 companion |
 
@@ -541,7 +541,7 @@ export interface ActionableError {
 新增 `capabilities.get`（只读）：
 
 - 返回：
-  - `self`：Kotana 自身能力（`app.launch/browser.open/desktop.gui/im.send`）与说明。
+  - `self`：Kotana 自身能力（`app.launch/browser.open`）与说明。
   - `executors`：每个执行者的 id/name/kind/声明能力/当前状态（`available/invokable/needs_login/missing`）/岗位。
   - `rules`：路由规则短句（代码优先 dsh、文档优先豆包、桌面由 Kotana、无执行者明确拒绝）。
   - `refusals`：最近拒绝记录摘要（可选，来自派活记录）。
@@ -638,9 +638,9 @@ export interface ApprovalRequest {
 - 超时默认 120 秒，与现有 QQ 行为一致（`channel-router.ts:43-44`）。
 - 同一时刻允许多个 pending，但 UI 按时间排序；同一会话的桌面任务天然串行，不会同时产生多个。
 
-**接入桌面写操作**
+**接入审批服务（历史设计记录）**
 
-- `DesktopTaskService` 保持现有 `approve` 回调签名，不直接依赖 ApprovalService。
+- 原内置桌面操作链路已移除；以下记录保留为跨入口 `ApprovalService` 演进背景（原 `approve` 回调已随桌面任务服务一并清理）：
 - 在各入口创建 `approve` 回调时统一走 ApprovalService：
   - CLI：`approvalService.request({origin:"cli"}, q => readline.question(q))`，终端答复后 `respond`。
   - QQ：`ChannelRouter` 保留“下一条消息答复”的解析，但把 pending 登记到 ApprovalService；`consumeApproval` 命中后调用 `approvalService.respond`。

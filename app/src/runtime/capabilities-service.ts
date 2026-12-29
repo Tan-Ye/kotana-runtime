@@ -32,7 +32,7 @@ export type CapabilityExecutorStatus =
 export interface CapabilityEntryView {
   readonly capability: CapabilityId;
   readonly label: string;
-  /** 只有 Kotana 自身能力会按 agent-desktop 等依赖逐项标注。 */
+  /** Kotana 自身能力会标注当前可用性。 */
   readonly available?: boolean;
   readonly fix?: CapabilityFixView;
 }
@@ -178,7 +178,6 @@ const SCENARIO_ETA: Partial<Record<CapabilityId, string>> = {
   "browser.open": "通常几秒内",
   "code.dev": "通常 1–3 分钟",
   "doc.process": "通常 1–2 分钟",
-  "desktop.gui": "通常 1–2 分钟",
 };
 
 /** 聊天兜底场景：没有可派活的执行者时，至少能先跑通一句真实对话。 */
@@ -245,7 +244,7 @@ export class CapabilitiesService {
     return {
       schemaVersion: 1,
       scannedAt: this.now(),
-      self: buildSelf(cards),
+      self: buildSelf(),
       executors,
       rules,
       examples,
@@ -266,37 +265,19 @@ export class CapabilitiesService {
 /**
  * Kotana 自身的声明；能力表里只有一条 self。
  *
- * app.launch / browser.open 直接由结构化动作执行；desktop.gui 依赖
- * agent-desktop，因此按它的扫描状态标注，避免把未安装的桌面能力说成可用。
+ * app.launch / browser.open 直接由结构化动作执行；
  * 向第三方发消息等动作已由风险策略阻断，不在能力表里声明。
  */
-function buildSelf(cards: ReadonlyMap<string, AgentCardView>): CapabilitySelfView {
+function buildSelf(): CapabilitySelfView {
   const declaration = EXECUTOR_CAPABILITIES.find((item) => item.kind === "self");
-  const desktopAvailable = cards.get("agent-desktop")?.status === "available";
 
   return {
     id: declaration?.id ?? "kotana",
     name: declaration?.name ?? "Kotana 自己做",
-    capabilities: (declaration?.capabilities ?? []).map((capability) => {
-      if (capability !== "desktop.gui") {
-        return { ...toCapabilityEntry(capability), available: true };
-      }
-
-      return {
-        capability,
-        label: capabilityLabel(capability),
-        available: desktopAvailable,
-        ...(desktopAvailable
-          ? {}
-          : {
-              fix: {
-                view: "agents" as const,
-                agentId: "agent-desktop",
-                label: "到执行者页查看内置桌面工具",
-              },
-            }),
-      };
-    }),
+    capabilities: (declaration?.capabilities ?? []).map((capability) => ({
+      ...toCapabilityEntry(capability),
+      available: true,
+    })),
     ...(declaration?.note === undefined ? {} : { note: declaration.note }),
   };
 }

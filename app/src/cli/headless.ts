@@ -440,6 +440,9 @@ export async function runHeadless(
     // 派活结果随响应带回，值班台在对话流里展示任务卡片，并写入派活记录。
     const webMessageHandler = createWebChatHandler(runtime, {
       approvals: runtime.approvalService,
+      onStream: (event) => {
+        webConsole?.publishEvent("chat.stream", event);
+      },
     });
     const webConsoleService = createWebConsoleService(runtime, {
       handleMessage: webMessageHandler,
@@ -606,8 +609,6 @@ export async function runHeadless(
     await webConsole?.dispose().catch(() => undefined);
     // 退出前收敛所有等待中的审批，避免调用方永久挂起。
     await runtime.approvalService.dispose().catch(() => undefined);
-    // 桌面工具可能已有常驻 MCP 子进程；退出前显式关闭，避免留下孤儿进程。
-    await runtime.desktopToolExecutor.dispose?.().catch(() => undefined);
     await instanceLock.release();
   }
 }

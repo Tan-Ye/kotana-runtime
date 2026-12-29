@@ -27,7 +27,7 @@
 与其他子项目：
 
 - 使用 `packages/` 下的领域库（`persistent-memory`、`companion-presence`、`usage-metering`、`watch-dispatch`、`data-backup`、`runtime-doctor`）；
-- 调用 `tools/` 下的独立工具（`agent-scanner`、`software-scanner`、`task-analyzer`、`host-actions`、`behavior-collector`、`butler`、`agent-desktop`）；
+- 调用 `tools/` 下的独立工具（`agent-scanner`、`software-scanner`、`task-analyzer`、`host-actions`、`behavior-collector`、`butler`）；
 - 拉起 `surfaces/` 下的 `qq-channel`、`web-console` 与 `dsh-pet`；
 - 由 `launcher/` 在安装环境中负责启停、设置与凭据写入。
 

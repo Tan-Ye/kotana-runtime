@@ -62,7 +62,8 @@ export type WebConsoleEventTopic =
   | "sessions.changed"
   | "dispatches.changed"
   | "watch.changed"
-  | "storage.warning";
+  | "storage.warning"
+  | "chat.stream";
 
 /** 发往 Tauri 壳 stdin 的主动推送事件帧。 */
 export interface WebConsolePushEvent {

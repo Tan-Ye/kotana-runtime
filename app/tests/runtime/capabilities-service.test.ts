@@ -109,7 +109,6 @@ describe("CapabilitiesService", () => {
     expect(capabilities.self.capabilities.map((item) => item.capability)).toEqual([
       "app.launch",
       "browser.open",
-      "desktop.gui",
     ]);
     expect(capabilities.executors.map((item) => item.id)).toEqual([
       "dsh",
@@ -133,25 +132,16 @@ describe("CapabilitiesService", () => {
     ).toBe("异常");
   });
 
-  it("桌面能力依赖 agent-desktop，未安装时逐项标注而不是说成可用", async () => {
-    const missing = await service({
+  it("Kotana 自身能力只包含结构化轻动作且均可用", async () => {
+    const view = await service({
       items: [card("dsh", "available")],
       software: [calculator],
     }).get();
-    const installed = await service({
-      items: [card("dsh", "available"), card("agent-desktop", "available")],
-      software: [calculator],
-    }).get();
 
-    expect(
-      missing.self.capabilities.find((item) => item.capability === "desktop.gui"),
-    ).toMatchObject({ available: false, fix: { agentId: "agent-desktop" } });
-    expect(
-      missing.self.capabilities.find((item) => item.capability === "app.launch"),
-    ).toMatchObject({ available: true });
-    expect(
-      installed.self.capabilities.find((item) => item.capability === "desktop.gui"),
-    ).toMatchObject({ available: true });
+    expect(view.self.capabilities).toEqual([
+      { capability: "app.launch", label: "启动软件", available: true },
+      { capability: "browser.open", label: "打开浏览器或网址", available: true },
+    ]);
   });
 
   it("规则从能力表生成代码交给 dsh、文档交给豆包", async () => {

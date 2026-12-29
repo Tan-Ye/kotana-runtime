@@ -44,25 +44,11 @@ const collectorExe = path.join(
   "BehaviorCollector.exe",
 );
 
-/** 当前平台的 agent-desktop 原生可执行文件名。 */
-function agentDesktopBinary(): string {
-  return `agent-desktop-${process.platform}-${process.arch}${
-    process.platform === "win32" ? ".exe" : ""
-  }`;
-}
-
 describe("resolveToolPaths", () => {
   it("开发环境从仓库根的 tools/ 目录解析工具", () => {
     const butlerLib = path.join(tempDir, "tools", "butler", "src", "lib.js");
     touch(butlerLib);
     touch(path.join(tempDir, collectorExe));
-    const agentDesktopExe = path.join(
-      tempDir,
-      "tools",
-      "agent-desktop",
-      agentDesktopBinary(),
-    );
-    touch(agentDesktopExe);
 
     const paths = resolveToolPaths(config("development"), {});
 
@@ -71,15 +57,11 @@ describe("resolveToolPaths", () => {
     expect(paths.collectorDataDir).toBe(
       path.join(tempDir, ".kotana-dev", "collector"),
     );
-    expect(paths.agentDesktopExe).toBe(agentDesktopExe);
     expect(paths.agentScannerEntry).toBe(
       path.join(tempDir, "tools", "agent-scanner", "src", "main.ts"),
     );
     expect(paths.softwareScannerEntry).toBe(
       path.join(tempDir, "tools", "software-scanner", "src", "main.ts"),
-    );
-    expect(paths.agentDesktopStateDir).toBe(
-      path.join(tempDir, ".kotana-dev", "agent-desktop"),
     );
   });
 
@@ -87,13 +69,6 @@ describe("resolveToolPaths", () => {
     const butlerLib = path.join(tempDir, "tools", "butler", "src", "lib.js");
     touch(butlerLib);
     touch(path.join(tempDir, collectorExe));
-    const agentDesktopExe = path.join(
-      tempDir,
-      "tools",
-      "agent-desktop",
-      agentDesktopBinary(),
-    );
-    touch(agentDesktopExe);
 
     const paths = resolveToolPaths(
       config("development", path.join(tempDir, "app")),
@@ -102,7 +77,6 @@ describe("resolveToolPaths", () => {
 
     expect(paths.butlerLib).toBe(butlerLib);
     expect(paths.collectorExe).toBe(path.join(tempDir, collectorExe));
-    expect(paths.agentDesktopExe).toBe(agentDesktopExe);
   });
 
   it("开发环境优先使用 artifacts-review 构建", () => {
@@ -155,17 +129,11 @@ describe("resolveToolPaths", () => {
       path.join(tempDir, "tools", "collector", "BehaviorCollector.exe"),
     );
     expect(paths.collectorDataDir).toBe(path.join(tempDir, "data", "collector"));
-    expect(paths.agentDesktopExe).toBe(
-      path.join(tempDir, "tools", "agent-desktop", agentDesktopBinary()),
-    );
     expect(paths.agentScannerEntry).toBe(
       path.join(tempDir, "tools", "agent-scanner", "src", "main.ts"),
     );
     expect(paths.softwareScannerEntry).toBe(
       path.join(tempDir, "tools", "software-scanner", "src", "main.ts"),
-    );
-    expect(paths.agentDesktopStateDir).toBe(
-      path.join(tempDir, "data", "agent-desktop"),
     );
   });
 
@@ -176,7 +144,6 @@ describe("resolveToolPaths", () => {
       KOTANA_COLLECTOR_DATA_DIR: path.join("relative", "collector-data"),
       KOTANA_AGENT_SCANNER_ENTRY: path.join("relative", "agent-scanner", "main.ts"),
       KOTANA_SOFTWARE_SCANNER_ENTRY: path.join("relative", "software-scanner", "main.ts"),
-      KOTANA_AGENT_DESKTOP_EXE: path.join("relative", "agent-desktop.exe"),
     });
 
     expect(paths.butlerLib).toBe(path.resolve("relative", "butler", "lib.js"));
@@ -189,38 +156,6 @@ describe("resolveToolPaths", () => {
     );
     expect(paths.softwareScannerEntry).toBe(
       path.resolve("relative", "software-scanner", "main.ts"),
-    );
-    expect(paths.agentDesktopExe).toBe(
-      path.resolve("relative", "agent-desktop.exe"),
-    );
-  });
-
-  it("agent-desktop 只使用内置 tools 副本，不读取 node_modules 或 PATH 上的全局安装", () => {
-    touch(path.join(tempDir, "butler", "src", "lib.js"));
-    touch(path.join(tempDir, collectorExe));
-
-    // 旧实现会优先使用这两个位置；现在必须忽略它们。
-    const localBinary = path.join(
-      tempDir,
-      "app",
-      "node_modules",
-      "agent-desktop",
-      "bin",
-      agentDesktopBinary(),
-    );
-    touch(localBinary);
-
-    const globalDir = path.join(tempDir, "global-bin");
-    const globalBinary = path.join(globalDir, agentDesktopBinary());
-    touch(globalBinary);
-    touch(path.join(globalDir, "agent-desktop.cmd"));
-
-    const paths = resolveToolPaths(config("development"), {
-      PATH: `${globalDir}${path.delimiter}${process.env.PATH ?? ""}`,
-    });
-
-    expect(paths.agentDesktopExe).toBe(
-      path.join(tempDir, "tools", "agent-desktop", agentDesktopBinary()),
     );
   });
 });

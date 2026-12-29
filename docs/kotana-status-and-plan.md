@@ -52,7 +52,6 @@ runtime → application/ports/adapters/domain
 - `software-scanner/`：检测可调用软件和常见 GUI 安装；
 - `task-analyzer/`：分析任务类型、复杂度、岗位和验收建议；
 - `host-actions/`：执行结构化宿主机动作，不接受 shell 字符串；
-- `tools/agent-desktop/`：桌面操作私有工具，按 `agent-desktop.source.json` 锁定官方 win-x64 版本、平台和 SHA-256；
 - `behavior-collector/`：行为采集器；
 - `butler/`：行为分析库；
 - `qq-channel/`：QQ 外接进程；
@@ -85,11 +84,10 @@ runtime → application/ports/adapters/domain
 
 - 普通聊天、CLI、QQ 和值班台复用共享输入处理；
 - `/task` 先分流浏览器/URL 和具名软件动作，再按能力路由；
-- 代码任务优先交给 dsh，文档任务交给豆包，桌面 GUI 和发消息经 agent-desktop 执行；
+- 代码任务优先交给 dsh，文档任务交给豆包；桌面 GUI 自执行链路（原 `agent-desktop`）已取消，留待具备该能力的外部执行者通过能力路由接入；
 - 没有声明能力且不可真实调用的执行者时明确拒绝，不盲目回退到 dsh；
 - `StewardService`、`DshHeadlessExecutor` 和 `AgentCliExecutor` 端到端派活与验收；
-- 桌面操作只有白名单工具，写操作逐次确认，快照、剪贴板和截图不写入普通日志；
-- agent-desktop 使用仓库内锁定版本、平台和 SHA-256 的官方副本，不从全局 PATH 或 npm/pnpm 猜测。
+- 向第三方发消息等不可执行动作由风险策略直接阻断。
 
 ### 3.3 QQ 通道和值班台
 

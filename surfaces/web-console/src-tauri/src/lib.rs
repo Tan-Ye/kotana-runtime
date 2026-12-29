@@ -121,6 +121,7 @@ const ALLOWED_EVENT_TOPICS: &[&str] = &[
     "dispatches.changed",
     "watch.changed",
     "storage.warning",
+    "chat.stream",
 ];
 
 /// 判断推送事件主题是否在白名单内。

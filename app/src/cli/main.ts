@@ -17,11 +17,6 @@ import {
   WebInboxChannel,
 } from "companion-presence/adapters";
 import { publishProactiveToSession } from "../adapters/companion/web-session-inbox.js";
-import {
-  approvalInputFromPrompt,
-  normalizeApprovalPrompt,
-  type ApprovalPrompt,
-} from "../domain/approval.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
 import { loadDotEnv } from "../runtime/dotenv.js";
 import { acquireInstanceLock } from "../runtime/instance-lock.js";
@@ -120,6 +115,9 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   // 派活结果随响应带回，值班台在对话流里展示任务卡片，并写入派活记录。
   const webMessageHandler = createWebChatHandler(runtime, {
     approvals: runtime.approvalService,
+    onStream: (event) => {
+      webConsole?.publishEvent("chat.stream", event);
+    },
   });
   const webConsoleService = createWebConsoleService(runtime, {
     handleMessage: webMessageHandler,
@@ -420,15 +418,12 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       }
 
       // 其余输入与 QQ 走同一条处理路径：普通聊天和内容命令行为完全一致。
-      // 桌面写操作逐次确认；CLI 用终端答复，QQ 用下一条消息答复。
       sessionId = await handleMessage({
         line: command,
         runtime,
         sessionId,
         origin: "cli",
         write: (text) => output.write(text),
-        approveDesktopWrite: (prompt) =>
-          approveDesktopWriteInCli(runtime, readline, output, prompt),
       });
     }
   } finally {
@@ -455,9 +450,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     // 退出前收敛所有等待中的审批，避免调用方永久挂起。
     await runtime.approvalService.dispose().catch(() => undefined);
 
-    // 桌面工具可能已有常驻 MCP 子进程；退出前显式关闭，避免留下孤儿进程。
-    await runtime.desktopToolExecutor.dispose?.().catch(() => undefined);
-
     await instanceLock.release();
   }
 }
@@ -468,93 +460,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
  * 列表与岗位设置走共享消息处理（QQ 也能用）；真实调用会消耗额度或创建
  * 会话，需要终端确认，因此只保留在 CLI。
  */
-async function approveDesktopWriteInCli(
-  runtime: ReturnType<typeof createRuntime>,
-  readline: {
-    question: (
-      query: string,
-      options?: { signal?: AbortSignal },
-    ) => Promise<string>;
-  },
-  output: { write: (text: string) => void },
-  prompt: ApprovalPrompt | string,
-): Promise<boolean> {
-  const normalized = normalizeApprovalPrompt(prompt);
-  const { id, result } = await runtime.approvalService.request(
-    approvalInputFromPrompt(normalized, "cli"),
-    (pending) => {
-      output.write(
-        `有一条待审批：${pending.title}（编号 ${pending.id}；也可在值班台「待审批」处理）\n`,
-      );
-    },
-  );
-
-  // 终端提问与审批结果并行：超时或 Web/QQ 先答复时，不能一直卡在 readline 上。
-  const controller = new AbortController();
-  const answerPromise = readline
-    .question(`${normalized.question} [y/N] `, {
-      signal: controller.signal,
-    })
-    .then((answer) => ({ kind: "answer" as const, answer }))
-    .catch((error: unknown) => {
-      if (isAbortError(error)) {
-        return { kind: "aborted" as const };
-      }
-
-      throw error;
-    });
-
-  const first = await Promise.race([
-    answerPromise,
-    result.then((outcome) => ({ kind: "resolved" as const, outcome })),
-  ]);
-
-  if (first.kind === "resolved") {
-    controller.abort();
-
-    if (first.outcome.status === "expired") {
-      throw new Error("桌面写操作审批超时，已取消执行。");
-    }
-
-    output.write("这次审批已在其它入口处理。\n");
-    return first.outcome.approved;
-  }
-
-  if (first.kind === "aborted") {
-    const outcome = await result;
-    controller.abort();
-
-    if (outcome.status === "expired") {
-      throw new Error("桌面写操作审批超时，已取消执行。");
-    }
-
-    return outcome.approved;
-  }
-
-  const answer = first.answer.trim().toLowerCase();
-  const approved = answer === "y" || answer === "yes" || answer === "是";
-  const responded = await runtime.approvalService.respond(id, approved, {
-    origin: "cli",
-  });
-  const outcome = await result;
-  controller.abort();
-
-  if (!responded.ok && responded.reason === "already-handled") {
-    output.write("这次审批已在其它入口处理。\n");
-  }
-
-  if (outcome.status === "expired") {
-    throw new Error("桌面写操作审批超时，已取消执行。");
-  }
-
-  return outcome.approved;
-}
-
-/** 判断是否为 AbortController 触发的取消错误。 */
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
 async function handleAgentsTestCommand(
   line: string,
   runtime: ReturnType<typeof createRuntime>,

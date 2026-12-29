@@ -57,7 +57,6 @@ const STATIC_FILES = [
   "app/src/application/error-catalog.ts",
   "app/src/application/task-result-notifier.ts",
   "app/src/application/dispatch-service.ts",
-  "app/src/application/desktop-task-service.ts",
   "app/src/application/approval-service.ts",
   "app/src/application/onboarding-service.ts",
   "app/src/application/runtime-facade.ts",
@@ -115,7 +114,7 @@ const BANNED: readonly { readonly pattern: RegExp; readonly name: string }[] = [
 ];
 
 /** 命令名和产品名属于技术名词，扫描前先移除。 */
-const ALLOWED_TECHNICAL_TERMS = ["/agents", "agent-desktop"];
+const ALLOWED_TECHNICAL_TERMS = ["/agents"];
 
 interface Finding {
   readonly file: string;

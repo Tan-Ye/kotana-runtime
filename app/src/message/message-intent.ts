@@ -2,14 +2,14 @@ import { createMessage } from "../domain/message.js";
 import type { MemoryType } from "persistent-memory";
 import type { Provider } from "../ports/provider.js";
 
-/** 一条输入的用途：普通聊天、派给下属的任务，或本机桌面操作。 */
-export type MessageIntentKind = "chat" | "task" | "desktop";
+/** 一条输入的用途：普通聊天或派给下属的任务。 */
+export type MessageIntentKind = "chat" | "task";
 
 /** 模型对一条输入的判断结果。 */
 export interface MessageIntent {
   /** 输入用途。 */
   readonly kind: MessageIntentKind;
-  /** task 或 desktop 模式下用于执行的任务文字；聊天模式为空字符串。 */
+  /** task 模式下用于执行的任务文字；聊天模式为空字符串。 */
   readonly task: string;
   /** 值得长期保留的关键词；没有时为空数组。 */
   readonly keywords: readonly string[];
@@ -99,14 +99,13 @@ const INTENT_SYSTEM_PROMPT = [
   "你是 Kotana 的输入分流器，只做判断，不执行任务。",
   "判断用户最新一句话属于哪一类：",
   "- chat：闲聊、情绪、提问、讨论、确认、对上一轮的回应，或只是想了解信息，不需要在本机动手。",
-  "- task：要求执行有外部副作用的动作（修改文件、运行命令、查资料并整理交付物等），或明确要求某个产出；单纯启动软件、打开网址也归 task。",
-  "- desktop：需要观察或操作本机已经打开的桌面界面（读取窗口或界面内容、点击按钮、在输入框输入、切换窗口、截图等）。要求在某个软件界面里完成操作时归 desktop；只是打开软件或网页归 task。",
+  "- task：要求执行有外部副作用的动作（修改文件、运行命令、查资料并整理交付物、操作软件等），或明确要求某个产出；单纯启动软件、打开网址也归 task。",
   "",
   "同时提取：",
   "- keywords：仅当这句话包含值得长期记住的信息时，给出 1-5 个中文关键词；否则给空数组。",
   "- memory：仅当这句话包含值得长期记住的事实、偏好、习惯或明确指令时，写成一句不超过 60 字的陈述；否则给空字符串。",
   "- memoryType：fact、preference、instruction、event、note 之一。",
-  "- task：task 或 desktop 时写清楚要做什么并保留关键约束；chat 时为空字符串。",
+  "- task：task 时写清楚要做什么并保留关键约束；chat 时为空字符串。",
   "",
   "只输出一个 JSON 对象，不要 Markdown 代码围栏，不要解释：",
   '{"intent":"chat","task":"","keywords":[],"memory":"","memoryType":"note"}',
@@ -181,8 +180,8 @@ export function parseMessageIntent(text: string): MessageIntent {
 
   const intent = parsed["intent"];
 
-  if (intent !== "chat" && intent !== "task" && intent !== "desktop") {
-    throw new Error("意图分类输出的 intent 必须是 chat、task 或 desktop");
+  if (intent !== "chat" && intent !== "task") {
+    throw new Error("意图分类输出的 intent 必须是 chat 或 task");
   }
 
   const task = readString(parsed, "task");
