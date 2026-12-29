@@ -142,6 +142,13 @@ describe("data-backup 安全与领域边界", () => {
     expect(isAllowedBackupPath("home/Books/sample.md")).toBe(true);
   });
 
+  it("growth 目录同时纳入备份、恢复与清除白名单", () => {
+    expect(rootApi.BACKUP_ENTRIES.some((entry) => entry.id === "growth")).toBe(true);
+    expect(rootApi.CLEAR_ENTRIES.some((entry) => entry.id === "growth")).toBe(true);
+    expect(isAllowedBackupPath("growth/interests.json")).toBe(true);
+    expect(isAllowedBackupPath("growth/reflections.jsonl")).toBe(true);
+  });
+
   it("budget 目录同时纳入备份、恢复与清除白名单", () => {
     expect(rootApi.BACKUP_ENTRIES.some((entry) => entry.id === "budget")).toBe(
       true,

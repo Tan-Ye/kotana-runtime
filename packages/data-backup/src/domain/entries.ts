@@ -145,6 +145,15 @@ export const DATA_ENTRIES: readonly DataEntryDefinition[] = [
     credential: false,
   },
   {
+    id: "growth",
+    label: "成长与反思记录",
+    path: "growth",
+    kind: "directory",
+    backup: true,
+    clear: true,
+    credential: false,
+  },
+  {
     id: "proactive",
     label: "主动关心",
     path: "proactive.json",

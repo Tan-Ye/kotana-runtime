@@ -28,6 +28,7 @@ import {
   FileIndividualStateStore,
   FilePersonalityAuditStore,
 } from "../adapters/persistence/file-individual-store.js";
+import { FileGrowthStore } from "../adapters/persistence/file-growth-store.js";
 import { FileHomeSpace } from "../adapters/persistence/file-home-space.js";
 import { FileLifeStore } from "../adapters/persistence/file-life-store.js";
 import { FileSessionStore } from "../adapters/persistence/file-session-store.js";
@@ -94,6 +95,7 @@ import {
   IndividualBackedPersonaService,
   IndividualService,
 } from "../application/individual-service.js";
+import { GrowthReflectionService } from "../application/growth-reflection-service.js";
 import { LifeEngineService } from "../application/life-engine-service.js";
 import {
   ConversationContextService,
@@ -231,6 +233,8 @@ export interface CreateRuntimeOptions {
   readonly individualService?: IndividualService;
   /** 自主生活引擎（Life Engine）；未提供时自动组装。 */
   readonly lifeEngine?: LifeEngineService;
+  /** 成长与反思服务（Growth & Reflection）；未提供时自动组装。 */
+  readonly growthService?: GrowthReflectionService;
   /** 会话上下文窗口与摘要服务；未提供时使用默认窗口。 */
   readonly conversationContext?: ConversationContextService;
   /** 对话摘要器；未提供时用当前 Provider 生成。 */
@@ -338,6 +342,8 @@ export interface RuntimeComponents {
   readonly individualService: IndividualService;
   /** 自主生活引擎；LifeState 的唯一权威写入者。 */
   readonly lifeEngine: LifeEngineService;
+  /** 成长与反思服务：兴趣演化、跨日目标、个人作品、技能实证与周期反思。 */
+  readonly growthService: GrowthReflectionService;
   /** 会话滑动窗口与摘要。 */
   readonly conversationContext: ConversationContextService;
   /** 采集数据变成的对话上下文与记忆。 */
@@ -707,6 +713,7 @@ export function createRuntime(
     personaService: companion.personaService,
     individualService: companion.individualService,
     lifeEngine: companion.lifeEngine,
+    growthService: companion.growthService,
     conversationContext: companion.conversationContext,
     activityContext: companion.activityContext,
     proactiveService: companion.proactiveService,
@@ -1063,23 +1070,41 @@ function assembleCompanionSystem(input: {
     activityStore: proactiveActivityStore,
     ...(now ? { now } : {}),
   });
+  const lifeStore = new FileLifeStore({
+    dataDir,
+    writeQueue: fileWriteQueue,
+  });
+  const homeSpace = new FileHomeSpace({
+    dataDir,
+    writeQueue: fileWriteQueue,
+  });
   const lifeEngine =
     options.lifeEngine ??
     new LifeEngineService({
-      lifeStore: new FileLifeStore({
-        dataDir,
-        writeQueue: fileWriteQueue,
-      }),
-      homeSpace: new FileHomeSpace({
-        dataDir,
-        writeQueue: fileWriteQueue,
-      }),
+      lifeStore,
+      homeSpace,
       cognitionGateway,
       experienceService: memory.experienceService,
       memoryService: memory.memoryService,
       individualReader: individualService,
       executionControl: executionControlService,
       proactiveDelivery,
+      ...(now ? { now } : {}),
+    });
+  const growthService =
+    options.growthService ??
+    new GrowthReflectionService({
+      growthStore: new FileGrowthStore({
+        dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      homeSpace,
+      lifeStore,
+      cognitionGateway,
+      experienceService: memory.experienceService,
+      memoryService: memory.memoryService,
+      individualService,
+      executionControl: executionControlService,
       ...(now ? { now } : {}),
     });
   const runtimeService = new RuntimeService({
@@ -1129,6 +1154,7 @@ function assembleCompanionSystem(input: {
     personaService,
     individualService,
     lifeEngine,
+    growthService,
     conversationContext,
     memoryCapture,
     activityContext,

@@ -16,6 +16,7 @@ import type { PetRuntime } from "./pet-runtime.js";
 import { PetSettingsStore } from "../adapters/pet/pet-settings-store.js";
 import type { PetSettingsPatch } from "../adapters/pet/kotana-pet-process.js";
 import { isHomeSubdirectory } from "../domain/life.js";
+import type { PersonalWorkStatus, ReflectionPeriod } from "../domain/growth.js";
 
 /** 处理一条值班台请求；source 由传输层给出，用于来源限流与审计。 */
 export type WebConsoleRequestHandler = (
@@ -289,6 +290,88 @@ export function createWebConsoleService(
             ? (payload as Record<string, unknown>).allowActivity !== false
             : true;
         return runtime.lifeEngine.tick({ allowActivity });
+      }
+      case "growth.get":
+        return runtime.growthService.getSummary();
+      case "growth.interests.list":
+        return runtime.growthService.listInterests();
+      case "growth.goals.list":
+        return runtime.growthService.listGoals();
+      case "growth.works.list":
+        return runtime.growthService.listWorks();
+      case "growth.skills.list":
+        return runtime.growthService.listSkills();
+      case "growth.reflections.list": {
+        const periodRaw = readOptionalString(payload, "period");
+        const period =
+          periodRaw === "daily" || periodRaw === "weekly" || periodRaw === "monthly"
+            ? (periodRaw as ReflectionPeriod)
+            : undefined;
+        const limit = readOptionalNumber(payload, "limit");
+        return runtime.growthService.listReflections({
+          ...(period === undefined ? {} : { period }),
+          ...(limit === undefined ? {} : { limit }),
+        });
+      }
+      case "growth.audit.list": {
+        const limit = readOptionalNumber(payload, "limit");
+        const since = readOptionalString(payload, "since");
+        return runtime.growthService.listAudits({
+          ...(limit === undefined ? {} : { limit }),
+          ...(since === undefined ? {} : { since }),
+        });
+      }
+      case "growth.sync":
+        return runtime.growthService.syncFromLifeActivities();
+      case "growth.reflection.run": {
+        const object = readObject(payload);
+        const period = object.period;
+        if (period !== "daily" && period !== "weekly" && period !== "monthly") {
+          throw new Error("period 必须是 daily、weekly 或 monthly");
+        }
+        return runtime.growthService.runReflection(period, {
+          force: object.force === true,
+        });
+      }
+      case "growth.goal.create": {
+        const object = readObject(payload);
+        const planSteps = Array.isArray(object.planSteps)
+          ? object.planSteps.filter((s): s is string => typeof s === "string")
+          : undefined;
+        const sourceEvidenceIds = Array.isArray(object.sourceEvidenceIds)
+          ? object.sourceEvidenceIds.filter(
+              (s): s is string => typeof s === "string",
+            )
+          : undefined;
+        return runtime.growthService.createGoal({
+          title: readString(object, "title"),
+          why: readString(object, "why"),
+          ...(planSteps === undefined ? {} : { planSteps }),
+          ...(sourceEvidenceIds === undefined ? {} : { sourceEvidenceIds }),
+        });
+      }
+      case "growth.work.advance": {
+        const object = readObject(payload);
+        const motivation = readOptionalString(object, "motivation");
+        const content = readOptionalString(object, "content");
+        const revisionSummary = readOptionalString(object, "revisionSummary");
+        const relatedGoalId = readOptionalString(object, "relatedGoalId");
+        const statusRaw = readOptionalString(object, "status");
+        const status =
+          statusRaw === "draft" ||
+          statusRaw === "in_progress" ||
+          statusRaw === "completed" ||
+          statusRaw === "archived"
+            ? (statusRaw as PersonalWorkStatus)
+            : undefined;
+        return runtime.growthService.createOrAdvanceWork({
+          title: readString(object, "title"),
+          ...(motivation === undefined ? {} : { motivation }),
+          ...(content === undefined ? {} : { content }),
+          ...(revisionSummary === undefined ? {} : { revisionSummary }),
+          ...(relatedGoalId === undefined ? {} : { relatedGoalId }),
+          ...(status === undefined ? {} : { status }),
+        });
       }
       case "individual.audit.list": {
         const limit = readOptionalNumber(payload, "limit");

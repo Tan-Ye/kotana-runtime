@@ -250,6 +250,64 @@ export {
   type LifeTickResult,
 } from "./application/life-engine-service.js";
 
+/** 导出 Stage 5.1 成长与反思（Growth & Reflection）。 */
+export {
+  GROWTH_SCHEMA_VERSION,
+  GrowthDomainError,
+  INTEREST_STAGES,
+  INTEREST_STAGE_LABELS,
+  REFLECTION_PERIOD_LABELS,
+  appendWorkRevision,
+  applyInterestDecay,
+  createLongTermGoal,
+  createPersonalWork,
+  deriveMonthlyPersonalityProposal,
+  evaluateStalledGoals,
+  formatReflectionPeriodKey,
+  isGrowthAuditRecord,
+  isInterestItem,
+  isLongTermGoal,
+  isPersonalWork,
+  isReflectionReport,
+  isVerifiedSkill,
+  normalizeInterestTopic,
+  recordGoalStepOutcome,
+  recordInterestEngagement,
+  recordVerifiedSkillExecution,
+  slugifyWorkTitle,
+  summarizePersonalityConsistency,
+  type GrowthAuditKind,
+  type GrowthAuditRecord,
+  type GrowthErrorCode,
+  type InterestItem,
+  type InterestStage,
+  type LongTermGoal,
+  type LongTermGoalStatus,
+  type LongTermPlanStep,
+  type MonthlyPersonalityProposal,
+  type PersonalWork,
+  type PersonalWorkRevision,
+  type PersonalWorkStatus,
+  type ReflectionPeriod,
+  type ReflectionReport,
+  type VerifiedSkill,
+} from "./domain/growth.js";
+export type {
+  GrowthAuditListOptions,
+  GrowthStore,
+  ReflectionListOptions,
+} from "./ports/growth-store.js";
+export {
+  FileGrowthStore,
+  type FileGrowthStoreOptions,
+} from "./adapters/persistence/file-growth-store.js";
+export {
+  GrowthReflectionService,
+  type GrowthReflectionServiceOptions,
+  type GrowthSummary,
+  type GrowthSyncResult,
+} from "./application/growth-reflection-service.js";
+
 /** 导出统一的时间解析工具函数。 */
 export { normalizeIsoTimestamp } from "./domain/time.js";
 

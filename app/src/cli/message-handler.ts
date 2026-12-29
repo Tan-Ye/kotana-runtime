@@ -33,6 +33,11 @@ import {
   EMOTION_LABELS,
 } from "../domain/life.js";
 import {
+  INTEREST_STAGE_LABELS,
+  REFLECTION_PERIOD_LABELS,
+  type ReflectionPeriod,
+} from "../domain/growth.js";
+import {
   consumeRuntimeStream,
   formatAgentScan,
   formatDispatchRecord,
@@ -69,7 +74,10 @@ export type MessageHandlerRuntime = Pick<
   | "executionControlService"
 > &
   Partial<
-    Pick<RuntimeComponents, "individualService" | "experienceService" | "lifeEngine">
+    Pick<
+      RuntimeComponents,
+      "individualService" | "experienceService" | "lifeEngine" | "growthService"
+    >
   >;
 
 /** 处理一条输入所需的信息。 */
@@ -276,6 +284,11 @@ async function dispatchMessage(
 
   if (line === "/life" || line.startsWith("/life ")) {
     await handleLifeCommand(line, runtime, write);
+    return sessionId;
+  }
+
+  if (line === "/growth" || line.startsWith("/growth ")) {
+    await handleGrowthCommand(line, runtime, write);
     return sessionId;
   }
 
@@ -1243,6 +1256,116 @@ async function handleLifeCommand(
   }
 
   throw new Error("用法：/life [status|activities|goals|home|on|off|tick]");
+}
+
+/** /growth：查看成长与反思进度（兴趣、长期目标、作品、实证技能、周期反思）。 */
+async function handleGrowthCommand(
+  line: string,
+  runtime: MessageHandlerRuntime,
+  write: (text: string) => void,
+): Promise<void> {
+  const service = runtime.growthService;
+  if (!service) {
+    write("当前环境未开启成长与反思服务。\n");
+    return;
+  }
+
+  const rest = line.slice("/growth".length).trim();
+  const [sub = "status", arg = ""] = rest.split(/\s+/u);
+
+  if (sub === "status") {
+    const summary = await service.getSummary();
+    write(
+      [
+        `兴趣：${summary.activeInterestsCount} 项活跃（共 ${summary.interestsCount} 项）`,
+        `长期目标：${summary.activeGoalsCount} 项进行中，${summary.completedGoalsCount} 项已完成`,
+        `个人作品：${summary.worksCount} 件；已验证技能：${summary.verifiedSkillsCount} 项`,
+        `反思报告：${summary.reflectionsCount} 份${summary.lastReflectionAt ? `（最近：${summary.lastReflectionAt.slice(0, 19)}）` : ""}`,
+        "",
+        "用法：/growth [status|interests|goals|works|skills|sync|reflect <daily|weekly|monthly>]",
+      ].join("\n") + "\n",
+    );
+    return;
+  }
+
+  if (sub === "interests") {
+    const items = await service.listInterests();
+    if (items.length === 0) {
+      write("还没有兴趣演化记录。先执行 /growth sync 或积累一些自主活动。\n");
+      return;
+    }
+    for (const item of items) {
+      write(
+        `${item.topic}\t${INTEREST_STAGE_LABELS[item.stage]}\t强度 ${item.strength.toFixed(2)}\t接触 ${item.engagementCount} 次\n`,
+      );
+    }
+    return;
+  }
+
+  if (sub === "goals") {
+    const goals = await service.listGoals();
+    if (goals.length === 0) {
+      write("还没有跨日长期目标。\n");
+      return;
+    }
+    for (const goal of goals) {
+      const done = goal.planSteps.filter((s) => s.status === "completed").length;
+      write(
+        `${goal.id.slice(0, 10)}\t${goal.status}\t${goal.title}（${done}/${goal.planSteps.length} 步）\n`,
+      );
+    }
+    return;
+  }
+
+  if (sub === "works") {
+    const works = await service.listWorks();
+    if (works.length === 0) {
+      write("还没有个人作品档案。\n");
+      return;
+    }
+    for (const work of works) {
+      write(
+        `${work.title}\tv${work.version}\t${work.status}\t${work.filePath}\n`,
+      );
+    }
+    return;
+  }
+
+  if (sub === "skills") {
+    const skills = await service.listSkills();
+    if (skills.length === 0) {
+      write("还没有经过真实执行验证的技能。\n");
+      return;
+    }
+    for (const skill of skills) {
+      write(
+        `${skill.name}\t${skill.category}\t实证 ${skill.verifiedExecutionCount} 次\n`,
+      );
+    }
+    return;
+  }
+
+  if (sub === "sync") {
+    const res = await service.syncFromLifeActivities();
+    write(
+      `已同步 ${res.syncedActivities} 条真实活动：兴趣跃迁 ${res.transitionedInterests} 项，技能更新 ${res.updatedSkills} 项，淡化 ${res.fadedTopics.length} 项，停滞暂停目标 ${res.pausedGoalIds.length} 项。\n`,
+    );
+    return;
+  }
+
+  if (sub === "reflect") {
+    const period: ReflectionPeriod =
+      arg === "weekly" || arg === "monthly" ? arg : "daily";
+    const report = await service.runReflection(period, { force: true });
+    write(
+      `已完成 ${report.periodKey} ${REFLECTION_PERIOD_LABELS[period]}${report.usedApi ? "" : "（纯本地汇总）"}：\n${report.summary}${report.outputFile ? `\n产物：${report.outputFile}` : ""}\n`,
+    );
+    return;
+  }
+
+  throw new Error(
+    "用法：/growth [status|interests|goals|works|skills|sync|reflect <daily|weekly|monthly>]",
+  );
 }
 
 /** 将毫秒时长格式化为紧凑中文。 */
