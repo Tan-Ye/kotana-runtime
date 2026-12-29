@@ -160,6 +160,8 @@ export const CLI_HELP = `Kotana 本地 CLI
                        查看后天人格变更与回滚审计历史
   /individual rollback <changeId> [原因]
                        回滚指定人格变更记录
+  /life [status|activities|goals|home|on|off|tick]
+                       查看与控制内在状态、自主活动、目标与个人空间
   /agents                             检测本机可用执行者、桌面客户端与本地模型服务
   /agents role <id> <岗位>            给检测到的执行者设置工作岗位
   /agents role <id> --clear           清除执行者的工作岗位

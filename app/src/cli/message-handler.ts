@@ -25,6 +25,14 @@ import {
   formatSentenceLength,
 } from "../domain/individual.js";
 import {
+  LIFE_ACTIVITY_LABELS,
+  MOOD_LABELS,
+  NEED_KEYS,
+  NEED_LABELS,
+  EMOTION_KEYS,
+  EMOTION_LABELS,
+} from "../domain/life.js";
+import {
   consumeRuntimeStream,
   formatAgentScan,
   formatDispatchRecord,
@@ -60,7 +68,9 @@ export type MessageHandlerRuntime = Pick<
   | "dispatchService"
   | "executionControlService"
 > &
-  Partial<Pick<RuntimeComponents, "individualService" | "experienceService">>;
+  Partial<
+    Pick<RuntimeComponents, "individualService" | "experienceService" | "lifeEngine">
+  >;
 
 /** 处理一条输入所需的信息。 */
 export interface HandleMessageOptions {
@@ -261,6 +271,11 @@ async function dispatchMessage(
 
   if (line === "/individual" || line.startsWith("/individual ")) {
     await handleIndividualCommand(line, runtime, write);
+    return sessionId;
+  }
+
+  if (line === "/life" || line.startsWith("/life ")) {
+    await handleLifeCommand(line, runtime, write);
     return sessionId;
   }
 
@@ -1116,6 +1131,118 @@ async function handleIndividualCommand(
   throw new Error(
     "用法：/individual [name|template|style|audit|rollback]",
   );
+}
+
+/** /life：查看与控制内在状态、自主活动、目标与个人空间。 */
+async function handleLifeCommand(
+  line: string,
+  runtime: MessageHandlerRuntime,
+  write: (text: string) => void,
+): Promise<void> {
+  const engine = runtime.lifeEngine;
+  if (!engine) {
+    write("当前环境未开启自主生活服务。\n");
+    return;
+  }
+
+  const rest = line.slice("/life".length).trim();
+  const [sub = "status"] = rest.split(/\s+/u);
+
+  if (sub === "status") {
+    const snap = await engine.getSnapshot();
+    const { state, settings, checkpoint } = snap;
+    const emotions = EMOTION_KEYS.map(
+      (key) => `${EMOTION_LABELS[key]} ${state.emotions[key].toFixed(2)}`,
+    ).join(" · ");
+    const needs = NEED_KEYS.map(
+      (key) => `${NEED_LABELS[key]} ${state.needs[key].toFixed(2)}`,
+    ).join(" · ");
+    const lines = [
+      `状态：${snap.paused ? "已暂停" : settings.enabled ? "运行中" : "已关闭"}（心境：${MOOD_LABELS[state.mood.current]}，精力：${state.energy.toFixed(2)}）`,
+      `注意力：${state.attention.focus}（优先级 ${state.attention.priority}）`,
+      `情绪：${emotions}`,
+      `需求：${needs}`,
+      `目标数（待推进）：${snap.activeGoalsCount}；最近活动记录：${snap.recentActivitiesCount} 条`,
+      `轻分享：${settings.shareEnabled ? "开启" : "关闭"}（今日 ${state.shareState.sharesToday}/${settings.maxSharesPerDay}，免打扰 ${settings.dndStartHour}:00–${settings.dndEndHour}:00）`,
+      ...(checkpoint
+        ? [`最近检查点：${checkpoint.reason}（${checkpoint.savedAt}）— ${checkpoint.note}`]
+        : []),
+      "",
+      "用法：/life [status|activities|goals|home|on|off|tick]",
+    ];
+    write(lines.join("\n") + "\n");
+    return;
+  }
+
+  if (sub === "activities") {
+    const list = await engine.listActivities({ limit: 15 });
+    if (list.length === 0) {
+      write("还没有自主活动记录。\n");
+      return;
+    }
+    for (const item of list) {
+      const files =
+        item.outputFiles.length > 0 ? ` [${item.outputFiles.join(", ")}]` : "";
+      write(
+        `${item.endedAt.slice(0, 19)}\t${LIFE_ACTIVITY_LABELS[item.kind]}\t${item.status}\t${item.summary}${files}\n`,
+      );
+    }
+    return;
+  }
+
+  if (sub === "goals") {
+    const goals = await engine.listGoals();
+    if (goals.length === 0) {
+      write("还没有记录探索目标。\n");
+      return;
+    }
+    for (const goal of goals) {
+      write(
+        `${goal.id.slice(0, 8)}\t${goal.status}\t${goal.title} — ${goal.question}\n`,
+      );
+    }
+    return;
+  }
+
+  if (sub === "home") {
+    const files = await engine.listHomeSpace();
+    if (files.length === 0) {
+      write("个人空间目录下还没有文件（可在 home/Books/ 放入 .md 或 .txt 书籍）。\n");
+      return;
+    }
+    for (const file of files) {
+      write(`${file.relativePath}\t${file.size} B\t${file.modifiedAt.slice(0, 19)}\n`);
+    }
+    return;
+  }
+
+  if (sub === "on") {
+    await engine.updateSettings({ enabled: true });
+    write("已开启自主生活循环。\n");
+    return;
+  }
+
+  if (sub === "off") {
+    await engine.updateSettings({ enabled: false });
+    write("已关闭自主生活循环（纯本地状态查询仍可用）。\n");
+    return;
+  }
+
+  if (sub === "tick") {
+    const result = await engine.tick({ allowActivity: true });
+    if (result.activity) {
+      write(
+        `已执行一轮：${LIFE_ACTIVITY_LABELS[result.activity.kind]}（${result.activity.status}）— ${result.activity.summary}${result.shared ? "（已轻分享）" : ""}\n`,
+      );
+      return;
+    }
+    write(
+      `已完成状态更新（精力 ${result.state.energy.toFixed(2)}，心境 ${MOOD_LABELS[result.state.mood.current]}）${result.skippedReason ? `：${result.skippedReason}` : ""}。\n`,
+    );
+    return;
+  }
+
+  throw new Error("用法：/life [status|activities|goals|home|on|off|tick]");
 }
 
 /** 将毫秒时长格式化为紧凑中文。 */

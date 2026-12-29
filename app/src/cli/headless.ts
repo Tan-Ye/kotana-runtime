@@ -112,8 +112,9 @@ export async function runHeadless(
   const log = createHeadlessLogger(config.dataDir);
   try {
     await runtime.individualService.onRuntimeStart();
+    await runtime.lifeEngine.start();
   } catch (error) {
-    log("error", `个体核心初始化失败：${formatError(error)}`);
+    log("error", `个体核心或生活引擎初始化失败：${formatError(error)}`);
     await instanceLock.release().catch(() => undefined);
     throw error;
   }
@@ -655,6 +656,7 @@ export async function runHeadless(
     await webConsole?.dispose().catch(() => undefined);
     // 退出前收敛所有等待中的审批，避免调用方永久挂起。
     await runtime.approvalService.dispose().catch(() => undefined);
+    await runtime.lifeEngine.stop().catch(() => undefined);
     await runtime.individualService.onRuntimeStop().catch(() => undefined);
     await instanceLock.release();
   }

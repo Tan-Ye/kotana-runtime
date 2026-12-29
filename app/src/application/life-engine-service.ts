@@ -1,0 +1,857 @@
+/**
+ * Life Engine 应用服务（LifeState 的唯一权威写入者）。
+ *
+ * 职责：
+ * 1. 纯本地 L0 潜意识状态演化（多情绪指数衰减、精力、需求与心境），零 API；
+ * 2. 注意力与中断优先级管理（急停 > 用户实时对话 > 在途自主活动 > 空闲）；
+ * 3. L1 行为效用评分与探索/利用决策，执行前经 CognitionGateway 预检；
+ * 4. 调度 4 类真实闭环活动（阅读续读、写笔记/日记、整理记忆、休息）与因果链目标；
+ * 5. 安全停机检查点落盘与离线不累积负面情绪保护；
+ * 6. 复用 proactiveDelivery 遵守免打扰/冷却/日上限进行主动轻分享。
+ */
+import type { ProactiveDeliveryService } from "companion-presence";
+import type { MemoryService } from "persistent-memory";
+import { createDomainId } from "../domain/identity.js";
+import {
+  LIFE_SCHEMA_VERSION,
+  applyActivityOutcomeToState,
+  applyUserConversationFeedback,
+  canInterruptAttention,
+  canSendLightShare,
+  createDefaultLifeSettings,
+  createInitialLifeState,
+  evolveLifeState,
+  formatLocalDayKey,
+  mergeLifeSettings,
+  recordLightShareSent,
+  transitionAttention,
+  type HomeSubdirectory,
+  type LifeActivityRecord,
+  type LifeCheckpoint,
+  type LifeGoal,
+  type LifeInterruptionReason,
+  type LifeSettings,
+  type LifeState,
+  type ReadingProgressEntry,
+  type UpdateLifeSettingsInput,
+} from "../domain/life.js";
+import {
+  evaluateActivityDecision,
+  type ActivityDecisionResult,
+} from "../domain/life-decision.js";
+import type { CognitionGateway } from "../ports/cognition-gateway.js";
+import type { ExecutionControl } from "../ports/execution-control.js";
+import type { HomeFileEntry, HomeSpace } from "../ports/home-space.js";
+import type {
+  LifeActivityListOptions,
+  LifeStore,
+} from "../ports/life-store.js";
+import type { ExperienceService } from "./experience-service.js";
+import type { IndividualService } from "./individual-service.js";
+import {
+  LIFE_COGNITION_PROFILES,
+  executeOrganizeMemoryActivity,
+  executeReadBookActivity,
+  executeRestActivity,
+  executeWriteNoteOrDiaryActivity,
+  hasOrganizableMemories,
+} from "./life-activities.js";
+import type { LifePromptContext } from "./prompt-assembler.js";
+
+/** LifeEngineService 构造选项（构造阶段零 I/O，保持 createRuntime 同步）。 */
+export interface LifeEngineServiceOptions {
+  readonly lifeStore: LifeStore;
+  readonly homeSpace: HomeSpace;
+  readonly cognitionGateway: CognitionGateway;
+  readonly experienceService: ExperienceService;
+  readonly memoryService: Pick<MemoryService, "list">;
+  /** 对 IndividualService 仅只读访问，绝不修改 IndividualState。 */
+  readonly individualReader: Pick<IndividualService, "getSnapshot">;
+  readonly executionControl?: Pick<ExecutionControl, "isPaused"> & {
+    readonly registerRun?: (controller: AbortController) => () => void;
+  };
+  readonly proactiveDelivery?: Pick<ProactiveDeliveryService, "deliver">;
+  readonly now?: () => string;
+  readonly onError?: (error: unknown) => void;
+}
+
+/** LifeEngine 完整只读状态快照（供 CLI `/life` 与控制面 `life.get` 使用）。 */
+export interface LifeSnapshot {
+  readonly running: boolean;
+  readonly paused: boolean;
+  readonly state: LifeState;
+  readonly settings: LifeSettings;
+  readonly checkpoint: LifeCheckpoint | null;
+  readonly activeGoalsCount: number;
+  readonly recentActivitiesCount: number;
+}
+
+/** 单次 tick 调度结果。 */
+export interface LifeTickResult {
+  readonly state: LifeState;
+  readonly decision?: ActivityDecisionResult;
+  readonly activity?: LifeActivityRecord;
+  readonly shared: boolean;
+  readonly skippedReason?: string;
+}
+
+/** 默认给模型看的近期活动窗口（72 小时）。 */
+const PROMPT_ACTIVITY_WINDOW_MS = 72 * 3_600_000;
+
+/** Life Engine 应用服务。 */
+export class LifeEngineService {
+  private readonly lifeStore: LifeStore;
+  private readonly homeSpace: HomeSpace;
+  private readonly cognitionGateway: CognitionGateway;
+  private readonly experienceService: ExperienceService;
+  private readonly memoryService: Pick<MemoryService, "list">;
+  private readonly individualReader: Pick<IndividualService, "getSnapshot">;
+  private readonly executionControl:
+    | LifeEngineServiceOptions["executionControl"]
+    | undefined;
+  private readonly proactiveDelivery:
+    | Pick<ProactiveDeliveryService, "deliver">
+    | undefined;
+  private readonly now: () => string;
+  private readonly onError: (error: unknown) => void;
+
+  private queue: Promise<void> = Promise.resolve();
+  private running = false;
+  private initialized = false;
+  private paused = false;
+  private inUserConversation = false;
+  private tickTimer: ReturnType<typeof setInterval> | undefined;
+  private decisionTimer: ReturnType<typeof setInterval> | undefined;
+  private activeController: AbortController | null = null;
+  private activeInterruptReason: LifeInterruptionReason | null = null;
+  private activeActivityMeta: {
+    readonly id: string;
+    readonly kind: LifeActivityRecord["kind"];
+    goalId?: string;
+    bookPath?: string;
+    charOffset?: number;
+  } | null = null;
+  private cachedSettings: LifeSettings = createDefaultLifeSettings();
+
+  constructor(options: LifeEngineServiceOptions) {
+    this.lifeStore = options.lifeStore;
+    this.homeSpace = options.homeSpace;
+    this.cognitionGateway = options.cognitionGateway;
+    this.experienceService = options.experienceService;
+    this.memoryService = options.memoryService;
+    this.individualReader = options.individualReader;
+    this.executionControl = options.executionControl;
+    this.proactiveDelivery = options.proactiveDelivery;
+    this.now = options.now ?? (() => new Date().toISOString());
+    this.onError = options.onError ?? (() => undefined);
+  }
+
+  /** 启动生命引擎：初始化个人空间 8 目录、按离线保护演化并开启本地定时器。 */
+  async start(): Promise<LifeState> {
+    const state = await this.runSerialized(async () => {
+      this.paused = this.executionControl?.isPaused() ?? false;
+      const loaded = await this.ensureInitializedLocked();
+      const nowIso = this.now();
+      const elapsedMs = computeElapsedMs(loaded.lastActiveSeenAt, nowIso);
+      const personality = await this.readPersonalitySafely();
+
+      // 启动时经过离线间隔：执行离线保护（负面情绪只减不增、不累积孤单焦虑）。
+      const evolved = this.cognitionGateway.runLocal("L0", () =>
+        evolveLifeState(loaded, elapsedMs, {
+          nowIso,
+          offline: elapsedMs > 0,
+          ...(personality === undefined ? {} : { personality }),
+        }),
+      );
+      const nextAttention = this.paused
+        ? transitionAttention(evolved, {
+            focus: "emergency_stop",
+            note: "重启时仍处于暂停状态",
+            nowIso,
+          })
+        : transitionAttention(evolved, {
+            focus: "idle_background",
+            nowIso,
+          });
+      await this.lifeStore.saveState(nextAttention);
+      this.running = true;
+      return nextAttention;
+    });
+
+    this.restartTimers();
+    return state;
+  }
+
+  /** 安全停机：停止定时器、取消在途活动、保存检查点与 LifeState。 */
+  async stop(): Promise<void> {
+    this.stopTimers();
+    this.running = false;
+    await this.abortActiveActivity("shutdown", "安全停机保存现场");
+
+    await this.runSerialized(async () => {
+      if (!this.initialized) {
+        return;
+      }
+      const current = await this.ensureInitializedLocked();
+      const nowIso = this.now();
+      const settled = transitionAttention(
+        {
+          ...current,
+          lastActiveSeenAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {
+          focus: this.paused ? "emergency_stop" : "idle_background",
+          nowIso,
+        },
+      );
+      await this.lifeStore.saveState(settled);
+    });
+  }
+
+  /** 急停联动：立即中止在途自主活动并保存检查点，返回中止数量。 */
+  async onRuntimePause(reason = "用户急停"): Promise<number> {
+    this.paused = true;
+    const aborted = await this.abortActiveActivity("emergency_stop", reason);
+
+    await this.runSerialized(async () => {
+      if (!this.initialized && (await this.lifeStore.loadState()) === null) {
+        return;
+      }
+      const current = await this.ensureInitializedLocked();
+      const next = transitionAttention(current, {
+        focus: "emergency_stop",
+        note: reason,
+        nowIso: this.now(),
+      });
+      await this.lifeStore.saveState(next);
+    });
+
+    return aborted;
+  }
+
+  /** 解除暂停联动：恢复注意力为空闲态，等待后续调度。 */
+  async onRuntimeResume(): Promise<void> {
+    this.paused = false;
+    await this.runSerialized(async () => {
+      if (!this.initialized && (await this.lifeStore.loadState()) === null) {
+        return;
+      }
+      const current = await this.ensureInitializedLocked();
+      if (current.attention.focus === "emergency_stop") {
+        const next = transitionAttention(current, {
+          focus: this.inUserConversation ? "user_conversation" : "idle_background",
+          nowIso: this.now(),
+        });
+        await this.lifeStore.saveState(next);
+      }
+    });
+  }
+
+  /** 用户开始实时对话：抢占注意力并立即优雅打断可中断的在途自主活动。 */
+  async beginUserInteraction(): Promise<void> {
+    this.inUserConversation = true;
+    await this.abortActiveActivity("user_conversation", "用户发起实时对话，让出注意力");
+
+    await this.runSerialized(async () => {
+      if (!this.initialized && (await this.lifeStore.loadState()) === null) {
+        return;
+      }
+      const current = await this.ensureInitializedLocked();
+      if (canInterruptAttention(current.attention, "user_conversation")) {
+        const next = transitionAttention(current, {
+          focus: "user_conversation",
+          nowIso: this.now(),
+        });
+        await this.lifeStore.saveState(next);
+      }
+    });
+  }
+
+  /** 用户对话结束：施加正向社交反馈并释放注意力。 */
+  async endUserInteraction(outcome: { readonly succeeded: boolean }): Promise<void> {
+    this.inUserConversation = false;
+    await this.runSerialized(async () => {
+      if (!this.initialized && (await this.lifeStore.loadState()) === null) {
+        return;
+      }
+      const current = await this.ensureInitializedLocked();
+      const updated = applyUserConversationFeedback(current, {
+        succeeded: outcome.succeeded,
+        nowIso: this.now(),
+      });
+      const next =
+        updated.attention.focus === "user_conversation"
+          ? transitionAttention(updated, {
+              focus: this.paused ? "emergency_stop" : "idle_background",
+              nowIso: this.now(),
+            })
+          : updated;
+      await this.lifeStore.saveState(next);
+    });
+  }
+
+  /** 执行一次完整的 L0 状态演化与可选的 L1 自主活动调度周期。 */
+  async tick(
+    options: {
+      readonly allowActivity?: boolean;
+      readonly explorationSeed?: number;
+    } = {},
+  ): Promise<LifeTickResult> {
+    // 第 1 阶段：在串行临界区内完成纯本地 L0 状态演化。
+    const phase1 = await this.runSerialized(async () => {
+      const state = await this.ensureInitializedLocked();
+      const nowIso = this.now();
+      const elapsedMs = computeElapsedMs(state.lastTickAt, nowIso);
+      const personality = await this.readPersonalitySafely();
+      const evolved = this.cognitionGateway.runLocal("L0", () =>
+        evolveLifeState(state, elapsedMs, {
+          nowIso,
+          offline: false,
+          ...(personality === undefined ? {} : { personality }),
+        }),
+      );
+      await this.lifeStore.saveState(evolved);
+      return {
+        state: evolved,
+        settings: this.cachedSettings,
+        personality,
+        nowIso,
+      };
+    });
+
+    const isPaused = this.paused || (this.executionControl?.isPaused() ?? false);
+    if (isPaused) {
+      return { state: phase1.state, shared: false, skippedReason: "系统处于暂停状态" };
+    }
+    if (this.inUserConversation) {
+      return { state: phase1.state, shared: false, skippedReason: "正在响应用户对话" };
+    }
+    if (!phase1.settings.enabled) {
+      return { state: phase1.state, shared: false, skippedReason: "自主生活循环已关闭" };
+    }
+    if (options.allowActivity === false) {
+      return { state: phase1.state, shared: false };
+    }
+    if (this.activeController !== null) {
+      return { state: phase1.state, shared: false, skippedReason: "已有在途自主活动" };
+    }
+
+    // 第 2 阶段：无副作用预检预算/权限，并执行纯本地 L1 效用决策。
+    const [goals, progressList, books, recentActivities, memories] =
+      await Promise.all([
+        this.lifeStore.loadGoals(),
+        this.lifeStore.loadReadingProgress(),
+        this.homeSpace.listBooks(),
+        this.lifeStore.listActivities({ limit: 30 }),
+        this.memoryService.list({ status: "active" }),
+      ]);
+
+    const readAccess = phase1.settings.autonomousApiEnabled
+      ? await this.cognitionGateway.evaluateAccess(LIFE_COGNITION_PROFILES.read_book)
+      : { allowed: false };
+    const autonomousApiAllowed =
+      phase1.settings.autonomousApiEnabled && readAccess.allowed;
+
+    const progressMap = new Map(progressList.map((entry) => [entry.relativePath, entry]));
+    const unreadBooks = books
+      .filter((book) => !progressMap.get(book.relativePath)?.completed)
+      .map((book) => ({
+        relativePath: book.relativePath,
+        title: book.title,
+        started: (progressMap.get(book.relativePath)?.charOffset ?? 0) > 0,
+      }));
+    const dayKey = formatLocalDayKey(phase1.nowIso);
+    const hasDiaryToday = recentActivities.some(
+      (item) =>
+        item.kind === "write_diary" &&
+        item.status === "completed" &&
+        formatLocalDayKey(item.endedAt) === dayKey,
+    );
+    const hasActivitiesToday = recentActivities.some(
+      (item) =>
+        item.status === "completed" &&
+        item.kind !== "rest" &&
+        formatLocalDayKey(item.endedAt) === dayKey,
+    );
+    const nowMs = Date.parse(phase1.nowIso);
+
+    const decision = this.cognitionGateway.runLocal("L1", () =>
+      evaluateActivityDecision({
+        state: phase1.state,
+        nowIso: phase1.nowIso,
+        paused: isPaused,
+        autonomousApiAllowed,
+        ...(phase1.personality === undefined
+          ? {}
+          : { personality: phase1.personality }),
+        recentActivities,
+        openGoals: goals.filter(
+          (goal) => goal.status === "open" || goal.status === "in_progress",
+        ),
+        unreadBooks,
+        hasOrganizableMemories: hasOrganizableMemories(memories, nowMs),
+        hasDiaryToday,
+        hasActivitiesToday,
+        ...(options.explorationSeed === undefined
+          ? {}
+          : { explorationSeed: options.explorationSeed }),
+      }),
+    );
+
+    if (decision.chosen === null) {
+      return {
+        state: phase1.state,
+        decision,
+        shared: false,
+        skippedReason: decision.reason,
+      };
+    }
+
+    // 第 3 阶段：占用注意力并执行选中的闭环活动（持 AbortController，不持串行队列锁）。
+    const activityId = `life-${createDomainId()}`;
+    const chosen = decision.chosen;
+    const controller = new AbortController();
+    const unregisterRun = this.executionControl?.registerRun?.(controller);
+    this.activeController = controller;
+    this.activeInterruptReason = null;
+    this.activeActivityMeta = {
+      id: activityId,
+      kind: chosen.kind,
+      ...(chosen.goalId === undefined ? {} : { goalId: chosen.goalId }),
+      ...(chosen.kind === "read_book" && chosen.targetId !== undefined
+        ? { bookPath: chosen.targetId }
+        : {}),
+    };
+
+    await this.runSerialized(async () => {
+      const current = await this.ensureInitializedLocked();
+      await this.lifeStore.saveState(
+        transitionAttention(current, {
+          focus: "active_autonomous_activity",
+          activityId,
+          activityKind: chosen.kind,
+          focusDepth: chosen.kind === "rest" ? 0.3 : 0.7,
+          interruptible: true,
+          note: decision.reason,
+          nowIso: phase1.nowIso,
+        }),
+      );
+    });
+
+    const activityDeps = {
+      homeSpace: this.homeSpace,
+      cognitionGateway: this.cognitionGateway,
+      experienceService: this.experienceService,
+      memoryService: this.memoryService,
+      getIndividualId: async () =>
+        (await this.individualReader.getSnapshot()).state.identity.individualId,
+    };
+
+    let resultRecord: LifeActivityRecord;
+    let shareCandidate: string | undefined;
+    let createdGoal = false;
+
+    try {
+      let executed;
+      if (chosen.kind === "read_book") {
+        executed = await executeReadBookActivity(activityDeps, {
+          activityId,
+          startedAt: phase1.nowIso,
+          endedAt: () => this.now(),
+          reason: decision.reason,
+          bookPath: chosen.targetId!,
+          progressList,
+          goals,
+          signal: controller.signal,
+          onCheckpoint: async (bookPath, charOffset) => {
+            if (this.activeActivityMeta !== null) {
+              this.activeActivityMeta.bookPath = bookPath;
+              this.activeActivityMeta.charOffset = charOffset;
+            }
+          },
+        });
+      } else if (chosen.kind === "write_note" || chosen.kind === "write_diary") {
+        executed = await executeWriteNoteOrDiaryActivity(activityDeps, {
+          activityId,
+          kind: chosen.kind,
+          startedAt: phase1.nowIso,
+          endedAt: () => this.now(),
+          reason: decision.reason,
+          state: phase1.state,
+          goals,
+          recentActivities,
+          ...(chosen.goalId === undefined ? {} : { targetGoalId: chosen.goalId }),
+          signal: controller.signal,
+          onCheckpoint: async (goalId) => {
+            if (this.activeActivityMeta !== null && goalId !== undefined) {
+              this.activeActivityMeta.goalId = goalId;
+            }
+          },
+        });
+      } else if (chosen.kind === "organize_memory") {
+        executed = await executeOrganizeMemoryActivity(activityDeps, {
+          activityId,
+          startedAt: phase1.nowIso,
+          endedAt: () => this.now(),
+          reason: decision.reason,
+          autonomousApiEnabled: autonomousApiAllowed,
+          signal: controller.signal,
+        });
+      } else {
+        executed = executeRestActivity({
+          activityId,
+          startedAt: phase1.nowIso,
+          endedAt: this.now(),
+          reason: decision.reason,
+        });
+      }
+
+      if (executed.updatedProgress !== undefined) {
+        await this.lifeStore.saveReadingProgress(executed.updatedProgress);
+      }
+      if (executed.updatedGoals !== undefined) {
+        await this.lifeStore.saveGoals(executed.updatedGoals);
+      }
+      createdGoal = executed.createdGoal !== undefined;
+      resultRecord = executed.record;
+      shareCandidate = executed.shareCandidate;
+    } catch (error) {
+      const endedAt = this.now();
+      const interrupted =
+        controller.signal.aborted || isAbortError(error);
+      if (interrupted) {
+        const interruptReason = this.activeInterruptReason ?? "shutdown";
+        resultRecord = {
+          schemaVersion: LIFE_SCHEMA_VERSION,
+          id: activityId,
+          kind: chosen.kind,
+          status: "interrupted",
+          startedAt: phase1.nowIso,
+          endedAt,
+          summary: `活动因 ${interruptReason} 中断，已保留现场检查点`,
+          reason: decision.reason,
+          usedApi: false,
+          cognitionLevel: chosen.requiresApi ? "L3" : "L1",
+          ...(chosen.goalId === undefined ? {} : { goalId: chosen.goalId }),
+          outputFiles: [],
+          evidenceIds: [],
+          memoryIds: [],
+          interruptedBy: interruptReason,
+        };
+      } else {
+        this.onError(error);
+        resultRecord = {
+          schemaVersion: LIFE_SCHEMA_VERSION,
+          id: activityId,
+          kind: chosen.kind,
+          status: "failed",
+          startedAt: phase1.nowIso,
+          endedAt,
+          summary: `活动执行失败：${error instanceof Error ? error.message : String(error)}`,
+          reason: decision.reason,
+          usedApi: chosen.requiresApi,
+          cognitionLevel: chosen.requiresApi ? "L3" : "L1",
+          outputFiles: [],
+          evidenceIds: [],
+          memoryIds: [],
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    } finally {
+      unregisterRun?.();
+      this.activeController = null;
+      this.activeActivityMeta = null;
+      this.activeInterruptReason = null;
+    }
+
+    // 第 4 阶段：追加不可变活动记录，回写 LifeState 并按需发送轻分享。
+    await this.lifeStore.appendActivity(resultRecord);
+    if (resultRecord.status === "completed") {
+      await this.lifeStore.clearCheckpoint().catch(() => undefined);
+    }
+
+    let shared = false;
+    const finalState = await this.runSerialized(async () => {
+      const current = await this.ensureInitializedLocked();
+      const finishedAt = resultRecord.endedAt;
+      let next = applyActivityOutcomeToState(current, {
+        kind: resultRecord.kind,
+        completed: resultRecord.status === "completed",
+        nowIso: finishedAt,
+        createdGoal,
+      });
+
+      if (
+        resultRecord.status === "completed" &&
+        shareCandidate !== undefined &&
+        this.proactiveDelivery !== undefined &&
+        !this.paused &&
+        !this.inUserConversation
+      ) {
+        const check = canSendLightShare(
+          next.shareState,
+          this.cachedSettings,
+          finishedAt,
+        );
+        if (check.allowed) {
+          try {
+            await this.proactiveDelivery.deliver(shareCandidate);
+            next = {
+              ...next,
+              shareState: recordLightShareSent(next.shareState, finishedAt),
+            };
+            shared = true;
+          } catch (error) {
+            // 轻分享渠道不可用不应影响主活动闭环完成。
+            this.onError(error);
+          }
+        }
+      }
+
+      if (next.attention.activityId === activityId) {
+        next = transitionAttention(next, {
+          focus: this.paused
+            ? "emergency_stop"
+            : this.inUserConversation
+              ? "user_conversation"
+              : "idle_background",
+          nowIso: finishedAt,
+        });
+      }
+
+      await this.lifeStore.saveState(next);
+      return next;
+    });
+
+    return {
+      state: finalState,
+      decision,
+      activity: resultRecord,
+      shared,
+    };
+  }
+
+  /** 获取完整只读快照。 */
+  async getSnapshot(): Promise<LifeSnapshot> {
+    const state = await this.runSerialized(() => this.ensureInitializedLocked());
+    const [goals, activities, checkpoint] = await Promise.all([
+      this.lifeStore.loadGoals(),
+      this.lifeStore.listActivities({ limit: 50 }),
+      this.lifeStore.loadCheckpoint(),
+    ]);
+    return {
+      running: this.running,
+      paused: this.paused || (this.executionControl?.isPaused() ?? false),
+      state,
+      settings: this.cachedSettings,
+      checkpoint,
+      activeGoalsCount: goals.filter(
+        (goal) => goal.status === "open" || goal.status === "in_progress",
+      ).length,
+      recentActivitiesCount: activities.length,
+    };
+  }
+
+  /** 读取活动日志。 */
+  async listActivities(
+    options?: LifeActivityListOptions,
+  ): Promise<readonly LifeActivityRecord[]> {
+    return this.lifeStore.listActivities(options);
+  }
+
+  /** 读取全部因果链目标。 */
+  async listGoals(): Promise<readonly LifeGoal[]> {
+    return this.lifeStore.loadGoals();
+  }
+
+  /** 读取本地书籍阅读进度。 */
+  async listReadingProgress(): Promise<readonly ReadingProgressEntry[]> {
+    return this.lifeStore.loadReadingProgress();
+  }
+
+  /** 浏览个人空间 `<dataDir>/home/`。 */
+  async listHomeSpace(
+    subdir?: HomeSubdirectory,
+  ): Promise<readonly HomeFileEntry[]> {
+    return this.homeSpace.listDirectory(subdir);
+  }
+
+  /** 校验并更新 LifeSettings，动态调整定时器。 */
+  async updateSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettings> {
+    const updated = await this.runSerialized(async () => {
+      await this.ensureInitializedLocked();
+      const next = mergeLifeSettings(this.cachedSettings, patch);
+      await this.lifeStore.saveSettings(next);
+      this.cachedSettings = next;
+      return next;
+    });
+    if (this.running) {
+      this.restartTimers();
+    }
+    return updated;
+  }
+
+  /** 生成供 PromptAssembler 注入的只读近期真实生活上下文。 */
+  async getPromptContext(): Promise<LifePromptContext | undefined> {
+    if (!this.initialized && (await this.lifeStore.loadState()) === null) {
+      return undefined;
+    }
+    const state = await this.runSerialized(() => this.ensureInitializedLocked());
+    const nowIso = this.now();
+    const sinceIso = new Date(
+      Date.parse(nowIso) - PROMPT_ACTIVITY_WINDOW_MS,
+    ).toISOString();
+    const [activities, goals] = await Promise.all([
+      this.lifeStore.listActivities({ since: sinceIso, limit: 20 }),
+      this.lifeStore.loadGoals(),
+    ]);
+
+    const completed = activities
+      .filter((item) => item.status === "completed")
+      .slice(-10)
+      .map((item) => ({
+        endedAt: item.endedAt,
+        kind: item.kind,
+        summary: item.summary,
+        outputFiles: item.outputFiles,
+      }));
+    const openGoals = goals
+      .filter((goal) => goal.status === "open" || goal.status === "in_progress")
+      .slice(0, 5)
+      .map((goal) => ({
+        title: goal.title,
+        question: goal.question,
+        status: goal.status,
+      }));
+
+    return {
+      mood: state.mood.current,
+      energy: state.energy,
+      attentionFocus: state.attention.focus,
+      openGoals,
+      recentActivities: completed,
+    };
+  }
+
+  /** 幂等初始化 `<dataDir>/home/`、`settings.json` 与 `state.json`。 */
+  private async ensureInitializedLocked(): Promise<LifeState> {
+    await this.homeSpace.ensureLayout();
+    const storedSettings = await this.lifeStore.loadSettings();
+    if (storedSettings !== null) {
+      this.cachedSettings = storedSettings;
+    } else {
+      this.cachedSettings = createDefaultLifeSettings();
+      await this.lifeStore.saveSettings(this.cachedSettings);
+    }
+
+    const storedState = await this.lifeStore.loadState();
+    if (storedState !== null) {
+      this.initialized = true;
+      return storedState;
+    }
+
+    const fresh = createInitialLifeState(this.now());
+    await this.lifeStore.saveState(fresh);
+    this.initialized = true;
+    return fresh;
+  }
+
+  private async abortActiveActivity(
+    reason: LifeInterruptionReason,
+    note: string,
+  ): Promise<number> {
+    const controller = this.activeController;
+    if (controller === null || controller.signal.aborted) {
+      return 0;
+    }
+
+    this.activeInterruptReason = reason;
+    const meta = this.activeActivityMeta;
+    const checkpoint: LifeCheckpoint = {
+      schemaVersion: LIFE_SCHEMA_VERSION,
+      savedAt: this.now(),
+      reason,
+      ...(meta === null
+        ? {}
+        : {
+            activityId: meta.id,
+            activityKind: meta.kind,
+            ...(meta.goalId === undefined ? {} : { goalId: meta.goalId }),
+            ...(meta.bookPath === undefined ? {} : { bookPath: meta.bookPath }),
+            ...(meta.charOffset === undefined
+              ? {}
+              : { charOffset: meta.charOffset }),
+          }),
+      note,
+    };
+
+    try {
+      await this.lifeStore.saveCheckpoint(checkpoint);
+    } catch (error) {
+      this.onError(error);
+    }
+
+    controller.abort(reason);
+    return 1;
+  }
+
+  private async readPersonalitySafely() {
+    try {
+      return (await this.individualReader.getSnapshot()).state.personality
+        .current;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private restartTimers(): void {
+    this.stopTimers();
+    if (!this.running) return;
+
+    const tickMs = Math.max(5_000, this.cachedSettings.tickIntervalMs);
+    this.tickTimer = setInterval(() => {
+      void this.tick({ allowActivity: false }).catch((error) => this.onError(error));
+    }, tickMs);
+    this.tickTimer.unref?.();
+
+    const decisionMs = Math.max(30_000, this.cachedSettings.decisionIntervalMs);
+    this.decisionTimer = setInterval(() => {
+      void this.tick({ allowActivity: true }).catch((error) => this.onError(error));
+    }, decisionMs);
+    this.decisionTimer.unref?.();
+  }
+
+  private stopTimers(): void {
+    if (this.tickTimer !== undefined) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = undefined;
+    }
+    if (this.decisionTimer !== undefined) {
+      clearInterval(this.decisionTimer);
+      this.decisionTimer = undefined;
+    }
+  }
+
+  private runSerialized<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(operation, operation);
+    this.queue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+}
+
+function computeElapsedMs(previousIso: string, nowIso: string): number {
+  const prevMs = Date.parse(previousIso);
+  const nowMs = Date.parse(nowIso);
+  if (!Number.isFinite(prevMs) || !Number.isFinite(nowMs)) {
+    return 0;
+  }
+  return Math.max(0, nowMs - prevMs);
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}

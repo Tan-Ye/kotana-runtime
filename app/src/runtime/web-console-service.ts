@@ -15,6 +15,7 @@ import type { RuntimeComponents } from "./create-runtime.js";
 import type { PetRuntime } from "./pet-runtime.js";
 import { PetSettingsStore } from "../adapters/pet/pet-settings-store.js";
 import type { PetSettingsPatch } from "../adapters/pet/kotana-pet-process.js";
+import { isHomeSubdirectory } from "../domain/life.js";
 
 /** 处理一条值班台请求；source 由传输层给出，用于来源限流与审计。 */
 export type WebConsoleRequestHandler = (
@@ -231,6 +232,64 @@ export function createWebConsoleService(
         return runtime.personaService.reset();
       case "individual.get":
         return runtime.individualService.getSnapshot();
+      case "life.get":
+        return runtime.lifeEngine.getSnapshot();
+      case "life.activities.list": {
+        const limit = readOptionalNumber(payload, "limit");
+        const since = readOptionalString(payload, "since");
+        return runtime.lifeEngine.listActivities({
+          ...(limit === undefined ? {} : { limit }),
+          ...(since === undefined ? {} : { since }),
+        });
+      }
+      case "life.goals.list":
+        return runtime.lifeEngine.listGoals();
+      case "life.home.list": {
+        const subdir = readOptionalString(payload, "subdir");
+        if (subdir !== undefined && !isHomeSubdirectory(subdir)) {
+          throw new Error("subdir 必须是合法的个人空间子目录名称");
+        }
+        return runtime.lifeEngine.listHomeSpace(subdir);
+      }
+      case "life.settings.update": {
+        const object = readObject(payload);
+        return runtime.lifeEngine.updateSettings({
+          ...(typeof object.enabled === "boolean"
+            ? { enabled: object.enabled }
+            : {}),
+          ...(typeof object.autonomousApiEnabled === "boolean"
+            ? { autonomousApiEnabled: object.autonomousApiEnabled }
+            : {}),
+          ...(typeof object.shareEnabled === "boolean"
+            ? { shareEnabled: object.shareEnabled }
+            : {}),
+          ...(typeof object.tickIntervalMs === "number"
+            ? { tickIntervalMs: object.tickIntervalMs }
+            : {}),
+          ...(typeof object.decisionIntervalMs === "number"
+            ? { decisionIntervalMs: object.decisionIntervalMs }
+            : {}),
+          ...(typeof object.shareCooldownMs === "number"
+            ? { shareCooldownMs: object.shareCooldownMs }
+            : {}),
+          ...(typeof object.maxSharesPerDay === "number"
+            ? { maxSharesPerDay: object.maxSharesPerDay }
+            : {}),
+          ...(typeof object.dndStartHour === "number"
+            ? { dndStartHour: object.dndStartHour }
+            : {}),
+          ...(typeof object.dndEndHour === "number"
+            ? { dndEndHour: object.dndEndHour }
+            : {}),
+        });
+      }
+      case "life.tick": {
+        const allowActivity =
+          payload && typeof payload === "object" && "allowActivity" in payload
+            ? (payload as Record<string, unknown>).allowActivity !== false
+            : true;
+        return runtime.lifeEngine.tick({ allowActivity });
+      }
       case "individual.audit.list": {
         const limit = readOptionalNumber(payload, "limit");
         const since = readOptionalString(payload, "since");

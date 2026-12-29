@@ -18,8 +18,32 @@ import {
   readExperienceMetadata,
   type ExperienceSubjectType,
 } from "../domain/experience.js";
+import type {
+  AttentionFocusKind,
+  LifeActivityKind,
+  MoodKind,
+} from "../domain/life.js";
+import { LIFE_ACTIVITY_LABELS, MOOD_LABELS } from "../domain/life.js";
 import type { Mode } from "../domain/mode.js";
 import type { Task } from "../domain/task.js";
+
+/** 供 PromptAssembler 渲染内在状态与近期真实自主活动的只读上下文。 */
+export interface LifePromptContext {
+  readonly mood: MoodKind;
+  readonly energy: number;
+  readonly attentionFocus: AttentionFocusKind;
+  readonly openGoals: readonly {
+    readonly title: string;
+    readonly question: string;
+    readonly status: string;
+  }[];
+  readonly recentActivities: readonly {
+    readonly endedAt: string;
+    readonly kind: LifeActivityKind;
+    readonly summary: string;
+    readonly outputFiles: readonly string[];
+  }[];
+}
 
 /** 供 PromptAssembler 渲染持续个体身份与人格的只读上下文。 */
 export interface IndividualPromptContext {
@@ -52,6 +76,8 @@ export interface PromptAssemblerInput {
   readonly persona?: Persona;
   /** 持续个体上下文；提供时优先于旧 persona 渲染三层人格与三套时间。 */
   readonly individual?: IndividualPromptContext;
+  /** 内在状态与近期真实自主活动上下文（只读）。 */
+  readonly lifeContext?: LifePromptContext;
 }
 
 /**
@@ -75,6 +101,8 @@ export interface LocalPromptAssemblerOptions {
   readonly summaryTokenBudget?: number;
   /** 本机活动摘要段的粗略 token 预算；默认 400。 */
   readonly activityDigestTokenBudget?: number;
+  /** 内在状态与近期真实生活记录段的粗略 token 预算；默认 350。 */
+  readonly lifeContextTokenBudget?: number;
 }
 
 /** 默认记忆预算：大约容纳 6–10 条短记忆，不挤占对话窗口。 */
@@ -88,6 +116,9 @@ const DEFAULT_SUMMARY_TOKEN_BUDGET = 600;
 
 /** 活动摘要段的默认预算。 */
 const DEFAULT_ACTIVITY_DIGEST_TOKEN_BUDGET = 400;
+
+/** 内在状态与近期真实生活记录段的默认预算。 */
+const DEFAULT_LIFE_CONTEXT_TOKEN_BUDGET = 350;
 
 /** 记忆条目的最小可用预算；低于它就不再塞新条目。 */
 const MIN_MEMORY_TOKENS = 24;
@@ -133,6 +164,9 @@ export class LocalPromptAssembler implements PromptAssembler {
   /** 本机活动摘要预算。 */
   private readonly activityDigestTokenBudget: number;
 
+  /** 内在状态与近期生活记录预算。 */
+  private readonly lifeContextTokenBudget: number;
+
   /** 创建装配器；预算不合法时退回默认值。 */
   constructor(options: LocalPromptAssemblerOptions = {}) {
     this.memoryTokenBudget = normalizeBudget(
@@ -150,6 +184,10 @@ export class LocalPromptAssembler implements PromptAssembler {
     this.activityDigestTokenBudget = normalizeBudget(
       options.activityDigestTokenBudget,
       DEFAULT_ACTIVITY_DIGEST_TOKEN_BUDGET,
+    );
+    this.lifeContextTokenBudget = normalizeBudget(
+      options.lifeContextTokenBudget,
+      DEFAULT_LIFE_CONTEXT_TOKEN_BUDGET,
     );
   }
 
@@ -192,6 +230,9 @@ export class LocalPromptAssembler implements PromptAssembler {
         `用户最近在本机的活动摘要（仅作背景，不要主动盘问或逐条复述）：\n${clippedDigest}`,
       );
     }
+
+    const lifeSection = this.renderLifeContext(input.lifeContext);
+    if (lifeSection) sections.push(lifeSection);
 
     const tasks = input.sessionKind === "companion" ? "" : this.renderTasks(input.tasks);
     if (tasks) sections.push(tasks);
@@ -385,6 +426,41 @@ export class LocalPromptAssembler implements PromptAssembler {
     if (lines.length === 0) return "";
 
     return [header, ...lines].join("\n");
+  }
+
+  /** 渲染当前内在状态、开放目标与近 72 小时真实已完成活动记录。 */
+  private renderLifeContext(
+    context: LifePromptContext | undefined,
+  ): string {
+    if (!context || this.lifeContextTokenBudget <= 0) return "";
+
+    const lines: string[] = [
+      "【当前内在状态与近期真实生活记录】",
+      "回答「这几天干了什么」或谈及个人活动时，必须完全基于以下真实记录与长期记忆证据，未读完的章节或尚未完成的计划绝不能说成已完成。",
+      `- 当前心境：${MOOD_LABELS[context.mood] ?? context.mood}；精力：${context.energy.toFixed(2)}`,
+    ];
+
+    if (context.openGoals.length > 0) {
+      lines.push("- 进行中/待探索目标：");
+      for (const goal of context.openGoals.slice(0, 5)) {
+        lines.push(`  · ${goal.title}（${goal.status}）：${goal.question}`);
+      }
+    }
+
+    if (context.recentActivities.length > 0) {
+      lines.push("- 近 72 小时真实已完成的自主活动：");
+      for (const act of context.recentActivities.slice(-8)) {
+        const files =
+          act.outputFiles.length > 0 ? ` [${act.outputFiles.join(", ")}]` : "";
+        lines.push(
+          `  · ${formatDate(act.endedAt)} ${LIFE_ACTIVITY_LABELS[act.kind]}：${act.summary}${files}`,
+        );
+      }
+    } else {
+      lines.push("- 近 72 小时没有已完成的自主活动记录。");
+    }
+
+    return clipSectionToBudget(lines.join("\n"), this.lifeContextTokenBudget);
   }
 
   private renderTasks(tasks: readonly Task[] | undefined): string {

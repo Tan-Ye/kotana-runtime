@@ -130,6 +130,18 @@ describe("data-backup 安全与领域边界", () => {
     expect(isAllowedBackupPath("individual/personality-audit.jsonl")).toBe(true);
   });
 
+  it("life 与 home 目录同时纳入备份、恢复与清除白名单", () => {
+    expect(rootApi.BACKUP_ENTRIES.some((entry) => entry.id === "life")).toBe(true);
+    expect(rootApi.CLEAR_ENTRIES.some((entry) => entry.id === "life")).toBe(true);
+    expect(isAllowedBackupPath("life/state.json")).toBe(true);
+    expect(isAllowedBackupPath("life/activity-log.jsonl")).toBe(true);
+
+    expect(rootApi.BACKUP_ENTRIES.some((entry) => entry.id === "home")).toBe(true);
+    expect(rootApi.CLEAR_ENTRIES.some((entry) => entry.id === "home")).toBe(true);
+    expect(isAllowedBackupPath("home/Diary/2026-12-29.md")).toBe(true);
+    expect(isAllowedBackupPath("home/Books/sample.md")).toBe(true);
+  });
+
   it("budget 目录同时纳入备份、恢复与清除白名单", () => {
     expect(rootApi.BACKUP_ENTRIES.some((entry) => entry.id === "budget")).toBe(
       true,

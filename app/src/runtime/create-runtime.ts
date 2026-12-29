@@ -28,6 +28,8 @@ import {
   FileIndividualStateStore,
   FilePersonalityAuditStore,
 } from "../adapters/persistence/file-individual-store.js";
+import { FileHomeSpace } from "../adapters/persistence/file-home-space.js";
+import { FileLifeStore } from "../adapters/persistence/file-life-store.js";
 import { FileSessionStore } from "../adapters/persistence/file-session-store.js";
 import { COMPANION_SESSION_ID } from "../domain/session.js";
 import { ProviderProactiveMessageModel } from "../adapters/companion/provider-proactive-model.js";
@@ -92,6 +94,7 @@ import {
   IndividualBackedPersonaService,
   IndividualService,
 } from "../application/individual-service.js";
+import { LifeEngineService } from "../application/life-engine-service.js";
 import {
   ConversationContextService,
   ProviderConversationSummarizer,
@@ -226,6 +229,8 @@ export interface CreateRuntimeOptions {
   readonly personalityAuditStore?: PersonalityAuditStore;
   /** 个体核心服务；未提供时自动组装。 */
   readonly individualService?: IndividualService;
+  /** 自主生活引擎（Life Engine）；未提供时自动组装。 */
+  readonly lifeEngine?: LifeEngineService;
   /** 会话上下文窗口与摘要服务；未提供时使用默认窗口。 */
   readonly conversationContext?: ConversationContextService;
   /** 对话摘要器；未提供时用当前 Provider 生成。 */
@@ -331,6 +336,8 @@ export interface RuntimeComponents {
   readonly personaService: PersonaService;
   /** 个体核心服务；持续身份、三套时间与三层人格的唯一权威写入者。 */
   readonly individualService: IndividualService;
+  /** 自主生活引擎；LifeState 的唯一权威写入者。 */
+  readonly lifeEngine: LifeEngineService;
   /** 会话滑动窗口与摘要。 */
   readonly conversationContext: ConversationContextService;
   /** 采集数据变成的对话上下文与记忆。 */
@@ -607,11 +614,13 @@ export function createRuntime(
     now,
   });
 
-  // 4. 人格、对话上下文、记忆抽取、活动摘要、主动关心与主对话循环。
+  // 4. 人格、对话上下文、记忆抽取、活动摘要、主动关心、自主生活引擎与主对话循环。
   const companion = assembleCompanionSystem({
     dataDir: config.dataDir,
     fileWriteQueue,
     provider,
+    cognitionGateway,
+    executionControlService,
     sessionStore,
     sessionService,
     runLogger,
@@ -621,6 +630,19 @@ export function createRuntime(
     insightSource: tooling.insightSource,
     options,
     now,
+  });
+
+  // 急停与恢复联动：任意入口（CLI / QQ / 值班台）急停都会冻结个体活跃计时并中止在途自主活动。
+  executionControlService.registerStopHandler((reason) =>
+    companion.lifeEngine.onRuntimePause(reason),
+  );
+  executionControlService.onChange((status) => {
+    if (status.paused) {
+      void companion.individualService.onRuntimePause().catch(() => undefined);
+    } else {
+      void companion.individualService.onRuntimeResume().catch(() => undefined);
+      void companion.lifeEngine.onRuntimeResume().catch(() => undefined);
+    }
   });
 
   // 5. 风控、急停、桌面任务、审批、管家派活与目录自动派单。
@@ -684,6 +706,7 @@ export function createRuntime(
     memoryCapture: companion.memoryCapture,
     personaService: companion.personaService,
     individualService: companion.individualService,
+    lifeEngine: companion.lifeEngine,
     conversationContext: companion.conversationContext,
     activityContext: companion.activityContext,
     proactiveService: companion.proactiveService,
@@ -947,6 +970,8 @@ function assembleCompanionSystem(input: {
   readonly dataDir: string;
   readonly fileWriteQueue: FileWriteQueue;
   readonly provider: Provider;
+  readonly cognitionGateway: CognitionGateway;
+  readonly executionControlService: ExecutionControlService;
   readonly sessionStore: SessionStore;
   readonly sessionService: SessionService;
   readonly runLogger: RunLogger;
@@ -961,6 +986,8 @@ function assembleCompanionSystem(input: {
     dataDir,
     fileWriteQueue,
     provider,
+    cognitionGateway,
+    executionControlService,
     sessionStore,
     sessionService,
     runLogger,
@@ -1027,6 +1054,34 @@ function assembleCompanionSystem(input: {
       memoryService: memory.memoryService,
       ...(now ? { now: () => Date.parse(now()) } : {}),
     });
+  const proactiveActivityStore = new FileProactiveActivityStore({
+    dataDir,
+    writeQueue: fileWriteQueue,
+  });
+  const proactiveDelivery = new ProactiveDeliveryService({
+    channels: options.proactiveChannels ?? [new SystemNotificationChannel()],
+    activityStore: proactiveActivityStore,
+    ...(now ? { now } : {}),
+  });
+  const lifeEngine =
+    options.lifeEngine ??
+    new LifeEngineService({
+      lifeStore: new FileLifeStore({
+        dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      homeSpace: new FileHomeSpace({
+        dataDir,
+        writeQueue: fileWriteQueue,
+      }),
+      cognitionGateway,
+      experienceService: memory.experienceService,
+      memoryService: memory.memoryService,
+      individualReader: individualService,
+      executionControl: executionControlService,
+      proactiveDelivery,
+      ...(now ? { now } : {}),
+    });
   const runtimeService = new RuntimeService({
     sessionStore,
     sessionService,
@@ -1040,19 +1095,15 @@ function assembleCompanionSystem(input: {
     promptAssembler: options.promptAssembler ?? new LocalPromptAssembler(),
     personaService,
     ...(useCustomPersona ? {} : { individualReader: individualService }),
+    lifeObserver: {
+      onUserInteractionStart: () => lifeEngine.beginUserInteraction(),
+      onUserInteractionEnd: (outcome) => lifeEngine.endUserInteraction(outcome),
+      getLifePromptContext: () => lifeEngine.getPromptContext(),
+    },
     conversationContext,
     conversationSummarizer,
     memoryCapture,
     activityContextProvider: () => activityContext.getDigest(),
-    ...(now ? { now } : {}),
-  });
-  const proactiveActivityStore = new FileProactiveActivityStore({
-    dataDir,
-    writeQueue: fileWriteQueue,
-  });
-  const proactiveDelivery = new ProactiveDeliveryService({
-    channels: options.proactiveChannels ?? [new SystemNotificationChannel()],
-    activityStore: proactiveActivityStore,
     ...(now ? { now } : {}),
   });
   const proactiveService =
@@ -1077,6 +1128,7 @@ function assembleCompanionSystem(input: {
   return {
     personaService,
     individualService,
+    lifeEngine,
     conversationContext,
     memoryCapture,
     activityContext,

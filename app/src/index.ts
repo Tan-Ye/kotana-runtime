@@ -147,6 +147,109 @@ export {
   type IndividualSnapshot,
 } from "./application/individual-service.js";
 
+/** 导出 Stage 4 内在状态与自主生活闭环（Life Engine）。 */
+export {
+  ATTENTION_PRIORITIES,
+  EMOTION_KEYS,
+  EMOTION_LABELS,
+  EMOTION_SPECS,
+  HOME_SUBDIRECTORIES,
+  LIFE_ACTIVITY_KINDS,
+  LIFE_ACTIVITY_LABELS,
+  LIFE_SCHEMA_VERSION,
+  LifeDomainError,
+  MOOD_KINDS,
+  MOOD_LABELS,
+  NEED_HOURLY_GROWTH,
+  NEED_KEYS,
+  NEED_LABELS,
+  NEGATIVE_EMOTION_KEYS,
+  applyActivityOutcomeToState,
+  applyEmotionStimulus,
+  applyUserConversationFeedback,
+  canInterruptAttention,
+  canSendLightShare,
+  computeMoodState,
+  createDefaultLifeSettings,
+  createInitialLifeState,
+  createLifeGoal,
+  evolveLifeState,
+  formatLocalDayKey,
+  isHomeSubdirectory,
+  isInDndWindow,
+  isLifeActivityRecord,
+  isLifeCheckpoint,
+  isLifeGoal,
+  isLifeSettings,
+  isLifeState,
+  isReadingProgressEntry,
+  mergeLifeSettings,
+  recordLightShareSent,
+  transitionAttention,
+  type ActivityOutcomeEffect,
+  type AttentionFocusKind,
+  type AttentionState,
+  type EmotionKey,
+  type EmotionSpec,
+  type EmotionStimulusTrack,
+  type HomeSubdirectory,
+  type LifeActivityKind,
+  type LifeActivityRecord,
+  type LifeActivityStatus,
+  type LifeCheckpoint,
+  type LifeErrorCode,
+  type LifeGoal,
+  type LifeGoalStatus,
+  type LifeInterruptionReason,
+  type LifeSettings,
+  type LifeShareState,
+  type LifeState,
+  type MoodKind,
+  type MoodState,
+  type NeedKey,
+  type ReadingProgressEntry,
+  type UpdateLifeSettingsInput,
+  type WritableHomeSubdirectory,
+} from "./domain/life.js";
+export {
+  evaluateActivityDecision,
+  pickExplorationBand,
+  type ActivityDecisionResult,
+  type DecisionCandidate,
+  type DecisionContext,
+  type ExcludedCandidate,
+  type ExplorationBand,
+  type ScoredDecisionCandidate,
+  type UnreadBookCandidate,
+  type UtilityScoreBreakdown,
+} from "./domain/life-decision.js";
+export type {
+  LifeActivityListOptions,
+  LifeStore,
+} from "./ports/life-store.js";
+export type {
+  BookChunkResult,
+  HomeBookEntry,
+  HomeFileEntry,
+  HomeSpace,
+  WriteHomeFileResult,
+} from "./ports/home-space.js";
+export {
+  FileLifeStore,
+  type FileLifeStoreOptions,
+} from "./adapters/persistence/file-life-store.js";
+export {
+  FileHomeSpace,
+  normalizeRelativeHomePath,
+  type FileHomeSpaceOptions,
+} from "./adapters/persistence/file-home-space.js";
+export {
+  LifeEngineService,
+  type LifeEngineServiceOptions,
+  type LifeSnapshot,
+  type LifeTickResult,
+} from "./application/life-engine-service.js";
+
 /** 导出统一的时间解析工具函数。 */
 export { normalizeIsoTimestamp } from "./domain/time.js";
 

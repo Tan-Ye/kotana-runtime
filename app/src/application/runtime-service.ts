@@ -24,7 +24,7 @@ import {
   isLocalOnlyMemory,
 } from "../domain/experience.js";
 import type { RuntimeState } from "../domain/runtime-state.js";
-import type { PromptAssembler } from "./prompt-assembler.js";
+import type { LifePromptContext, PromptAssembler } from "./prompt-assembler.js";
 import type { RuntimeStateReader } from "./mode-task-service.js";
 import type { SessionService } from "./session-service.js";
 import type {
@@ -71,6 +71,14 @@ export interface RuntimeServiceOptions {
   readonly personaService?: Pick<PersonaService, "get">;
   /** 只读个体快照读取器；提供时优先以三层人格与三套时间装配系统提示（无写权限）。 */
   readonly individualReader?: Pick<IndividualService, "getSnapshot">;
+  /** 可选：生命引擎协作钩子（对话抢占注意力、社交反馈与只读近期真实活动上下文）。 */
+  readonly lifeObserver?: {
+    readonly onUserInteractionStart?: () => Promise<void> | void;
+    readonly onUserInteractionEnd?: (outcome: {
+      readonly succeeded: boolean;
+    }) => Promise<void> | void;
+    readonly getLifePromptContext?: () => Promise<LifePromptContext | undefined>;
+  };
   /** 会话滑动窗口与摘要；未提供时仍发送完整会话。 */
   readonly conversationContext?: ConversationContextService;
   /** 对话摘要器；提供且消息超过窗口时生成摘要。 */
@@ -230,8 +238,10 @@ export class RuntimeService {
     let session: Session | undefined;
     let runtimeState: RuntimeState | undefined;
     let memoryResults: readonly Memory[] = [];
+    let succeeded = false;
 
     try {
+      await this.options.lifeObserver?.onUserInteractionStart?.();
       await this.appendLog(runId, {
         eventType: "run.started",
         ...(input.sessionId?.trim() ? { sessionId: input.sessionId.trim() } : {}),
@@ -363,6 +373,7 @@ export class RuntimeService {
         },
       });
 
+      succeeded = true;
       return { session, response, commandResults, memoryResults };
     } catch (error) {
       await this.appendLog(runId, {
@@ -372,6 +383,10 @@ export class RuntimeService {
         payload: { error: getErrorMessage(error) },
       });
       throw error;
+    } finally {
+      await Promise.resolve(
+        this.options.lifeObserver?.onUserInteractionEnd?.({ succeeded }),
+      ).catch(() => undefined);
     }
   }
 
@@ -401,8 +416,10 @@ export class RuntimeService {
     let session: Session | undefined;
     let terminalLogged = false;
     let streamedTextLength = 0;
+    let succeeded = false;
 
     try {
+      await this.options.lifeObserver?.onUserInteractionStart?.();
       await this.appendLog(runId, {
         eventType: "run.started",
         ...(input.sessionId?.trim() ? { sessionId: input.sessionId.trim() } : {}),
@@ -557,6 +574,7 @@ export class RuntimeService {
         },
       });
       terminalLogged = true;
+      succeeded = true;
 
       yield {
         type: "completed",
@@ -616,6 +634,9 @@ export class RuntimeService {
           },
         });
       }
+      await Promise.resolve(
+        this.options.lifeObserver?.onUserInteractionEnd?.({ succeeded }),
+      ).catch(() => undefined);
     }
   }
 
@@ -670,6 +691,9 @@ export class RuntimeService {
     const activityDigest = await this.options.activityContextProvider
       ?.()
       .catch(() => undefined);
+    const lifeContext = await this.options.lifeObserver
+      ?.getLifePromptContext?.()
+      .catch(() => undefined);
     const outboundMemories = filterOutboundMemories(memories);
     const prompt = assembler
       .assemble({
@@ -695,6 +719,7 @@ export class RuntimeService {
           ? {}
           : { conversationSummaryAt: session.summary.updatedAt }),
         ...(activityDigest === undefined ? {} : { activityDigest }),
+        ...(lifeContext === undefined ? {} : { lifeContext }),
         ...(state && state.tasks.length > 0 ? { tasks: state.tasks } : {}),
       })
       .trim();

@@ -170,6 +170,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   // 初始化个体核心并开始活跃时间计时（异常时释放单实例锁）。
   try {
     await runtime.individualService.onRuntimeStart();
+    await runtime.lifeEngine.start();
   } catch (error) {
     await instanceLock.release().catch(() => undefined);
     throw error;
@@ -486,6 +487,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
 
     // 退出前收敛所有等待中的审批，避免调用方永久挂起。
     await runtime.approvalService.dispose().catch(() => undefined);
+    await runtime.lifeEngine.stop().catch(() => undefined);
     await runtime.individualService.onRuntimeStop().catch(() => undefined);
 
     await instanceLock.release();
