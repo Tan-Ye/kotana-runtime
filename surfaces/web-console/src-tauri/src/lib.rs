@@ -113,6 +113,12 @@ const ALLOWED_METHODS: &[&str] = &[
     "multimodal.settings.update",
     "multimodal.image.inspect",
     "multimodal.audio.inspect",
+    "web.status",
+    "web.inspect",
+    "web.read",
+    "web.links",
+    "web.feed",
+    "web.search",
     "body.root.add",
     "body.root.remove",
     "body.action.execute",
@@ -1413,6 +1419,12 @@ mod tests {
             "environment.settings.get",
             "environment.settings.update",
             "environment.audit.list",
+            "web.status",
+            "web.inspect",
+            "web.read",
+            "web.links",
+            "web.feed",
+            "web.search",
         ] {
             assert!(is_allowed_method(method), "{method} 应当被放行");
         }

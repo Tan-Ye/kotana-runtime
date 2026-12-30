@@ -1,6 +1,7 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWebConsoleService } from "../src/runtime/web-console-service.js";
 import type { RuntimeComponents } from "../src/runtime/create-runtime.js";
@@ -8,6 +9,13 @@ import { ControlPlaneService } from "../src/control-plane/control-plane-service.
 import type { ControlAuditEntry } from "../src/control-plane/audit.js";
 import { IndividualService } from "../src/application/individual-service.js";
 import { LifeEngineService } from "../src/application/life-engine-service.js";
+import { WebExplorerService } from "../src/application/web-explorer-service.js";
+import { ExecutionControlService } from "../src/application/execution-control-service.js";
+import {
+  ExecutionPausedError,
+  createExecutionControlState,
+  type ExecutionControlState,
+} from "../src/domain/execution-control.js";
 import { FileHomeSpace } from "../src/adapters/persistence/file-home-space.js";
 import { FileLifeStore } from "../src/adapters/persistence/file-life-store.js";
 import {
@@ -992,5 +1000,212 @@ describe("createWebConsoleService", () => {
         relativePath: "../secret.txt",
       }),
     ).rejects.toThrow();
+  });
+
+  it("web.* 6 个只读控制面接口正常返回、校验参数、忽略危险覆盖字段并遵守急停", async () => {
+    const dataDir = makeDataDir();
+    const { runtime, auditEntries } = fakeRuntime(dataDir);
+    const readPage = vi.fn(async (url: string, _opts?: Record<string, unknown>) => ({
+      schemaVersion: 1 as const,
+      requestedUrl: url,
+      finalUrl: url,
+      statusCode: 200,
+      contentType: "text/html",
+      fetchedAt: "2026-12-30T00:00:00.000Z",
+      title: "T",
+      byline: null,
+      publishedAt: null,
+      siteName: null,
+      language: "zh",
+      excerpt: "E",
+      text: "Body",
+      truncated: false,
+      markdown: "Body",
+      links: [],
+      fromCache: false,
+      durationMs: 1,
+    }));
+    const search = vi.fn(async (query: string, _opts?: Record<string, unknown>) => ({
+      schemaVersion: 1 as const,
+      query,
+      provider: "searxng",
+      fetchedAt: "2026-12-30T00:00:00.000Z",
+      items: [],
+      durationMs: 1,
+    }));
+    const inspectUrl = vi.fn(async (url: string) => ({
+      schemaVersion: 1 as const,
+      inputUrl: url,
+      normalizedUrl: url,
+      protocol: "https:" as const,
+      hostname: "example.com",
+      port: "",
+      resolvedAddresses: ["93.184.216.34"],
+      allowed: true as const,
+    }));
+    const extractLinks = vi.fn(async (url: string, _opts?: Record<string, unknown>) => ({
+      schemaVersion: 1 as const,
+      requestedUrl: url,
+      finalUrl: url,
+      fetchedAt: "2026-12-30T00:00:00.000Z",
+      links: [],
+      total: 0,
+      durationMs: 1,
+    }));
+    const readFeed = vi.fn(async (url: string, _opts?: Record<string, unknown>) => ({
+      schemaVersion: 1 as const,
+      requestedUrl: url,
+      finalUrl: url,
+      fetchedAt: "2026-12-30T00:00:00.000Z",
+      feedFormat: "rss" as const,
+      feedTitle: "Feed",
+      siteUrl: null,
+      items: [],
+      durationMs: 1,
+    }));
+
+    let pausedState: ExecutionControlState = createExecutionControlState();
+    const executionControl = new ExecutionControlService({
+      store: {
+        load: () => pausedState,
+        save: async (next) => {
+          pausedState = next;
+        },
+      },
+      now: () => "2026-12-30T00:00:00.000Z",
+    });
+    const webExplorerService = new WebExplorerService({
+      port: {
+        isSearchConfigured: () => true,
+        getSearchProviderName: () => "searxng",
+        inspectUrl,
+        readPage,
+        extractLinks,
+        readFeed,
+        search,
+      },
+      config: {
+        allowProxyFakeIp: false,
+        cacheEnabled: true,
+        cacheDir: join(dataDir, "cache", "web-explorer"),
+        search: { provider: "searxng", endpoint: "http://127.0.0.1:8080" },
+      },
+      executionControl,
+    });
+
+    (runtime as unknown as { webExplorerService: WebExplorerService }).webExplorerService =
+      webExplorerService;
+
+    const service = createWebConsoleService(runtime);
+
+    expect(await service.handle("web.status", {})).toMatchObject({
+      searchConfigured: true,
+      searchProvider: "searxng",
+      paused: false,
+    });
+    expect(
+      await service.handle("web.inspect", { url: "https://example.com/" }),
+    ).toMatchObject({ allowed: true });
+    await service.handle("web.read", {
+      url: "https://example.com/a",
+      maxChars: 500,
+      skipCache: true,
+      // 伪造安全覆盖字段不应透传
+      endpoint: "http://evil.local",
+      apiKey: "should-not-forward",
+      allowProxyFakeIp: true,
+    });
+    expect(readPage).toHaveBeenCalledTimes(1);
+    const readCallOptions = readPage.mock.calls[0]?.[1] as Record<string, unknown> | undefined;
+    expect(readCallOptions?.["maxChars"]).toBe(500);
+    expect(readCallOptions?.["skipCache"]).toBe(true);
+    expect(readCallOptions?.["endpoint"]).toBeUndefined();
+    expect(readCallOptions?.["apiKey"]).toBeUndefined();
+    expect(readCallOptions?.["allowProxyFakeIp"]).toBeUndefined();
+
+    await service.handle("web.links", {
+      url: "https://example.com/a",
+      sameOriginOnly: true,
+    });
+    expect(extractLinks).toHaveBeenCalledTimes(1);
+    expect(
+      (extractLinks.mock.calls[0]?.[1] as Record<string, unknown> | undefined)?.["sameOriginOnly"],
+    ).toBe(true);
+
+    await service.handle("web.feed", {
+      url: "https://example.com/feed.xml",
+      limit: 5,
+    });
+    expect(readFeed).toHaveBeenCalledTimes(1);
+    expect(
+      (readFeed.mock.calls[0]?.[1] as Record<string, unknown> | undefined)?.["limit"],
+    ).toBe(5);
+
+    await service.handle("web.search", {
+      query: "kotana",
+      limit: 4,
+      language: "zh",
+      endpoint: "http://evil.local",
+      apiKey: "should-not-forward",
+    });
+    expect(search).toHaveBeenCalledTimes(1);
+    const searchCallOptions = search.mock.calls[0]?.[1] as Record<string, unknown> | undefined;
+    expect(searchCallOptions?.["limit"]).toBe(4);
+    expect(searchCallOptions?.["language"]).toBe("zh");
+    expect(searchCallOptions?.["endpoint"]).toBeUndefined();
+    expect(searchCallOptions?.["apiKey"]).toBeUndefined();
+
+    // 6 个只读接口正常调用均不产生控制面写审计。
+    expect(auditEntries).toHaveLength(0);
+
+    // 参数校验
+    await expect(service.handle("web.inspect", {})).rejects.toThrow();
+    await expect(service.handle("web.search", {})).rejects.toThrow();
+    await expect(
+      service.handle("web.read", { url: "https://example.com/", maxChars: 0 }),
+    ).rejects.toThrow("maxChars 必须是正整数");
+    await expect(
+      service.handle("web.read", {
+        url: "https://example.com/",
+        skipCache: "yes",
+      }),
+    ).rejects.toThrow("skipCache 必须是布尔值");
+    await expect(
+      service.handle("web.links", {
+        url: "https://example.com/",
+        sameOriginOnly: 1,
+      }),
+    ).rejects.toThrow("sameOriginOnly 必须是布尔值");
+    await expect(
+      service.handle("web.feed", { url: "https://example.com/f", limit: -1 }),
+    ).rejects.toThrow("limit 必须是正整数");
+
+    // 急停状态下调用 web.read 应被拒绝且不再触达底层 port。
+    await executionControl.pause("测试急停");
+    await expect(
+      service.handle("web.read", { url: "https://example.com/paused" }),
+    ).rejects.toBeInstanceOf(ExecutionPausedError);
+    expect(readPage).toHaveBeenCalledTimes(1);
+
+    // 静态核对 Tauri ALLOWED_METHODS 白名单包含全部 6 个 web.* 方法。
+    const tauriLib = readFileSync(
+      fileURLToPath(
+        new URL(
+          "../../surfaces/web-console/src-tauri/src/lib.rs",
+          import.meta.url,
+        ),
+      ),
+      "utf8",
+    );
+    for (const method of [
+      "web.status",
+      "web.inspect",
+      "web.read",
+      "web.links",
+      "web.feed",
+      "web.search",
+    ]) {
+      expect(tauriLib).toContain(`"${method}"`);
+    }
   });
 });

@@ -171,6 +171,8 @@ export const CLI_HELP = `Kotana 本地 CLI
                        图片/OCR 与音频本地感知（别名 /multimodal，支持 --ocr 与 --local-only）
   /body [status|roots|enable|disable|list <rootId>|read <rootId> <路径>|audit]
                        查看与管理受控电脑空间、开放目录及只读操作回执
+  /browse [status|inspect|read|links|feed|search]
+                       只读网页检查、正文阅读、链接/订阅源解析与检索（别名 /explore）
   /agents                             检测本机可用执行者、桌面客户端与本地模型服务
   /agents role <id> <岗位>            给检测到的执行者设置工作岗位
   /agents role <id> --clear           清除执行者的工作岗位

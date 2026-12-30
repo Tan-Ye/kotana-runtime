@@ -113,6 +113,56 @@ export function createWebConsoleService(
         };
       case "expression.status":
         return runtime.expressionRouter.getStatus();
+      case "web.status":
+        return runtime.webExplorerService.getStatus();
+      case "web.inspect":
+        return runtime.webExplorerService.inspectUrl(
+          readString(payload, "url"),
+          { initiator: "user", channel: "web" },
+        );
+      case "web.read": {
+        const url = readString(payload, "url");
+        const maxChars = readOptionalPositiveInteger(payload, "maxChars");
+        const skipCache = readOptionalBooleanField(payload, "skipCache");
+        return runtime.webExplorerService.readPage(url, {
+          ...(maxChars === undefined ? {} : { maxChars }),
+          ...(skipCache === undefined ? {} : { skipCache }),
+          initiator: "user",
+          channel: "web",
+        });
+      }
+      case "web.links": {
+        const url = readString(payload, "url");
+        const sameOriginOnly = readOptionalBooleanField(
+          payload,
+          "sameOriginOnly",
+        );
+        return runtime.webExplorerService.extractLinks(url, {
+          ...(sameOriginOnly === undefined ? {} : { sameOriginOnly }),
+          initiator: "user",
+          channel: "web",
+        });
+      }
+      case "web.feed": {
+        const url = readString(payload, "url");
+        const limit = readOptionalPositiveInteger(payload, "limit");
+        return runtime.webExplorerService.readFeed(url, {
+          ...(limit === undefined ? {} : { limit }),
+          initiator: "user",
+          channel: "web",
+        });
+      }
+      case "web.search": {
+        const query = readString(payload, "query");
+        const limit = readOptionalPositiveInteger(payload, "limit");
+        const language = readOptionalString(payload, "language");
+        return runtime.webExplorerService.search(query, {
+          ...(limit === undefined ? {} : { limit }),
+          ...(language === undefined ? {} : { language }),
+          initiator: "user",
+          channel: "web",
+        });
+      }
       case "session.get":
         return runtime.facade.getSession(readString(payload, "sessionId"));
       case "session.activate":
@@ -1471,6 +1521,36 @@ function readObject(value: unknown): Record<string, any> {
 /** 判断未知值是否为普通对象。 */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** 读取可选正整数字段（未传返回 undefined，类型非法抛错）。 */
+function readOptionalPositiveInteger(
+  payload: unknown,
+  field: string,
+): number | undefined {
+  if (!isPlainObject(payload) || payload[field] === undefined) {
+    return undefined;
+  }
+  const value = payload[field];
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+    throw new Error(`${field} 必须是正整数`);
+  }
+  return value;
+}
+
+/** 读取可选布尔字段（未传返回 undefined，类型非法抛错）。 */
+function readOptionalBooleanField(
+  payload: unknown,
+  field: string,
+): boolean | undefined {
+  if (!isPlainObject(payload) || payload[field] === undefined) {
+    return undefined;
+  }
+  const value = payload[field];
+  if (typeof value !== "boolean") {
+    throw new Error(`${field} 必须是布尔值`);
+  }
+  return value;
 }
 
 /** 严格按白名单解析并校验受控电脑空间动作（拒绝未知 kind 与畸形字段）。 */

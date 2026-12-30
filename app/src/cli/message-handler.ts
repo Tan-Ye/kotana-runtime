@@ -88,6 +88,7 @@ export type MessageHandlerRuntime = Pick<
       | "relationshipService"
       | "environmentService"
       | "multimodalService"
+      | "webExplorerService"
     >
   >;
 
@@ -336,6 +337,16 @@ async function dispatchMessage(
 
   if (line === "/body" || line.startsWith("/body ")) {
     await handleBodyCommand(line, runtime, write);
+    return sessionId;
+  }
+
+  if (
+    line === "/browse" ||
+    line.startsWith("/browse ") ||
+    line === "/explore" ||
+    line.startsWith("/explore ")
+  ) {
+    await handleBrowseCommand(line, runtime, write, options.origin);
     return sessionId;
   }
 
@@ -1953,6 +1964,305 @@ async function handleBodyCommand(
   }
 
   throw new Error("用法：/body [status|roots|enable|disable|list|read|audit]");
+}
+
+const BROWSE_READ_DISPLAY_LIMIT = 2_000;
+const BROWSE_LINKS_DISPLAY_LIMIT = 30;
+
+/**
+ * 解析命令行中的正整数参数（支持 --flag value 与 --flag=value）。
+ */
+function parsePositiveIntOption(raw: string, flagName: string): number {
+  if (!/^\d+$/u.test(raw.trim())) {
+    throw new Error(`参数 ${flagName} 必须是正整数`);
+  }
+  const value = Number.parseInt(raw.trim(), 10);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`参数 ${flagName} 必须是正整数`);
+  }
+  return value;
+}
+
+/**
+ * 处理 /browse（别名 /explore）：只读网页检查、正文阅读、链接/订阅源解析与检索。
+ * 不改动既有 /web 主界面控制命令；不接受 endpoint/apiKey/allowProxyFakeIp 等安全覆盖参数。
+ */
+async function handleBrowseCommand(
+  line: string,
+  runtime: MessageHandlerRuntime,
+  write: (text: string) => void,
+  origin: MessageOrigin | undefined,
+): Promise<void> {
+  const service = runtime.webExplorerService;
+  if (!service) {
+    throw new Error("当前环境未开启网页阅读与检索能力。");
+  }
+
+  const rest = line.startsWith("/explore")
+    ? line.slice("/explore".length).trim()
+    : line.slice("/browse".length).trim();
+  const tokens = rest ? rest.split(/\s+/u).filter(Boolean) : [];
+  const sub = tokens[0] ?? "status";
+  const args = tokens.slice(1);
+  const channel = origin ?? "cli";
+
+  if (sub === "status") {
+    if (args.length > 0) {
+      throw new Error("用法：/browse status");
+    }
+    const status = await service.getStatus();
+    const searchLine = status.searchConfigured
+      ? `已配置（${status.searchProvider ?? "未知"}）`
+      : `未配置${status.searchConfigError ? `（${status.searchConfigError}）` : ""}`;
+    write(
+      [
+        `网页阅读状态：${status.paused ? "已急停" : "正常"}`,
+        `预算水位：${status.waterline ?? "未接入"}`,
+        `磁盘缓存：${status.cacheEnabled ? `开启（${status.cacheDir ?? "未设置目录"}）` : "关闭"}`,
+        `TUN Fake-IP 放行：${status.allowProxyFakeIp ? "开启" : "关闭"}`,
+        `搜索源：${searchLine}`,
+        `计数：检查 ${status.counters.inspect} / 阅读 ${status.counters.read} / 链接 ${status.counters.links} / 订阅 ${status.counters.feed} / 搜索 ${status.counters.search}`,
+        `拦截：急停 ${status.counters.blockedByPause} / 预算 ${status.counters.blockedByBudget}`,
+      ].join("\n") + "\n",
+    );
+    return;
+  }
+
+  if (sub === "inspect") {
+    const url = args[0];
+    if (!url || url.startsWith("-") || args.length > 1) {
+      throw new Error("用法：/browse inspect <url>");
+    }
+    const result = await service.inspectUrl(url, {
+      initiator: "user",
+      channel,
+    });
+    write(
+      [
+        `检查通过：${result.normalizedUrl}`,
+        `主机名：${result.hostname}${result.port ? `:${result.port}` : ""}`,
+        `解析地址：${result.resolvedAddresses.join(", ") || "无"}`,
+      ].join("\n") + "\n",
+    );
+    return;
+  }
+
+  if (sub === "read") {
+    let url: string | undefined;
+    let maxChars: number | undefined;
+    let skipCache = false;
+
+    for (let i = 0; i < args.length; i += 1) {
+      const token = args[i]!;
+      if (token === "--skip-cache") {
+        skipCache = true;
+        continue;
+      }
+      if (token === "--max-chars") {
+        const next = args[++i];
+        if (!next) {
+          throw new Error("参数 --max-chars 缺少正整数取值");
+        }
+        maxChars = parsePositiveIntOption(next, "--max-chars");
+        continue;
+      }
+      if (token.startsWith("--max-chars=")) {
+        maxChars = parsePositiveIntOption(
+          token.slice("--max-chars=".length),
+          "--max-chars",
+        );
+        continue;
+      }
+      if (token.startsWith("-")) {
+        throw new Error(`未知参数：${token}\n用法：/browse read <url> [--max-chars <正整数>] [--skip-cache]`);
+      }
+      if (url !== undefined) {
+        throw new Error("用法：/browse read <url> [--max-chars <正整数>] [--skip-cache]");
+      }
+      url = token;
+    }
+
+    if (!url) {
+      throw new Error("用法：/browse read <url> [--max-chars <正整数>] [--skip-cache]");
+    }
+
+    const result = await service.readPage(url, {
+      ...(maxChars === undefined ? {} : { maxChars }),
+      ...(skipCache ? { skipCache: true } : {}),
+      initiator: "user",
+      channel,
+    });
+    const shouldClip =
+      maxChars === undefined && result.text.length > BROWSE_READ_DISPLAY_LIMIT;
+    const body = shouldClip
+      ? `${result.text.slice(0, BROWSE_READ_DISPLAY_LIMIT)}…\n（已截断展示，共 ${result.text.length} 字，可用 --max-chars 指定读取长度）`
+      : result.text;
+    write(
+      [
+        `标题：${result.title || "未命名页面"}`,
+        `地址：${result.finalUrl}`,
+        `状态：HTTP ${result.statusCode} | ${result.contentType} | ${result.fromCache ? "缓存命中" : "实时抓取"}`,
+        "",
+        body,
+      ].join("\n") + "\n",
+    );
+    return;
+  }
+
+  if (sub === "links") {
+    let url: string | undefined;
+    let sameOriginOnly = false;
+    for (const token of args) {
+      if (token === "--same-origin") {
+        sameOriginOnly = true;
+        continue;
+      }
+      if (token.startsWith("-")) {
+        throw new Error(`未知参数：${token}\n用法：/browse links <url> [--same-origin]`);
+      }
+      if (url !== undefined) {
+        throw new Error("用法：/browse links <url> [--same-origin]");
+      }
+      url = token;
+    }
+    if (!url) {
+      throw new Error("用法：/browse links <url> [--same-origin]");
+    }
+    const result = await service.extractLinks(url, {
+      ...(sameOriginOnly ? { sameOriginOnly: true } : {}),
+      initiator: "user",
+      channel,
+    });
+    const visible = result.links.slice(0, BROWSE_LINKS_DISPLAY_LIMIT);
+    const lines = [
+      `地址：${result.finalUrl}`,
+      `共提取 ${result.total} 条链接${sameOriginOnly ? "（仅同源）" : ""}：`,
+      ...visible.map(
+        (link, idx) =>
+          `${idx + 1}. ${link.text ? `${link.text} — ` : ""}${link.href}`,
+      ),
+    ];
+    if (result.total > visible.length) {
+      lines.push(`……其余 ${result.total - visible.length} 条未展开`);
+    }
+    write(`${lines.join("\n")}\n`);
+    return;
+  }
+
+  if (sub === "feed") {
+    let url: string | undefined;
+    let limit: number | undefined;
+    for (let i = 0; i < args.length; i += 1) {
+      const token = args[i]!;
+      if (token === "--limit") {
+        const next = args[++i];
+        if (!next) {
+          throw new Error("参数 --limit 缺少正整数取值");
+        }
+        limit = parsePositiveIntOption(next, "--limit");
+        continue;
+      }
+      if (token.startsWith("--limit=")) {
+        limit = parsePositiveIntOption(
+          token.slice("--limit=".length),
+          "--limit",
+        );
+        continue;
+      }
+      if (token.startsWith("-")) {
+        throw new Error(`未知参数：${token}\n用法：/browse feed <url> [--limit <正整数>]`);
+      }
+      if (url !== undefined) {
+        throw new Error("用法：/browse feed <url> [--limit <正整数>]");
+      }
+      url = token;
+    }
+    if (!url) {
+      throw new Error("用法：/browse feed <url> [--limit <正整数>]");
+    }
+    const result = await service.readFeed(url, {
+      ...(limit === undefined ? {} : { limit }),
+      initiator: "user",
+      channel,
+    });
+    const lines = [
+      `订阅源：${result.feedTitle || "未命名订阅"}（${result.feedFormat.toUpperCase()}）`,
+      `地址：${result.finalUrl}`,
+      `条目：${result.items.length} 条`,
+      ...result.items.map(
+        (item, idx) =>
+          `${idx + 1}. ${item.title}${item.publishedAt ? `（${item.publishedAt}）` : ""}\n   ${item.url}`,
+      ),
+    ];
+    write(`${lines.join("\n")}\n`);
+    return;
+  }
+
+  if (sub === "search") {
+    const queryParts: string[] = [];
+    let limit: number | undefined;
+    let language: string | undefined;
+    for (let i = 0; i < args.length; i += 1) {
+      const token = args[i]!;
+      if (token === "--limit") {
+        const next = args[++i];
+        if (!next) {
+          throw new Error("参数 --limit 缺少正整数取值");
+        }
+        limit = parsePositiveIntOption(next, "--limit");
+        continue;
+      }
+      if (token.startsWith("--limit=")) {
+        limit = parsePositiveIntOption(
+          token.slice("--limit=".length),
+          "--limit",
+        );
+        continue;
+      }
+      if (token === "--lang") {
+        const next = args[++i];
+        if (!next || !next.trim()) {
+          throw new Error("参数 --lang 缺少语言代码");
+        }
+        language = next.trim();
+        continue;
+      }
+      if (token.startsWith("--lang=")) {
+        const value = token.slice("--lang=".length).trim();
+        if (!value) {
+          throw new Error("参数 --lang 缺少语言代码");
+        }
+        language = value;
+        continue;
+      }
+      if (token.startsWith("-")) {
+        throw new Error(`未知参数：${token}\n用法：/browse search <关键词> [--limit <正整数>] [--lang <代码>]`);
+      }
+      queryParts.push(token);
+    }
+
+    const query = queryParts.join(" ").trim();
+    if (!query) {
+      throw new Error("用法：/browse search <关键词> [--limit <正整数>] [--lang <代码>]");
+    }
+    const result = await service.search(query, {
+      ...(limit === undefined ? {} : { limit }),
+      ...(language === undefined ? {} : { language }),
+      initiator: "user",
+      channel,
+    });
+    const lines = [
+      `搜索源：${result.provider} | 关键词：${result.query} | 命中 ${result.items.length} 条`,
+      ...result.items.map(
+        (item) =>
+          `${item.rank}. ${item.title}\n   ${item.url}${item.snippet ? `\n   ${item.snippet}` : ""}`,
+      ),
+    ];
+    write(`${lines.join("\n")}\n`);
+    return;
+  }
+
+  throw new Error("用法：/browse [status|inspect|read|links|feed|search]");
 }
 
 /** 将毫秒时长格式化为紧凑中文。 */
