@@ -2,7 +2,7 @@
 
 `tools/` 存放所有**被 `app/` 核心调用的独立能力工具**。每个工具都可脱离 `app/` 独立运行，不并入 Runtime 核心逻辑。
 
-> 所有独立工具均已统一收拢至本目录。`persistent-memory` 等纯 TypeScript 领域库归属 `../packages/`，`web-console`、`qq-channel`、`dsh-pet-main` 属于对外表达出口（`../surfaces/`）。
+> 所有独立工具均已统一收拢至本目录。`persistent-memory` 等纯 TypeScript 领域库归属 `../packages/`，`web-console`、`qq-channel`、`kotana-pet` 属于对外表达出口（`../surfaces/`）。
 
 ## 工具清单
 
@@ -14,6 +14,9 @@
 | **host-actions** | Node 22.18+ 原生 `.ts`；短命子进程（`"./entry"`）+ 库（`"."`） | 宿主机结构化动作执行器，只接受固定动作 JSON（如 `app.launch`、`browser.open`），拒绝任意 shell 字符串 | [host-actions/README.md](host-actions/README.md) |
 | **behavior-collector** | .NET 10 常驻进程；Named Pipe 控制 + `query`/`stats` CLI | 本机行为采集守护进程，负责窗口/输入/浏览器事件采集与只读查询接口，不做分析 | [behavior-collector/README.md](behavior-collector/README.md) |
 | **butler** | 纯 JS ESM 库（`"."`）+ 人工薄 CLI（`"./entry"`） | 行为时间线分析器，通过采集器 `query`/`stats` 取数生成区间与日报洞察，不直接打开数据库 | [butler/README.md](butler/README.md) |
+| **dialog-evaluator** | Node 22.18+ 原生 `.ts`；双入口库（`"."`）+ CLI（`"./entry"`） | 通用对话/提示词/人格回归评测工具，支持场景校验、断言、报告对比与超时/取消 | [dialog-evaluator/README.md](dialog-evaluator/README.md) |
+| **retrieval-evaluator** | Node 22.18+ 原生 `.ts`；双入口库（`"."`）+ CLI（`"./entry"`） | 通用记忆与文档检索评测工具，支持 Recall@K/Precision@K/NDCG@K/MRR 与真实检索器注入 | [retrieval-evaluator/README.md](retrieval-evaluator/README.md) |
+| **web-explorer** | Node 22.18+ 原生 `.ts`；双入口库（`"."`）+ CLI（`"./entry"`） | 安全、只读、结构化互联网检索与网页/RSS/Atom 订阅阅读工具，内置 SSRF 防护与 TUN Fake-IP 显式开关 | [web-explorer/README.md](web-explorer/README.md) |
 
 ## 整体 API 暴露简要说明
 

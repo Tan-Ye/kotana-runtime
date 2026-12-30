@@ -11,7 +11,7 @@
 | [02-核心机制设计.md](02-核心机制设计.md) | **核心机制设计**：身份与时间、三层人格、主体隔离记忆、情绪需求、L0–L4 分级认知与自主生活闭环 |
 | [03-现阶段基线与整改台账.md](03-现阶段基线与整改台账.md) | **现阶段基线与整改台账**：文档/工程冲突、核心底座 P1 与近期优化项（区分已确认与待核验） |
 | [04-阶段性开发与验收路线.md](04-阶段性开发与验收路线.md) | **阶段性开发与验收路线**：Stage 0 ~ Stage 5 交付与验收、72h 无人值守里程碑及 V1.0 指标 |
-| [05-独立工具开发总纲.md](05-独立工具开发总纲.md) | **独立工具开发总纲（精简版）**：16 个非核心单元分类、拆包 6 条准入、候选评估与 AI 开发指令 |
+| [05-独立工具开发总纲.md](05-独立工具开发总纲.md) | **独立工具开发总纲（精简版）**：19 个非核心工程单元分类、拆包 6 条准入、候选评估与 AI 开发指令 |
 | [TOOLS_API.md](TOOLS_API.md) | **工具与领域包 API 暴露规范**：定义独立工具（Tools）、Workspace 领域包（Libraries）与表达出口/启动器的技术契约、双入口约定与配置显式传入规则 |
 | [web-explorer-chat-research.md](web-explorer-chat-research.md) | **日常对话主动查资料**：说明 `web-explorer` 接入 `RuntimeService` / `PromptAssembler` / `handleMessage` 的接口契约、隐私隔离、Prompt Injection 防护与验证方式 |
 | [web-explorer-console-and-packaging.md](web-explorer-console-and-packaging.md) | **网络探索观测面板与便携包分发**：汇总模块 5 主界面观测/订阅配置面板与模块 6 便携包分发及发版预检契约 |
