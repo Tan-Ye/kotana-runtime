@@ -657,6 +657,32 @@ export {
   type WebExplorerSettings,
 } from "./runtime/settings.js";
 
+/** 导出日常对话主动查资料的领域规划、防护与服务。 */
+export {
+  MAX_CHAT_READ_URLS,
+  MAX_CHAT_SEARCH_QUERY_CHARS,
+  UNTRUSTED_WEB_FENCE_CLOSE,
+  UNTRUSTED_WEB_FENCE_OPEN,
+  containsSensitiveOutboundText,
+  extractHttpUrls,
+  hasLocalOnlyMemoryOverlap,
+  isDirectChatWebResearchIntent,
+  planChatWebResearch,
+  sanitizeUntrustedWebText,
+  type ChatWebResearchMode,
+  type ChatWebResearchPlan,
+  type ChatWebResearchPromptContext,
+  type ChatWebResearchStatus,
+  type ChatWebSourceItem,
+  type ExtractedHttpUrls,
+} from "./domain/chat-web-research.js";
+export {
+  ChatWebResearchService,
+  type ChatWebResearchInput,
+  type ChatWebResearchOutcome,
+  type ChatWebResearchServiceOptions,
+} from "./application/chat-web-research-service.js";
+
 
 
 

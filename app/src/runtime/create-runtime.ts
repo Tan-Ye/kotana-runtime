@@ -10,6 +10,7 @@ import { SoftwareScanner } from "../adapters/software/software-scanner.js";
 import { HostActionsToolExecutor } from "../adapters/host/host-actions-executor.js";
 import { WebExplorerAdapter } from "../adapters/web/web-explorer-adapter.js";
 import { WebExplorerService } from "../application/web-explorer-service.js";
+import { ChatWebResearchService } from "../application/chat-web-research-service.js";
 import { RiskAssessmentService } from "../application/risk-assessment-service.js";
 import { ModelRiskClassifier } from "../message/risk-classifier.js";
 import { FileDispatchRecordStore } from "../adapters/persistence/file-dispatch-record-store.js";
@@ -319,6 +320,8 @@ export interface CreateRuntimeOptions {
   readonly webExplorerPort?: WebExplorerPort;
   /** web-explorer 门禁应用服务；未提供时自动组装并接入急停与预算门禁。 */
   readonly webExplorerService?: WebExplorerService;
+  /** 日常对话主动查资料服务；未提供时自动组装并接入隐私与注入防护。 */
+  readonly chatWebResearchService?: ChatWebResearchService;
   /** 派活记录存储；未提供时写入 `<dataDir>/steward`。 */
   readonly dispatchRecordStore?: DispatchRecordStore;
   /** 目录监听与自动派单服务；未提供时按数据目录组装。 */
@@ -447,6 +450,8 @@ export interface RuntimeComponents {
   readonly webExplorerConfig: WebExplorerConfig;
   /** web-explorer 门禁应用服务（统一联动急停与预算水位）。 */
   readonly webExplorerService: WebExplorerService;
+  /** 日常对话主动查资料服务（隐私隔离、来源引用与注入防护）。 */
+  readonly chatWebResearchService: ChatWebResearchService;
   /** 派活编排：直接动作分流、agent 工单、记录与取消。 */
   readonly dispatchService: DispatchService;
   /** 目录监听与自动派单：规则、去重与触发记录。 */
@@ -863,6 +868,7 @@ export function createRuntime(
     hostActionExecutor: tooling.hostActionExecutor,
     webExplorerConfig,
     webExplorerService,
+    chatWebResearchService: companion.chatWebResearchService,
     dispatchService: execution.dispatchService,
     watchService: execution.watchService,
     taskNotifier: companion.taskNotifier,
@@ -1324,6 +1330,16 @@ function assembleCompanionSystem(input: {
       executionControl: executionControlService,
       ...(now ? { now } : {}),
     });
+  const chatWebResearchService =
+    options.chatWebResearchService ??
+    new ChatWebResearchService({
+      webExplorerService,
+      listLocalOnlyMemories: async () =>
+        (await memory.memoryService.list({ status: "active" })).filter(
+          isLocalOnlyMemory,
+        ),
+      ...(now ? { now } : {}),
+    });
   const runtimeService = new RuntimeService({
     sessionStore,
     sessionService,
@@ -1373,15 +1389,17 @@ function assembleCompanionSystem(input: {
     selfCapabilityObserver: {
       getPromptContext: async () => {
         const body = getMultimodalService();
-        const bodySettings = body
-          ? await body.getSettings().catch(() => undefined)
-          : undefined;
+        const [bodySettings, webStatus] = await Promise.all([
+          body ? body.getSettings().catch(() => undefined) : Promise.resolve(undefined),
+          webExplorerService.getStatus().catch(() => undefined),
+        ]);
         const rootCount = bodySettings?.authorizedRoots.length ?? 0;
         const controlledBodySummary = bodySettings
           ? bodySettings.bodyEnabled
             ? `已开启（已开放 ${rootCount} 个目录）`
             : "默认关闭（可通过 /body 开启并开放目录）"
           : "未初始化";
+        const searchReady = webStatus?.searchConfigured === true;
         return {
           platform: process.platform === "win32" ? "Windows" : process.platform,
           onlineModelActive: providerConfig.provider !== "fake",
@@ -1389,16 +1407,22 @@ function assembleCompanionSystem(input: {
           availableSenses: [
             "只读扫描本机已安装/可调用软件",
             "打开网页或启动可调用软件",
+            "只读读取用户提供的网页链接",
+            ...(searchReady ? ["联网关键词搜索实时公开信息"] : []),
             `读写个人空间（${path.join(dataDir, "home")}）`,
             "本地图片/音频解析与视觉理解",
             "通过 /relations 与已登记联系人以自身 AI 身份交流",
           ],
           missingCapabilities: [
+            ...(searchReady
+              ? []
+              : ["联网关键词搜索（当前尚未配置搜索源，可直接读取用户提供的网页链接）"]),
             "实时读取桌面屏幕画面与模拟鼠标键盘点击/输入（暂无法直接操作桌面 QQ 等客户端窗口界面；后续接入桌面感知与操控工具后可逐步支持）",
           ],
         };
       },
     },
+    webResearchObserver: chatWebResearchService,
     activityContextProvider: () => activityContext.getDigest(),
     ...(now ? { now } : {}),
   });
@@ -1447,6 +1471,7 @@ function assembleCompanionSystem(input: {
     conversationContext,
     memoryCapture,
     activityContext,
+    chatWebResearchService,
     runtimeService,
     proactiveDelivery,
     proactiveService,

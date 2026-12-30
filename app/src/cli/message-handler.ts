@@ -18,6 +18,7 @@ import {
   detectExplicitTaskIntent,
   type MessageIntent,
 } from "../message/message-intent.js";
+import { isDirectChatWebResearchIntent } from "../domain/chat-web-research.js";
 import type { RuntimeComponents } from "../runtime/create-runtime.js";
 import {
   PERSONALITY_TRAIT_KEYS,
@@ -517,6 +518,37 @@ async function dispatchMessage(
     return result.session.id;
   }
 
+  // 纯只读网页阅读或实时查资料请求直接进入对话层（由 RuntimeService 触发查资料与防护），
+  // 避免误派活给外部执行者；带写文件/代码交付物的任务仍走下方分类与派活。
+  if (
+    !isExternalPerson &&
+    runtime.webExplorerService !== undefined &&
+    isDirectChatWebResearchIntent(line)
+  ) {
+    const result = await consumeRuntimeStream(
+      runtime.runtimeService.runStream({
+        ...(sessionId ? { sessionId } : {}),
+        content: line,
+        ...(options.origin ? { origin: options.origin } : {}),
+        ...(options.personId ? { personId: options.personId } : {}),
+      }),
+      (delta) => {
+        write(delta);
+        options.onTextDelta?.(delta);
+      },
+    );
+
+    for (const commandResult of result.commandResults) {
+      write(
+        `已执行 ${commandResult.kind}：${commandResult.status}${
+          commandResult.error ? `，原因：${commandResult.error.message}` : ""
+        }\n`,
+      );
+    }
+
+    return result.session.id;
+  }
+
   // 普通输入先交给模型判断用途：任务直接走派活，聊天继续由 Runtime 回复。
   const intent = await classifyMessage(
     runtime,
@@ -634,6 +666,7 @@ const SOFTWARE_INSPECT_EXCLUDE =
 export function isLocalSoftwareInspectionRequest(text: string): boolean {
   const normalized = text.trim();
   if (!normalized) return false;
+  if (/https?:\/\//iu.test(normalized)) return false;
   if (SOFTWARE_INSPECT_EXCLUDE.test(normalized)) return false;
   return (
     SOFTWARE_INSPECT_VERB.test(normalized) &&

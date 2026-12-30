@@ -37,6 +37,8 @@ import type {
   RelationshipPromptContext,
   SelfCapabilityPromptContext,
 } from "./prompt-assembler.js";
+import type { ChatWebResearchOutcome } from "./chat-web-research-service.js";
+import type { ChatWebResearchPromptContext } from "../domain/chat-web-research.js";
 import type { RuntimeStateReader } from "./mode-task-service.js";
 import type { SessionService } from "./session-service.js";
 import type {
@@ -116,6 +118,15 @@ export interface RuntimeServiceOptions {
   /** 可选：自身联网、感官与行动能力自知钩子（绝不向外部联系人泄露）。 */
   readonly selfCapabilityObserver?: {
     readonly getPromptContext: () => Promise<SelfCapabilityPromptContext | undefined>;
+  };
+  /** 可选：日常对话主动查资料钩子（绝不向外部联系人调用或注入）。 */
+  readonly webResearchObserver?: {
+    readonly researchForTurn: (input: {
+      readonly userText: string;
+      readonly origin?: MessageOrigin;
+      readonly isExternalContact?: boolean;
+      readonly signal?: AbortSignal;
+    }) => Promise<ChatWebResearchOutcome | undefined>;
   };
   /** 会话滑动窗口与摘要；未提供时仍发送完整会话。 */
   readonly conversationContext?: ConversationContextService;
@@ -634,6 +645,78 @@ export class RuntimeService {
     session = await this.summarizeSession(session, runId);
     onSessionLoaded?.(session);
 
+    // 一次性解析对话对象关系与外部联系人身份，供查资料隔离与系统提示复用。
+    const relationship =
+      input.personId && this.options.relationshipObserver?.getPromptContext
+        ? await this.options.relationshipObserver
+            .getPromptContext(input.personId)
+            .catch(() => undefined)
+        : undefined;
+    const isExternalContact =
+      relationship?.role === "contact" ||
+      (relationship === undefined &&
+        Boolean(
+          input.personId &&
+            this.options.relationshipObserver?.isExternalContact &&
+            (await this.options.relationshipObserver
+              .isExternalContact(input.personId)
+              .catch(() => false)),
+        ));
+
+    let webResearchOutcome: ChatWebResearchOutcome | undefined;
+    if (!isExternalContact && this.options.webResearchObserver) {
+      if (checkCancellation) {
+        throwIfStreamCancelled(input.signal);
+      }
+      try {
+        webResearchOutcome = await this.options.webResearchObserver.researchForTurn({
+          userText: input.content,
+          ...(input.origin === undefined ? {} : { origin: input.origin }),
+          isExternalContact: false,
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        });
+      } catch (error) {
+        if (input.signal?.aborted === true || isAbortLikeError(error)) {
+          throw error;
+        }
+        await this.appendLog(runId, {
+          eventType: "tool.failed",
+          level: "warn",
+          sessionId: session.id,
+          payload: {
+            tool: "web-explorer",
+            status: "degraded",
+            sourceCount: 0,
+            errorCode: "WEB_RESEARCH_ERROR",
+          },
+        });
+      }
+      if (checkCancellation) {
+        throwIfStreamCancelled(input.signal);
+      }
+      if (webResearchOutcome !== undefined) {
+        const isFailure =
+          webResearchOutcome.status === "blocked" ||
+          webResearchOutcome.status === "degraded";
+        await this.appendLog(runId, {
+          eventType: isFailure ? "tool.failed" : "tool.completed",
+          level: isFailure ? "warn" : "info",
+          sessionId: session.id,
+          payload: {
+            tool: "web-explorer",
+            status: webResearchOutcome.status,
+            ...(webResearchOutcome.mode === undefined
+              ? {}
+              : { mode: webResearchOutcome.mode }),
+            sourceCount: webResearchOutcome.sourceCount,
+            ...(webResearchOutcome.errorCode === undefined
+              ? {}
+              : { errorCode: webResearchOutcome.errorCode }),
+          },
+        });
+      }
+    }
+
     const window = this.buildConversationWindow(session);
     await this.appendLog(runId, {
       eventType: "provider.requested",
@@ -659,6 +742,11 @@ export class RuntimeService {
       window.summaryText,
       input.personId,
       input.liveObservations,
+      {
+        relationship,
+        isExternalContact,
+        webResearch: webResearchOutcome?.context,
+      },
     );
 
     return {
@@ -793,6 +881,11 @@ export class RuntimeService {
     summaryText: string | undefined,
     personId?: string,
     liveObservations?: readonly string[],
+    precomputed?: {
+      readonly relationship?: RelationshipPromptContext | undefined;
+      readonly isExternalContact?: boolean;
+      readonly webResearch?: ChatWebResearchPromptContext | undefined;
+    },
   ): Promise<string | undefined> {
     const assembler = this.options.promptAssembler;
     if (!assembler) return undefined;
@@ -804,12 +897,15 @@ export class RuntimeService {
       ? undefined
       : await this.options.personaService?.get();
     const relationship =
-      personId && this.options.relationshipObserver?.getPromptContext
-        ? await this.options.relationshipObserver
-            .getPromptContext(personId)
-            .catch(() => undefined)
-        : undefined;
-    const isExternalContact = relationship?.role === "contact";
+      precomputed !== undefined
+        ? precomputed.relationship
+        : personId && this.options.relationshipObserver?.getPromptContext
+          ? await this.options.relationshipObserver
+              .getPromptContext(personId)
+              .catch(() => undefined)
+          : undefined;
+    const isExternalContact =
+      precomputed?.isExternalContact ?? relationship?.role === "contact";
     const environment = isExternalContact
       ? undefined
       : await this.options.environmentObserver
@@ -830,6 +926,9 @@ export class RuntimeService {
     const outboundLiveObservations = isExternalContact
       ? undefined
       : liveObservations?.filter((item) => item.trim().length > 0);
+    const outboundWebResearch = isExternalContact
+      ? undefined
+      : precomputed?.webResearch;
     const outboundMemories = filterOutboundMemories(memories);
     const prompt = assembler
       .assemble({
@@ -862,6 +961,9 @@ export class RuntimeService {
         ...(outboundLiveObservations && outboundLiveObservations.length > 0
           ? { liveObservations: outboundLiveObservations }
           : {}),
+        ...(outboundWebResearch === undefined
+          ? {}
+          : { webResearch: outboundWebResearch }),
         ...(!isExternalContact && state && state.tasks.length > 0
           ? { tasks: state.tasks }
           : {}),

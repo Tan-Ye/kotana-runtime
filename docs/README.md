@@ -13,6 +13,7 @@
 | [04-阶段性开发与验收路线.md](04-阶段性开发与验收路线.md) | **阶段性开发与验收路线**：Stage 0 ~ Stage 5 交付与验收、72h 无人值守里程碑及 V1.0 指标 |
 | [05-独立工具开发总纲.md](05-独立工具开发总纲.md) | **独立工具开发总纲（精简版）**：16 个非核心单元分类、拆包 6 条准入、候选评估与 AI 开发指令 |
 | [TOOLS_API.md](TOOLS_API.md) | **工具与领域包 API 暴露规范**：定义独立工具（Tools）、Workspace 领域包（Libraries）与表达出口/启动器的技术契约、双入口约定与配置显式传入规则 |
+| [web-explorer-chat-research.md](web-explorer-chat-research.md) | **日常对话主动查资料**：说明 `web-explorer` 接入 `RuntimeService` / `PromptAssembler` / `handleMessage` 的接口契约、隐私隔离、Prompt Injection 防护与验证方式 |
 | [kotana-status-and-plan.md](kotana-status-and-plan.md) | **当前状态与整体推进计划**：记录已落地能力、生产边界、验证状态与早期阶段推进历史 |
 | [production-audit.md](production-audit.md) | **生产级审计记录**：安全边界、派活终态一致性、审批状态机、开机自启、便携包清单与全新目录安装门禁的审计结论与验收命令 |
 
