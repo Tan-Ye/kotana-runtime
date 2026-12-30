@@ -1,0 +1,30 @@
+{
+  "name": "web-explorer",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "面向数字个体与 AI 宿主的安全、只读、结构化互联网检索与网页阅读工具",
+  "exports": {
+    ".": "./src/index.ts",
+    "./entry": "./src/main.ts"
+  },
+  "bin": {
+    "web-explorer": "./src/main.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "linkedom": "^0.18.9"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}
