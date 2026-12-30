@@ -806,4 +806,111 @@ describe("createChannelMessageHandler", () => {
       await rm(dataDir, { recursive: true, force: true });
     }
   });
+
+  it("扫描本机 QQ 客户端的对话在对话内直接只读扫描并注入观察，不误派活", async () => {
+    const { runtime, events } = createFakeRuntime();
+    let scanArgs: unknown;
+    let capturedObservations: readonly string[] | undefined;
+
+    (
+      runtime as unknown as {
+        softwareScanner: {
+          scan: (options?: unknown) => Promise<{
+            schemaVersion: 1;
+            scannedAt: string;
+            platform: string;
+            items: readonly {
+              id: string;
+              name: string;
+              kind: "app";
+              available: boolean;
+              callable: boolean;
+              path?: string;
+              capabilities: readonly string[];
+              tasks: readonly string[];
+              methods: readonly string[];
+              alternatives: readonly string[];
+            }[];
+          }>;
+        };
+      }
+    ).softwareScanner = {
+      scan: async (options) => {
+        scanArgs = options;
+        return {
+          schemaVersion: 1,
+          scannedAt: "2026-12-30T09:00:00.000Z",
+          platform: "win32",
+          items: [
+            {
+              id: "qq",
+              name: "QQ",
+              kind: "app",
+              available: true,
+              callable: false,
+              path: "C:\\Program Files\\Tencent\\QQNT\\QQ.exe",
+              capabilities: ["即时通讯"],
+              tasks: [],
+              methods: [],
+              alternatives: [],
+            },
+          ],
+        };
+      },
+    };
+
+    const origRunStream = runtime.runtimeService.runStream;
+    (
+      runtime.runtimeService as unknown as {
+        runStream: (input: {
+          sessionId?: string;
+          content: string;
+          origin?: MessageOrigin;
+          liveObservations?: readonly string[];
+        }) => ReturnType<typeof origRunStream>;
+      }
+    ).runStream = (input) => {
+      capturedObservations = input.liveObservations;
+      return origRunStream(input);
+    };
+
+    const result = await run("QQ客户端有，你可以扫描一下，网络也有", runtime);
+
+    expect(scanArgs).toEqual({ includeAll: true });
+    expect(events.dispatches).toBe(0);
+    expect(events.classifications).toEqual([]);
+    expect(result.output).not.toContain("已识别为任务，开始派活");
+    expect(result.output).not.toContain("不会代做");
+    expect(capturedObservations?.[0]).toContain("QQ");
+    expect(capturedObservations?.[0]).toContain("QQNT\\QQ.exe");
+  });
+
+  it("分类器改写命中阻断词且原话也阻断时，绝不先输出「已识别为任务，开始派活。」再输出「不会代做」", async () => {
+    const { runtime, events } = createFakeRuntime({
+      intent: {
+        kind: "task",
+        task: "安装微信客户端",
+      },
+    });
+
+    const result = await run("安装微信", runtime);
+
+    expect(result.output).toContain("这个操作我不会代做：安装或卸载软件");
+    expect(result.output).not.toContain("已识别为任务，开始派活");
+    expect(events.dispatches).toBe(0);
+  });
+
+  it("分类器把无害原话改写成命中阻断词时，退回原话而不被改写误拦", async () => {
+    const { runtime, events } = createFakeRuntime({
+      intent: {
+        kind: "task",
+        task: "安装微信客户端",
+      },
+    });
+
+    const result = await run("帮我弄一下微信", runtime);
+
+    expect(result.output).not.toContain("这个操作我不会代做");
+    expect(events.dispatches).toBe(1);
+  });
 });

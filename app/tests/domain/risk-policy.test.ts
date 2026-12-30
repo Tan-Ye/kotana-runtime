@@ -47,6 +47,16 @@ describe("assessBlockedAction", () => {
     expect(assessBlockedAction("卸载这个软件")?.category).toBe(
       "install-uninstall",
     );
+    expect(assessBlockedAction("卸载 QQ")?.category).toBe("install-uninstall");
+    expect(
+      assessBlockedAction("帮我安装微信并检查是否安装成功")?.category,
+    ).toBe("install-uninstall");
+  });
+
+  it("只读扫描或检查已安装软件不误判为安装或卸载", () => {
+    expect(assessBlockedAction("扫描本机是否已安装 QQ 客户端")).toBeNull();
+    expect(assessBlockedAction("检查电脑里有没有安装 QQ")).toBeNull();
+    expect(assessBlockedAction("查看已安装的软件列表")).toBeNull();
   });
 
   it("关机、重启与注销直接阻断", () => {

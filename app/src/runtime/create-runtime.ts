@@ -669,10 +669,13 @@ export function createRuntime(
     probe: () => ({ availability: "online" }),
   });
 
+  let multimodalServiceRef: MultimodalBodyService | undefined;
   const companion = assembleCompanionSystem({
     dataDir: config.dataDir,
     writeQueues,
     provider,
+    providerConfig,
+    getMultimodalService: () => multimodalServiceRef,
     cognitionGateway,
     executionControlService,
     expressionRouter,
@@ -724,6 +727,7 @@ export function createRuntime(
         options.speechSynthesizer ?? new WindowsLocalTtsAdapter(),
       ...(now ? { now } : {}),
     });
+  multimodalServiceRef = multimodalService;
 
   const execution = assembleSafetyAndExecution({
     dataDir: config.dataDir,
@@ -1055,6 +1059,8 @@ function assembleCompanionSystem(input: {
   readonly dataDir: string;
   readonly writeQueues: RuntimeWriteQueues;
   readonly provider: Provider;
+  readonly providerConfig: ProviderConfig;
+  readonly getMultimodalService: () => MultimodalBodyService | undefined;
   readonly cognitionGateway: CognitionGateway;
   readonly executionControlService: ExecutionControlService;
   readonly expressionRouter: ExpressionRouterService;
@@ -1073,6 +1079,8 @@ function assembleCompanionSystem(input: {
     dataDir,
     writeQueues,
     provider,
+    providerConfig,
+    getMultimodalService,
     cognitionGateway,
     executionControlService,
     expressionRouter,
@@ -1312,6 +1320,35 @@ function assembleCompanionSystem(input: {
     memoryCapture,
     environmentObserver: {
       getPromptContext: () => environmentService.getPromptContext(),
+    },
+    selfCapabilityObserver: {
+      getPromptContext: async () => {
+        const body = getMultimodalService();
+        const bodySettings = body
+          ? await body.getSettings().catch(() => undefined)
+          : undefined;
+        const rootCount = bodySettings?.authorizedRoots.length ?? 0;
+        const controlledBodySummary = bodySettings
+          ? bodySettings.bodyEnabled
+            ? `已开启（已开放 ${rootCount} 个目录）`
+            : "默认关闭（可通过 /body 开启并开放目录）"
+          : "未初始化";
+        return {
+          platform: process.platform === "win32" ? "Windows" : process.platform,
+          onlineModelActive: providerConfig.provider !== "fake",
+          controlledBodySummary,
+          availableSenses: [
+            "只读扫描本机已安装/可调用软件",
+            "打开网页或启动可调用软件",
+            `读写个人空间（${path.join(dataDir, "home")}）`,
+            "本地图片/音频解析与视觉理解",
+            "通过 /relations 与已登记联系人以自身 AI 身份交流",
+          ],
+          missingCapabilities: [
+            "实时读取桌面屏幕画面与模拟鼠标键盘点击/输入（暂无法直接操作桌面 QQ 等客户端窗口界面；后续接入桌面感知与操控工具后可逐步支持）",
+          ],
+        };
+      },
     },
     activityContextProvider: () => activityContext.getDigest(),
     ...(now ? { now } : {}),

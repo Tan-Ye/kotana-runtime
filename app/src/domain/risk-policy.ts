@@ -132,9 +132,9 @@ const BLOCKED_ACTION_RULES: readonly BlockedActionRule[] = [
     guidance:
       "请从软件官方渠道下载安装包自行安装，或在「设置 → 应用」里选择卸载；卸载前先备份需要保留的数据。",
     pattern:
-      /(?:安装|卸载|重装|移除程序|删除程序|\binstall\b|\buninstall\b)/iu,
+      /(?:(?<!已|未|是否|有没有)安装|卸载|重装|移除程序|删除程序|\binstall\b|\buninstall\b)/iu,
     allowPattern:
-      /(?:依赖|npm|pnpm|yarn|pip|cargo|go\s+get|包管理|node_modules|安装包|安装脚本|安装依赖|插件开发|代码|项目|仓库|开发环境)/iu,
+      /(?:依赖|npm|pnpm|yarn|pip|cargo|go\s+get|包管理|node_modules|安装包|安装脚本|安装依赖|安装目录|安装路径|插件开发|代码|项目|仓库|开发环境)|(?:^(?:请|帮我|麻烦|给我)?\s*(?:扫描|检测|查看|检查|查询|确认|列出|看看).{0,20}(?:安装|软件|客户端))/iu,
   },
   {
     category: "shutdown-restart",

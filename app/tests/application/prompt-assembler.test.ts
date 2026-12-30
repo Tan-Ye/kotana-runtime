@@ -371,4 +371,27 @@ describe("LocalPromptAssembler", () => {
     expect(prompt).toContain("不要预设未建立的亲密关系");
     expect(prompt).not.toContain("像一个有自己想法、喜好和情绪的熟人一样自然聊天");
   });
+
+  it("注入感官与能力自知以及本轮实时观察，未提供时不影响旧快照", () => {
+    const prompt = new LocalPromptAssembler().assemble({
+      mode: "leisure",
+      sessionKind: "companion",
+      selfCapabilities: {
+        platform: "Windows",
+        onlineModelActive: true,
+        controlledBodySummary: "默认关闭（可通过 /body 开启并开放目录）",
+        availableSenses: ["只读扫描本机已安装/可调用软件"],
+        missingCapabilities: ["实时读取桌面屏幕画面与模拟鼠标键盘点击/输入"],
+      },
+      liveObservations: [
+        "本机软件只读扫描已完成：检测到「QQ」，路径：C:/Program Files/Tencent/QQNT/QQ.exe。",
+      ],
+    });
+
+    expect(prompt).toContain("【当前感官与行动能力自知】");
+    expect(prompt).toContain("当前对话已联网运行，绝不要编造自己没有网络");
+    expect(prompt).toContain("实时读取桌面屏幕画面与模拟鼠标键盘点击/输入");
+    expect(prompt).toContain("【本轮实时感官观察（真实执行结果）】");
+    expect(prompt).toContain("QQNT/QQ.exe");
+  });
 });

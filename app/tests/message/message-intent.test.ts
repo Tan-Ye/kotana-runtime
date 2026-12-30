@@ -115,5 +115,39 @@ describe("ModelMessageIntentClassifier", () => {
     expect(provider.requests[0]?.temperature).toBe(0);
     expect(provider.requests[0]?.system).toContain("自主生活");
     expect(provider.requests[0]?.system).toContain("边界探讨与设想");
+    expect(provider.requests[0]?.system).toContain("只读扫描");
+  });
+
+  it("把最近对话历史透传给分类器以理解承接上文的回复", async () => {
+    const provider = new FakeProvider({
+      responses: [
+        {
+          content:
+            '{"intent":"chat","task":"","keywords":[],"memory":"","memoryType":"note"}',
+          toolCalls: [],
+          finishReason: "stop",
+        },
+      ],
+    });
+    const classifier = new ModelMessageIntentClassifier({
+      provider,
+      now: () => "2026-12-30T09:00:00.000Z",
+    });
+
+    await classifier.classify("QQ客户端有，你可以扫描一下，网络也有", {
+      channel: "web",
+      recentMessages: [
+        { role: "user", content: "你可以用自己的QQ号聊天吗" },
+        { role: "assistant", content: "本机有没有装 QQ 客户端？" },
+      ],
+    });
+
+    expect(provider.requests[0]?.messages).toHaveLength(3);
+    expect(provider.requests[0]?.messages[0]?.content).toBe(
+      "你可以用自己的QQ号聊天吗",
+    );
+    expect(provider.requests[0]?.messages[2]?.content).toBe(
+      "QQ客户端有，你可以扫描一下，网络也有",
+    );
   });
 });

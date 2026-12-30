@@ -11,7 +11,7 @@ import { formatCapabilityTable } from "../message/capability-routing.js";
 import type { ChannelMessageContext } from "../application/channel-router.js";
 import type { MessageOrigin } from "../domain/message.js";
 import { isCompanionSession } from "../domain/session.js";
-import type { DispatchPlan } from "../message/dispatch-planner.js";
+import { planDispatch, type DispatchPlan } from "../message/dispatch-planner.js";
 import type { DispatchRunOutcome } from "../application/dispatch-service.js";
 import type { DispatchRecord } from "../ports/dispatch-record-store.js";
 import {
@@ -469,15 +469,71 @@ async function dispatchMessage(
   // 模型已经参与判定时，后续派活不再重复调用。
   const riskAlreadyAssessed = preAssessment?.modelAttempted === true;
 
+  // 读取最近几轮对话供只读扫描关键词识别与意图分类器理解语境。
+  const recentMessages = await loadRecentIntentMessages(runtime, sessionId, 4);
+  const isExternalPerson = await isExternalContactPerson(runtime, options.personId);
+
+  // 用户让 Kotana 扫描/检查本机是否装有某软件时，在对话内直接调用内置只读扫描，
+  // 把真实结果交给模型自然回答，不再硬拆成外部工单或误撞风控。
+  if (!isExternalPerson && isLocalSoftwareInspectionRequest(line)) {
+    const observation = await collectLocalSoftwareObservation(
+      runtime,
+      line,
+      recentMessages,
+    );
+    const result = await consumeRuntimeStream(
+      runtime.runtimeService.runStream({
+        ...(sessionId ? { sessionId } : {}),
+        content: line,
+        ...(options.origin ? { origin: options.origin } : {}),
+        ...(options.personId ? { personId: options.personId } : {}),
+        liveObservations: [observation],
+      }),
+      (delta) => {
+        write(delta);
+        options.onTextDelta?.(delta);
+      },
+    );
+
+    for (const commandResult of result.commandResults) {
+      write(
+        `已执行 ${commandResult.kind}：${commandResult.status}${
+          commandResult.error ? `，原因：${commandResult.error.message}` : ""
+        }\n`,
+      );
+    }
+
+    return result.session.id;
+  }
+
   // 普通输入先交给模型判断用途：任务直接走派活，聊天继续由 Runtime 回复。
-  const intent = await classifyMessage(runtime, line, options.origin, sessionId);
+  const intent = await classifyMessage(
+    runtime,
+    line,
+    options.origin,
+    sessionId,
+    recentMessages,
+  );
 
   if (intent.memory.trim() || intent.keywords.length > 0) {
     await rememberIntent(runtime, intent, sessionId, write, options.origin);
   }
 
   if (intent.kind === "task") {
-    const taskText = intent.task.trim() || line;
+    const rewritten = intent.task.trim() || line;
+    let taskText = rewritten;
+    const rewrittenPlan = planDispatch(rewritten);
+    if (rewrittenPlan.kind === "blocked") {
+      // 分类器改写可能把只读查询或上下文回复改写成命中阻断词的文本；
+      // 先复核原话，原话未阻断则用原话，避免误拦也避免先喊「开始派活」再喊「不会代做」。
+      const originalPlan = rewritten !== line ? planDispatch(line) : rewrittenPlan;
+      if (originalPlan.kind === "blocked") {
+        write(`${formatBlockedActionNotice(originalPlan.decision)}\n`);
+        return sessionId;
+      }
+      taskText = line;
+    }
+
     write("已识别为任务，开始派活。\n");
     return runDispatch(
       runtime,
@@ -526,6 +582,10 @@ async function classifyMessage(
   line: string,
   origin: MessageOrigin | undefined,
   sessionId: string | undefined,
+  recentMessages: readonly {
+    readonly role: "user" | "assistant";
+    readonly content: string;
+  }[] = [],
 ): Promise<MessageIntent> {
   // 明确的祈使句（包括能力示例的普通话术）直接判为任务，不依赖模型；
   // 疑问、闲聊与含糊输入仍交给模型分类。
@@ -539,6 +599,7 @@ async function classifyMessage(
     return await runtime.messageIntentClassifier.classify(line, {
       channel: origin ?? "system",
       ...(sessionId === undefined ? {} : { sessionId }),
+      ...(recentMessages.length > 0 ? { recentMessages } : {}),
     });
   } catch {
     return {
@@ -548,6 +609,122 @@ async function classifyMessage(
       memory: "",
       memoryType: "note",
     };
+  }
+}
+
+/** 是否为明确的只读软件扫描/检查请求（在对话内直接调用内置只读扫描）。 */
+const SOFTWARE_INSPECT_VERB = /(?:扫描|扫一下|查一下|查看|检查|检测|看看|确认)/u;
+const SOFTWARE_INSPECT_TARGET =
+  /(?:软件|客户端|程序|应用|qq|微信|chrome|edge|vscode|钉钉|飞书|steam|电脑|本机|工具|装了|装没装|有没有装|已安装)/iu;
+const SOFTWARE_INSPECT_EXCLUDE =
+  /(?:代码|仓库|修复|重构|bug|报错|编译|部署|测试|删除|卸载|重装|安装(?!目录|路径|状态))/iu;
+
+/** 判断一句话是否在请求 Kotana 只读扫描或查看本机软件。 */
+export function isLocalSoftwareInspectionRequest(text: string): boolean {
+  const normalized = text.trim();
+  if (!normalized) return false;
+  if (SOFTWARE_INSPECT_EXCLUDE.test(normalized)) return false;
+  return (
+    SOFTWARE_INSPECT_VERB.test(normalized) &&
+    SOFTWARE_INSPECT_TARGET.test(normalized)
+  );
+}
+
+/** 读取当前会话最近几条消息供意图分类与只读扫描关键词提取使用。 */
+async function loadRecentIntentMessages(
+  runtime: MessageHandlerRuntime,
+  sessionId: string | undefined,
+  limit: number,
+): Promise<readonly { readonly role: "user" | "assistant"; readonly content: string }[]> {
+  if (!sessionId) return [];
+  try {
+    const session = await runtime.sessionService.get(sessionId);
+    if (!session) return [];
+    return session.messages
+      .filter((item) => item.role === "user" || item.role === "assistant")
+      .slice(-limit)
+      .map((item) => ({
+        role: item.role as "user" | "assistant",
+        content: item.content,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+/** 判断当前 personId 是否属于外部联系人（外部联系人屏蔽本机软件与宿主状态）。 */
+async function isExternalContactPerson(
+  runtime: MessageHandlerRuntime,
+  personId: string | undefined,
+): Promise<boolean> {
+  if (!personId || !runtime.relationshipService) return false;
+  try {
+    const profile = await runtime.relationshipService.getProfile(personId);
+    return profile?.role === "contact";
+  } catch {
+    return false;
+  }
+}
+
+/** 提取常见软件关键词用于从扫描结果中精准匹配。 */
+const KNOWN_SOFTWARE_KEYWORDS: readonly {
+  readonly label: string;
+  readonly pattern: RegExp;
+}[] = [
+  { label: "QQ", pattern: /\bqq\b/iu },
+  { label: "微信", pattern: /微信|wechat/iu },
+  { label: "Chrome", pattern: /chrome|谷歌浏览器/iu },
+  { label: "Edge", pattern: /edge/iu },
+  { label: "VS Code", pattern: /vs\s*code|vscode/iu },
+  { label: "钉钉", pattern: /钉钉|dingtalk/iu },
+  { label: "飞书", pattern: /飞书|feishu|lark/iu },
+  { label: "Steam", pattern: /steam/iu },
+  { label: "网易云音乐", pattern: /网易云|cloudmusic/iu },
+];
+
+/** 在对话内执行只读本机软件扫描并压成简明事实观察。 */
+async function collectLocalSoftwareObservation(
+  runtime: MessageHandlerRuntime,
+  line: string,
+  recentMessages: readonly { readonly role: "user" | "assistant"; readonly content: string }[],
+): Promise<string> {
+  try {
+    const result = await runtime.softwareScanner.scan({ includeAll: true });
+    const installed = result.items.filter((item) => item.available);
+    const callable = installed.filter((item) => item.callable);
+    const contextText = [line, ...recentMessages.slice(-2).map((m) => m.content)].join(" ");
+    const wanted = KNOWN_SOFTWARE_KEYWORDS.filter((entry) =>
+      entry.pattern.test(contextText),
+    );
+    const lines: string[] = [
+      `本机软件只读扫描已完成：共检测到 ${installed.length} 个已安装项（其中可直接调用/启动 ${callable.length} 个）。`,
+    ];
+
+    for (const target of wanted) {
+      const hits = installed.filter((item) =>
+        target.pattern.test(`${item.id} ${item.name} ${item.path ?? ""}`),
+      );
+      if (hits.length === 0) {
+        lines.push(`未在本次扫描中检测到「${target.label}」。`);
+      } else {
+        for (const hit of hits.slice(0, 3)) {
+          const cap = hit.callable ? "可直接启动/调用" : "已安装（无内置命令行入口）";
+          const loc = hit.path ? `，路径：${hit.path}` : "";
+          lines.push(`检测到「${hit.name}」：${cap}${loc}。`);
+        }
+      }
+    }
+
+    if (callable.length > 0 && wanted.length === 0) {
+      const sample = callable.slice(0, 8).map((item) => item.name).join("、");
+      lines.push(`可调用样例：${sample}。`);
+    }
+
+    const joined = lines.join(" ");
+    return joined.length <= 600 ? joined : `${joined.slice(0, 600)}…`;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return `本机软件只读扫描执行失败：${message}（未修改任何软件或系统状态）。`;
   }
 }
 

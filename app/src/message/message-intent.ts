@@ -19,10 +19,15 @@ export interface MessageIntent {
   readonly memoryType: MemoryType;
 }
 
-/** 分类时的调用上下文；只用于用量记录。 */
+/** 分类时的调用上下文；包含用量记录维度与最近几轮对话历史。 */
 export interface MessageIntentContext {
   readonly channel?: import("../domain/message.js").MessageOrigin | "system";
   readonly sessionId?: string;
+  /** 最近几轮对话历史（不含当前输入），用于理解承接上文的回复。 */
+  readonly recentMessages?: readonly {
+    readonly role: "user" | "assistant";
+    readonly content: string;
+  }[];
 }
 
 /** 输入意图分类端口。 */
@@ -98,8 +103,9 @@ const MEMORY_TYPES: readonly MemoryType[] = [
 const INTENT_SYSTEM_PROMPT = [
   "你是 Kotana 的输入分流器，只做判断，不执行任务。",
   "判断用户最新一句话属于哪一类：",
-  "- chat：闲聊、情绪、提问、讨论、确认、对上一轮的回应、只是想了解信息，或是在谈论 Kotana 的自主生活、社交权限、能否操作电脑等边界探讨与设想，不需要立刻派活执行具体工单。",
+  "- chat：闲聊、情绪、提问、讨论、确认、对上一轮的回应、只是想了解信息，或是在谈论 Kotana 的自主生活、社交权限、能否操作电脑等边界探讨与设想，以及承接上文让 Kotana 自己扫描/查看本机已安装软件或确认自身状态的对话（对话层会直接接入只读扫描，不需要外部派活）。",
   "- task：明确要求立刻执行具体且有外部副作用的动作（修改文件、运行命令、查资料并整理交付物、操作指定软件等），或明确要求某个产出；单纯启动软件、打开网址也归 task。",
+  "注意：不要把用户承接上一轮聊天的话改写成脱离语境的外部工单。",
   "",
   "同时提取：",
   "- keywords：仅当这句话包含值得长期记住的信息时，给出 1-5 个中文关键词；否则给空数组。",
@@ -138,12 +144,25 @@ export class ModelMessageIntentClassifier implements MessageIntentClassifier {
       throw new Error("待判断的输入不能为空");
     }
 
+    const nowIso = this.now();
+    const recent = (context.recentMessages ?? [])
+      .slice(-4)
+      .filter((item) => item.content.trim().length > 0)
+      .map((item) =>
+        createMessage({
+          role: item.role,
+          content: clipIntentContext(item.content, 200),
+          createdAt: nowIso,
+        }),
+      );
+
     const response = await this.provider.complete({
       messages: [
+        ...recent,
         createMessage({
           role: "user",
           content: trimmed,
-          createdAt: this.now(),
+          createdAt: nowIso,
         }),
       ],
       system: INTENT_SYSTEM_PROMPT,
@@ -254,4 +273,12 @@ function readMemoryType(value: unknown): MemoryType {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** 裁剪传入意图分类器的历史消息，避免上下文膨胀。 */
+function clipIntentContext(text: string, maxChars: number): string {
+  const normalized = text.trim().replace(/\s+/gu, " ");
+  return normalized.length <= maxChars
+    ? normalized
+    : `${normalized.slice(0, maxChars)}…`;
 }

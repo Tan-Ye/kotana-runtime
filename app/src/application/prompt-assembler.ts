@@ -27,6 +27,15 @@ import { LIFE_ACTIVITY_LABELS, MOOD_LABELS } from "../domain/life.js";
 import type { Mode } from "../domain/mode.js";
 import type { Task } from "../domain/task.js";
 
+/** 供 PromptAssembler 渲染 Kotana 当前感官、联网与行动能力自知的只读上下文。 */
+export interface SelfCapabilityPromptContext {
+  readonly platform: string;
+  readonly onlineModelActive: boolean;
+  readonly availableSenses: readonly string[];
+  readonly missingCapabilities: readonly string[];
+  readonly controlledBodySummary?: string;
+}
+
 /** 供 PromptAssembler 渲染环境感知与主客体隔离边界的只读上下文。 */
 export interface EnvironmentPromptContext {
   readonly dayPart: "morning" | "afternoon" | "evening" | "late_night";
@@ -107,6 +116,10 @@ export interface PromptAssemblerInput {
   readonly relationship?: RelationshipPromptContext;
   /** 环境感知与主客体隔离上下文（只读，绝不注入外部联系人会话）。 */
   readonly environment?: EnvironmentPromptContext;
+  /** Kotana 当前感官、联网与行动能力自知上下文（只读，绝不注入外部联系人会话）。 */
+  readonly selfCapabilities?: SelfCapabilityPromptContext;
+  /** 本轮刚执行的只读感官观察结果（真实执行结果，绝不注入外部联系人会话）。 */
+  readonly liveObservations?: readonly string[];
 }
 
 /**
@@ -280,6 +293,12 @@ export class LocalPromptAssembler implements PromptAssembler {
 
     const relationshipSection = this.renderRelationship(input.relationship);
     if (relationshipSection) sections.push(relationshipSection);
+
+    const selfCapabilitiesSection = this.renderSelfCapabilities(input.selfCapabilities);
+    if (selfCapabilitiesSection) sections.push(selfCapabilitiesSection);
+
+    const liveObservationsSection = this.renderLiveObservations(input.liveObservations);
+    if (liveObservationsSection) sections.push(liveObservationsSection);
 
     const tasks = input.sessionKind === "companion" ? "" : this.renderTasks(input.tasks);
     if (tasks) sections.push(tasks);
@@ -594,6 +613,49 @@ export class LocalPromptAssembler implements PromptAssembler {
     }
 
     return clipSectionToBudget(lines.join("\n"), this.activityDigestTokenBudget);
+  }
+
+  /** 渲染 Kotana 自身的实时联网、感官与行动能力边界，防止编造「没网络」或虚构能力。 */
+  private renderSelfCapabilities(
+    capabilities: SelfCapabilityPromptContext | undefined,
+  ): string {
+    if (!capabilities) return "";
+
+    const lines: string[] = [
+      "【当前感官与行动能力自知】",
+      `- 你运行在本地电脑环境（${capabilities.platform}），站在独立数字个体自身视角如实回应，不要把自主社交说成「替别人说话」。`,
+      capabilities.onlineModelActive
+        ? "- 当前对话已联网运行，绝不要编造自己没有网络。"
+        : "- 当前对话运行在本地模拟模式，没有连接在线模型服务。",
+    ];
+
+    if (capabilities.controlledBodySummary?.trim()) {
+      lines.push(`- 受控电脑空间状态：${capabilities.controlledBodySummary.trim()}`);
+    }
+
+    if (capabilities.availableSenses.length > 0) {
+      lines.push(`- 当前已具备的能力：${capabilities.availableSenses.join("；")}。`);
+    }
+
+    if (capabilities.missingCapabilities.length > 0) {
+      lines.push(`- 当前尚未具备的能力：${capabilities.missingCapabilities.join("；")}。`);
+    }
+
+    return lines.join("\n");
+  }
+
+  /** 渲染本轮对话内实际执行的只读感官观察结果。 */
+  private renderLiveObservations(
+    observations: readonly string[] | undefined,
+  ): string {
+    const valid = (observations ?? []).map((item) => item.trim()).filter(Boolean);
+    if (valid.length === 0) return "";
+
+    return [
+      "【本轮实时感官观察（真实执行结果）】",
+      "回答时必须完全基于以下真实观察，不要编造未扫描到的程序、路径或状态。",
+      ...valid.map((item) => `- ${item}`),
+    ].join("\n");
   }
 
   private renderTasks(tasks: readonly Task[] | undefined): string {

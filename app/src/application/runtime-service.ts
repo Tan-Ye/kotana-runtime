@@ -35,6 +35,7 @@ import type {
   LifePromptContext,
   PromptAssembler,
   RelationshipPromptContext,
+  SelfCapabilityPromptContext,
 } from "./prompt-assembler.js";
 import type { RuntimeStateReader } from "./mode-task-service.js";
 import type { SessionService } from "./session-service.js";
@@ -112,6 +113,10 @@ export interface RuntimeServiceOptions {
   readonly environmentObserver?: {
     readonly getPromptContext: () => Promise<EnvironmentPromptContext | undefined>;
   };
+  /** 可选：自身联网、感官与行动能力自知钩子（绝不向外部联系人泄露）。 */
+  readonly selfCapabilityObserver?: {
+    readonly getPromptContext: () => Promise<SelfCapabilityPromptContext | undefined>;
+  };
   /** 会话滑动窗口与摘要；未提供时仍发送完整会话。 */
   readonly conversationContext?: ConversationContextService;
   /** 对话摘要器；提供且消息超过窗口时生成摘要。 */
@@ -141,6 +146,8 @@ export interface RuntimeRunInput {
   readonly origin?: MessageOrigin;
   /** 可选：关联的人物档案 ID（用于关系视角、外部联系人记忆隔离与互动记录）。 */
   readonly personId?: string;
+  /** 可选：本轮在对话层刚执行的只读感官观察结果（绝不注入外部联系人会话）。 */
+  readonly liveObservations?: readonly string[];
   /** 取消当前交互的信号。 */
   readonly signal?: AbortSignal;
 }
@@ -651,6 +658,7 @@ export class RuntimeService {
       session,
       window.summaryText,
       input.personId,
+      input.liveObservations,
     );
 
     return {
@@ -784,6 +792,7 @@ export class RuntimeService {
     session: Session,
     summaryText: string | undefined,
     personId?: string,
+    liveObservations?: readonly string[],
   ): Promise<string | undefined> {
     const assembler = this.options.promptAssembler;
     if (!assembler) return undefined;
@@ -813,6 +822,14 @@ export class RuntimeService {
     const lifeContext = await this.options.lifeObserver
       ?.getLifePromptContext?.()
       .catch(() => undefined);
+    const selfCapabilities = isExternalContact
+      ? undefined
+      : await this.options.selfCapabilityObserver
+          ?.getPromptContext()
+          .catch(() => undefined);
+    const outboundLiveObservations = isExternalContact
+      ? undefined
+      : liveObservations?.filter((item) => item.trim().length > 0);
     const outboundMemories = filterOutboundMemories(memories);
     const prompt = assembler
       .assemble({
@@ -841,6 +858,10 @@ export class RuntimeService {
         ...(environment === undefined ? {} : { environment }),
         ...(lifeContext === undefined ? {} : { lifeContext }),
         ...(relationship === undefined ? {} : { relationship }),
+        ...(selfCapabilities === undefined ? {} : { selfCapabilities }),
+        ...(outboundLiveObservations && outboundLiveObservations.length > 0
+          ? { liveObservations: outboundLiveObservations }
+          : {}),
         ...(!isExternalContact && state && state.tasks.length > 0
           ? { tasks: state.tasks }
           : {}),
