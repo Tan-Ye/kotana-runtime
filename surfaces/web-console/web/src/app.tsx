@@ -362,6 +362,7 @@ export function App({
         action: Readonly<Record<string, unknown>>,
         confirm: boolean,
       ) => store.executeBodyAction(action, confirm),
+      getWebStatus: () => store.getWebStatus(),
     }),
     [store],
   );
@@ -631,7 +632,8 @@ export function App({
     tab === "growth" ||
     tab === "relations" ||
     tab === "environment" ||
-    tab === "multimodal"
+    tab === "multimodal" ||
+    tab === "web"
       ? tab
       : "vitals";
   const automationTab: AutomationTab = tab === "agents" ? "agents" : "watch";

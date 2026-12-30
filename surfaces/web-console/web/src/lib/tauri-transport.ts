@@ -55,6 +55,7 @@ import type {
   UpdateExpressionStyleInput,
   UpdateLifeSettingsInput,
   VerifiedSkillView,
+  WebExplorerStatusView,
   ApprovalRespondResult,
   BackupInspectionView,
   BackupResultView,
@@ -177,6 +178,7 @@ export interface ReadOnlyRuntimeTransport {
   readHomeFile(relativePath: string, maxChars?: number): Promise<HomeFileReadResultView>;
   updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView>;
   tickLife(allowActivity?: boolean): Promise<LifeTickResultView>;
+  getWebStatus(): Promise<WebExplorerStatusView>;
   getGrowthSummary(): Promise<GrowthSummaryView>;
   listGrowthInterests(): Promise<readonly InterestItemView[]>;
   listGrowthGoals(): Promise<readonly LongTermGoalView[]>;
@@ -612,6 +614,10 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
 
   executeBodyAction(action: Readonly<Record<string, unknown>>, confirm: boolean): Promise<BodyActionReceiptView> {
     return this.request("body.action.execute", { action, confirm });
+  }
+
+  getWebStatus(): Promise<WebExplorerStatusView> {
+    return this.request("web.status", null);
   }
 
   getPersona(): Promise<Persona> {

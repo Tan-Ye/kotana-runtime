@@ -35,6 +35,10 @@ import {
   MultimodalTab,
   type ObserverMultimodalActions,
 } from "@/components/observer-multimodal-panel";
+import {
+  WebExploreTab,
+  type ObserverWebActions,
+} from "@/components/observer-web-panel";
 import { formatDateTime, formatShortDateTime } from "@/lib/format";
 import {
   ATTENTION_LABELS,
@@ -101,7 +105,8 @@ import type { ObserverTab } from "@/lib/views";
 export interface ObserverActions
   extends ObserverRelationsActions,
     ObserverEnvironmentActions,
-    ObserverMultimodalActions {
+    ObserverMultimodalActions,
+    ObserverWebActions {
   readonly getLife: () => Promise<LifeSnapshotView>;
   readonly updateLifeSettings: (
     patch: UpdateLifeSettingsInput,
@@ -300,7 +305,15 @@ export function ObserverView({
         ? "经历与冲突"
         : tab === "growth"
           ? "成长与反思"
-          : "生命状态";
+          : tab === "relations"
+            ? "人际与社交"
+            : tab === "environment"
+              ? "环境感知"
+              : tab === "multimodal"
+                ? "多模态与空间"
+                : tab === "web"
+                  ? "网络探索"
+                  : "生命状态";
 
   const summary =
     tab === "individual"
@@ -309,7 +322,15 @@ export function ObserverView({
         ? "按主体、来源、隐私与核实状态筛选记忆，治理冲突并管理仅存本机的数据边界。"
         : tab === "growth"
           ? "同步活动演化兴趣与实证技能，管理跨日目标、多版本作品与日/周/月反思。"
-          : "观察零成本本地潜意识状态（精力、心境、7 维情绪、10 维需求、注意力与检查点），随时可急停。";
+          : tab === "relations"
+            ? "管理独立人物档案、8 维关系指标、停聊/免打扰边界与对外主动联系。"
+            : tab === "environment"
+              ? "按主客体双栏查看环境感知快照与隔离审计。"
+              : tab === "multimodal"
+                ? "查看本地媒体解析记录，管理受控电脑空间与开放目录。"
+                : tab === "web"
+                  ? "查看联网门禁状态、预算水位与累计计数，并配置自主网页探索订阅源与待读网页。"
+                  : "观察零成本本地潜意识状态（精力、心境、7 维情绪、10 维需求、注意力与检查点），随时可急停。";
 
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -432,6 +453,14 @@ export function ObserverView({
         />
       ) : tab === "multimodal" ? (
         <MultimodalTab
+          busy={busy}
+          setBusy={setBusy}
+          setError={setError}
+          setNotice={setNotice}
+          actions={actions}
+        />
+      ) : tab === "web" ? (
+        <WebExploreTab
           busy={busy}
           setBusy={setBusy}
           setError={setError}
@@ -766,6 +795,14 @@ function VitalsTab({
                     <dt className="text-desk-muted">书籍断点</dt>
                     <dd className="break-all font-mono text-[11px] text-desk-ink-2">
                       {checkpoint.bookPath} @ {checkpoint.charOffset ?? 0}
+                    </dd>
+                  </>
+                ) : null}
+                {checkpoint.webTarget ? (
+                  <>
+                    <dt className="text-desk-muted">网页断点</dt>
+                    <dd className="break-all font-mono text-[11px] text-desk-ink-2">
+                      {checkpoint.webTarget}
                     </dd>
                   </>
                 ) : null}

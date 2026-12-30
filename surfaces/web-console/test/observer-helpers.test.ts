@@ -4,18 +4,23 @@ import {
   BODY_CAPABILITY_LABELS,
   BODY_RECEIPT_STATUS_LABELS,
   DAY_PART_LABELS,
+  MAX_WEB_BOOKMARK_URLS,
+  MAX_WEB_FEED_URLS,
   MEDIA_MODE_LABELS,
   PERSON_ROLE_LABELS,
   PROACTIVE_CONSENT_LABELS,
   RELATIONSHIP_METRIC_ORDER,
   USER_ACTIVITY_CATEGORY_LABELS,
   USER_PRESENCE_LABELS,
+  WEB_SEARCH_PROVIDER_LABELS,
+  WEB_WATERLINE_LABELS,
   buildPersonalityComparison,
   filterExperienceMemories,
   formatDndWindow,
   formatLifeDuration,
   groupHomeFilesBySubdir,
   resolveMemoryExperience,
+  validateWebExploreUrl,
 } from "../web/src/lib/observer-helpers.ts";
 import type {
   HomeFileEntryView,
@@ -211,4 +216,20 @@ test("Stage 5.5 多模态与受控空间标签映射完整", () => {
   assert.equal(BODY_RECEIPT_STATUS_LABELS.completed, "已完成");
   assert.equal(BODY_RECEIPT_STATUS_LABELS.blocked, "已拦截");
   assert.equal(BODY_RECEIPT_STATUS_LABELS.failed, "失败");
+});
+
+test("模块 5 网络探索标签映射与 URL 校验", () => {
+  assert.equal(MAX_WEB_FEED_URLS, 20);
+  assert.equal(MAX_WEB_BOOKMARK_URLS, 30);
+  assert.equal(WEB_WATERLINE_LABELS.normal, "充足");
+  assert.equal(WEB_WATERLINE_LABELS.chat_only, "仅保留对话");
+  assert.equal(WEB_SEARCH_PROVIDER_LABELS.searxng, "SearXNG（自托管）");
+  assert.deepEqual(validateWebExploreUrl("https://example.com/feed.xml"), {
+    ok: true,
+    url: "https://example.com/feed.xml",
+  });
+  assert.equal(validateWebExploreUrl("").ok, false);
+  assert.equal(validateWebExploreUrl("ftp://example.com/a").ok, false);
+  assert.equal(validateWebExploreUrl("https://user:pass@example.com").ok, false);
+  assert.equal(validateWebExploreUrl("not-a-url").ok, false);
 });

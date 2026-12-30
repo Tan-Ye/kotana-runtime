@@ -71,6 +71,7 @@ import type {
   FactLogId,
   StorageHealthReport,
   StorageLogsClearResult,
+  WebExplorerStatusView,
 } from "./types.ts";
 
 /** 独立桩宿主对外提供的两个处理入口（对应 Tauri 的两个 invoke 命令）。 */
@@ -1243,6 +1244,9 @@ export function createStandaloneMockResponder(
     maxSharesPerDay: 3,
     dndStartHour: 23,
     dndEndHour: 8,
+    webExploreEnabled: false,
+    webFeedUrls: ["https://blog.nodejs.org/feed.xml"],
+    webBookmarkUrls: ["https://example.com/reading-note"],
   };
 
   const lifeCheckpoint: LifeCheckpointView | null = null;
@@ -2228,8 +2232,76 @@ export function createStandaloneMockResponder(
       }
       case "life.settings.update": {
         const patch = args as UpdateLifeSettingsInput;
-        lifeSettings = { ...lifeSettings, ...patch };
+        const normalizeList = (
+          raw: unknown,
+          label: string,
+          maxCount: number,
+        ): readonly string[] | undefined => {
+          if (raw === undefined) return undefined;
+          if (!Array.isArray(raw)) {
+            throw new Error(`${label}必须是字符串数组`);
+          }
+          const deduped: string[] = [];
+          const seen = new Set<string>();
+          for (const item of raw) {
+            if (typeof item !== "string" || !item.trim()) {
+              throw new Error(`${label}中不允许出现空地址`);
+            }
+            let parsed: URL;
+            try {
+              parsed = new URL(item.trim());
+            } catch {
+              throw new Error(`${label}包含非法地址：${item}`);
+            }
+            if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+              throw new Error(`${label}仅支持 http/https 地址：${item}`);
+            }
+            if (parsed.username !== "" || parsed.password !== "") {
+              throw new Error(`${label}不允许包含内嵌凭据地址`);
+            }
+            const normalized = parsed.toString();
+            if (!seen.has(normalized)) {
+              seen.add(normalized);
+              deduped.push(normalized);
+            }
+          }
+          if (deduped.length > maxCount) {
+            throw new Error(`${label}最多只能配置 ${maxCount} 条`);
+          }
+          return deduped;
+        };
+
+        const nextFeeds = normalizeList(patch.webFeedUrls, "订阅源地址", 20);
+        const nextBookmarks = normalizeList(patch.webBookmarkUrls, "待读网页地址", 30);
+        lifeSettings = {
+          ...lifeSettings,
+          ...patch,
+          ...(nextFeeds === undefined ? {} : { webFeedUrls: nextFeeds }),
+          ...(nextBookmarks === undefined ? {} : { webBookmarkUrls: nextBookmarks }),
+        };
         return lifeSettings;
+      }
+      case "web.status": {
+        const status: WebExplorerStatusView = {
+          paused: executionControl.paused,
+          waterline: "normal",
+          allowProxyFakeIp: false,
+          cacheEnabled: true,
+          cacheDir: `${dataDir}/cache/web-explorer`,
+          searchConfigured: false,
+          searchProvider: null,
+          searchConfigError: "尚未配置搜索源，可直接读取用户提供的网页链接。",
+          counters: {
+            inspect: 2,
+            read: 5,
+            links: 1,
+            feed: 2,
+            search: 0,
+            blockedByPause: executionControl.paused ? 1 : 0,
+            blockedByBudget: 0,
+          },
+        };
+        return status;
       }
       case "life.tick": {
         const allowActivity = args["allowActivity"] !== false;

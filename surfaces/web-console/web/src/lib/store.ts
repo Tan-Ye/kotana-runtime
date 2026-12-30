@@ -57,6 +57,7 @@ import type {
   UpdateExpressionStyleInput,
   UpdateLifeSettingsInput,
   VerifiedSkillView,
+  WebExplorerStatusView,
   ApprovalRespondResult,
   BackupInspectionView,
   BackupResultView,
@@ -849,6 +850,10 @@ export class KotanaStore {
 
   tickLife(allowActivity = true): Promise<LifeTickResultView> {
     return this.bridge.tickLife(allowActivity);
+  }
+
+  getWebStatus(): Promise<WebExplorerStatusView> {
+    return this.bridge.getWebStatus();
   }
 
   getGrowthSummary(): Promise<GrowthSummaryView> {

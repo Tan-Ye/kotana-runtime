@@ -218,3 +218,38 @@ test("独立检视桩走通 expression.status 与 Stage 5.5 多模态与受控�
   const removed = await store.removeBodyRoot(root.id);
   assert.equal(removed.removed, true);
 });
+
+test("独立检视桩走通 web.status 与 life.settings.update 自主网页订阅校验", async () => {
+  const responder = createStandaloneMockResponder("D:/kotana-test-standalone");
+  const invoke = createStandaloneMockInvoke(responder);
+  const transport = new TauriReadOnlyTransport({ invoke });
+  const store = new KotanaStore(transport as never);
+
+  await store.init();
+
+  const status = await store.getWebStatus();
+  assert.equal(status.paused, false);
+  assert.equal(status.allowProxyFakeIp, false);
+  assert.equal(status.searchConfigured, false);
+  assert.equal(status.counters.read, 5);
+
+  const updated = await store.updateLifeSettings({
+    webExploreEnabled: true,
+    webFeedUrls: ["https://example.com/rss.xml", "https://example.com/rss.xml"],
+    webBookmarkUrls: ["https://example.com/page"],
+  });
+  assert.equal(updated.webExploreEnabled, true);
+  assert.deepEqual(updated.webFeedUrls, ["https://example.com/rss.xml"]);
+  assert.deepEqual(updated.webBookmarkUrls, ["https://example.com/page"]);
+
+  await assert.rejects(
+    store.updateLifeSettings({
+      webFeedUrls: ["https://user:secret@example.com/rss.xml"],
+    }),
+  );
+  await assert.rejects(
+    store.updateLifeSettings({
+      webBookmarkUrls: ["file:///C:/secret.txt"],
+    }),
+  );
+});

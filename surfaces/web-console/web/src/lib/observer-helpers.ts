@@ -6,6 +6,7 @@
  */
 import type {
   AttentionFocusKind,
+  BudgetWaterline,
   DayPart,
   DndWindowView,
   EmotionKey,
@@ -33,6 +34,7 @@ import type {
   ReflectionPeriod,
   RelationshipMetricKey,
   ResolvedExperienceMeta,
+  WebExplorerSearchProviderKind,
 } from "./types.ts";
 
 /** 14 维人格特质有序键名与中文标签。 */
@@ -719,3 +721,52 @@ export const BODY_RECEIPT_STATUS_LABELS: Readonly<
   blocked: "已拦截",
   failed: "失败",
 };
+
+/** 自主网页探索订阅源上限（与后端 LifeSettings 校验一致）。 */
+export const MAX_WEB_FEED_URLS = 20;
+
+/** 自主网页探索待读网页上限（与后端 LifeSettings 校验一致）。 */
+export const MAX_WEB_BOOKMARK_URLS = 30;
+
+/** 预算水位在网络探索面板中的中文标签。 */
+export const WEB_WATERLINE_LABELS: Readonly<Record<BudgetWaterline, string>> = {
+  normal: "充足",
+  warning: "预警",
+  throttle: "节流",
+  chat_only: "仅保留对话",
+  exhausted: "已耗尽",
+};
+
+/** 网络探索搜索源名称中文标签。 */
+export const WEB_SEARCH_PROVIDER_LABELS: Readonly<
+  Record<WebExplorerSearchProviderKind, string>
+> = {
+  searxng: "SearXNG（自托管）",
+  brave: "Brave Search",
+  tavily: "Tavily",
+};
+
+/** 校验自主网页探索 URL（非空、仅 http/https、拒绝内嵌账号密码）。 */
+export function validateWebExploreUrl(
+  raw: string,
+):
+  | { readonly ok: true; readonly url: string }
+  | { readonly ok: false; readonly error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, error: "地址不能为空。" };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: "请输入完整的 http:// 或 https:// 地址。" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: "仅支持 http:// 或 https:// 协议地址。" };
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    return { ok: false, error: "出于安全限制，不允许包含内嵌账号或密码。" };
+  }
+  return { ok: true, url: parsed.toString() };
+}

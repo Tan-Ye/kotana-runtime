@@ -30,7 +30,8 @@ export type ObserverTab =
   | "growth"
   | "relations"
   | "environment"
-  | "multimodal";
+  | "multimodal"
+  | "web";
 
 /** 自动化一级页下的二级页签。 */
 export type AutomationTab = "watch" | "agents";
@@ -141,6 +142,7 @@ const OBSERVER_TABS: readonly SubTab[] = [
   { value: "relations", label: "人际与社交" },
   { value: "environment", label: "环境感知" },
   { value: "multimodal", label: "多模态与空间" },
+  { value: "web", label: "网络探索" },
 ];
 
 const AUTOMATION_TABS: readonly SubTab[] = [

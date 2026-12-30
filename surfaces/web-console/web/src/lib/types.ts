@@ -1644,6 +1644,9 @@ export interface LifeSettingsView {
   readonly maxSharesPerDay: number;
   readonly dndStartHour: number;
   readonly dndEndHour: number;
+  readonly webExploreEnabled?: boolean;
+  readonly webFeedUrls?: readonly string[];
+  readonly webBookmarkUrls?: readonly string[];
 }
 
 /** 更新生活引擎设置输入。 */
@@ -1657,6 +1660,9 @@ export interface UpdateLifeSettingsInput {
   readonly maxSharesPerDay?: number;
   readonly dndStartHour?: number;
   readonly dndEndHour?: number;
+  readonly webExploreEnabled?: boolean;
+  readonly webFeedUrls?: readonly string[];
+  readonly webBookmarkUrls?: readonly string[];
 }
 
 /** 安全停机检查点视图。 */
@@ -1669,7 +1675,35 @@ export interface LifeCheckpointView {
   readonly goalId?: string;
   readonly bookPath?: string;
   readonly charOffset?: number;
+  readonly webTarget?: string;
   readonly note: string;
+}
+
+/** 网络探索搜索源类型。 */
+export type WebExplorerSearchProviderKind = "searxng" | "brave" | "tavily";
+
+/** 网络探索运行计数快照。 */
+export interface WebExplorerCountersView {
+  readonly inspect: number;
+  readonly read: number;
+  readonly links: number;
+  readonly feed: number;
+  readonly search: number;
+  readonly blockedByPause: number;
+  readonly blockedByBudget: number;
+}
+
+/** 网络探索只读诊断状态（web.status，绝不含任何密钥）。 */
+export interface WebExplorerStatusView {
+  readonly paused: boolean;
+  readonly waterline: BudgetWaterline | null;
+  readonly allowProxyFakeIp: boolean;
+  readonly cacheEnabled: boolean;
+  readonly cacheDir: string | null;
+  readonly searchConfigured: boolean;
+  readonly searchProvider: WebExplorerSearchProviderKind | null;
+  readonly searchConfigError: string | null;
+  readonly counters: WebExplorerCountersView;
 }
 
 /** 生活引擎完整快照（life.get）。 */

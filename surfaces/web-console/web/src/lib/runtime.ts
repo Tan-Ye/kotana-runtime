@@ -98,6 +98,7 @@ import type {
   UsageExportResult,
   UsagePricingUpdateInput,
   UsagePricingView,
+  WebExplorerStatusView,
   UsageSummaryView,
   VerifiedSkillView,
   WatchStatus,
@@ -225,6 +226,8 @@ export interface RuntimeBridge {
   updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView>;
   /** 触发一次 L0/L1 演进或自主调度。 */
   tickLife(allowActivity?: boolean): Promise<LifeTickResultView>;
+  /** 读取网络探索只读诊断状态（不含密钥）。 */
+  getWebStatus(): Promise<WebExplorerStatusView>;
   /** 读取成长与反思汇总指标。 */
   getGrowthSummary(): Promise<GrowthSummaryView>;
   /** 列出兴趣状态机条目。 */
@@ -473,6 +476,7 @@ export function createRuntimeBridge(customInvoke?: TauriInvoke): RuntimeBridge {
       transport.readHomeFile(relativePath, maxChars),
     updateLifeSettings: (patch) => transport.updateLifeSettings(patch),
     tickLife: (allowActivity) => transport.tickLife(allowActivity),
+    getWebStatus: () => transport.getWebStatus(),
     getGrowthSummary: () => transport.getGrowthSummary(),
     listGrowthInterests: () => transport.listGrowthInterests(),
     listGrowthGoals: () => transport.listGrowthGoals(),
