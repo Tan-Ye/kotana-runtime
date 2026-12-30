@@ -69,6 +69,18 @@ describe("FileAgentRoleStore", () => {
     await expect(store.list()).rejects.toThrow("不是有效 JSON");
   });
 
+  it("拒绝空 dataDir 且不反向依赖 runtime/config", async () => {
+    expect(() => new FileAgentRoleStore({ dataDir: "   " })).toThrow("dataDir 不能为空");
+    const source = await readFile(
+      path.resolve(
+        path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")),
+        "../../../src/adapters/agents/file-agent-role-store.ts",
+      ),
+      "utf8",
+    );
+    expect(source).not.toContain("runtime/config");
+  });
+
   it("格式无效显式报错", async () => {
     const dir = await createTempDir();
     await mkdir(path.join(dir, "agents"), { recursive: true });

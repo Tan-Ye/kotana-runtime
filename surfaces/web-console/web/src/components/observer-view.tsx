@@ -31,6 +31,10 @@ import {
   EnvironmentTab,
   type ObserverEnvironmentActions,
 } from "@/components/observer-environment-panel";
+import {
+  MultimodalTab,
+  type ObserverMultimodalActions,
+} from "@/components/observer-multimodal-panel";
 import { formatDateTime, formatShortDateTime } from "@/lib/format";
 import {
   ATTENTION_LABELS,
@@ -96,7 +100,8 @@ import type { ObserverTab } from "@/lib/views";
 /** 生命观测中心依赖的操作面（全部走控制面双向管道）。 */
 export interface ObserverActions
   extends ObserverRelationsActions,
-    ObserverEnvironmentActions {
+    ObserverEnvironmentActions,
+    ObserverMultimodalActions {
   readonly getLife: () => Promise<LifeSnapshotView>;
   readonly updateLifeSettings: (
     patch: UpdateLifeSettingsInput,
@@ -419,6 +424,14 @@ export function ObserverView({
         />
       ) : tab === "environment" ? (
         <EnvironmentTab
+          busy={busy}
+          setBusy={setBusy}
+          setError={setError}
+          setNotice={setNotice}
+          actions={actions}
+        />
+      ) : tab === "multimodal" ? (
+        <MultimodalTab
           busy={busy}
           setBusy={setBusy}
           setError={setError}

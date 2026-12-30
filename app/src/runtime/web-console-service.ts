@@ -17,6 +17,7 @@ import { PetSettingsStore } from "../adapters/pet/pet-settings-store.js";
 import type { PetSettingsPatch } from "../adapters/pet/kotana-pet-process.js";
 import { isHomeSubdirectory } from "../domain/life.js";
 import type { PersonalWorkStatus, ReflectionPeriod } from "../domain/growth.js";
+import type { ControlledBodyAction } from "../domain/multimodal.js";
 
 /** 处理一条值班台请求；source 由传输层给出，用于来源限流与审计。 */
 export type WebConsoleRequestHandler = (
@@ -110,6 +111,8 @@ export function createWebConsoleService(
             error: runtime.embeddingConfigError ?? null,
           },
         };
+      case "expression.status":
+        return runtime.expressionRouter.getStatus();
       case "session.get":
         return runtime.facade.getSession(readString(payload, "sessionId"));
       case "session.activate":
@@ -754,6 +757,142 @@ export function createWebConsoleService(
             : {}),
         });
       }
+      case "multimodal.get":
+        return runtime.multimodalService.getSnapshot();
+      case "multimodal.observations.list": {
+        const object = isPlainObject(payload) ? payload : {};
+        const kind = object["kind"];
+        if (kind !== undefined && kind !== "image" && kind !== "audio") {
+          throw new Error("kind 必须是 image 或 audio");
+        }
+        return runtime.multimodalService.listObservations({
+          ...(kind === undefined ? {} : { kind }),
+          ...(typeof object["limit"] === "number"
+            ? { limit: object["limit"] }
+            : {}),
+        });
+      }
+      case "multimodal.receipts.list": {
+        const limit = readOptionalNumber(payload, "limit");
+        return runtime.multimodalService.listReceipts(limit);
+      }
+      case "multimodal.audit.list": {
+        const limit = readOptionalNumber(payload, "limit");
+        return runtime.multimodalService.listAudits(limit);
+      }
+      case "multimodal.settings.update": {
+        const object = readObject(payload);
+        const capRaw = isPlainObject(object["capabilities"])
+          ? object["capabilities"]
+          : undefined;
+        const capabilities: Record<string, boolean> = {};
+        if (capRaw) {
+          for (const key of [
+            "workspace_read",
+            "workspace_write",
+            "host_open_url",
+            "host_launch_app",
+            "speech_tts",
+          ] as const) {
+            if (typeof capRaw[key] === "boolean") {
+              capabilities[key] = capRaw[key];
+            }
+          }
+        }
+        return runtime.multimodalService.updateSettings({
+          ...(typeof object.bodyEnabled === "boolean"
+            ? { bodyEnabled: object.bodyEnabled }
+            : {}),
+          ...(typeof object.visionOutboundEnabled === "boolean"
+            ? { visionOutboundEnabled: object.visionOutboundEnabled }
+            : {}),
+          ...(typeof object.audioOutboundEnabled === "boolean"
+            ? { audioOutboundEnabled: object.audioOutboundEnabled }
+            : {}),
+          ...(typeof object.ttsEnabled === "boolean"
+            ? { ttsEnabled: object.ttsEnabled }
+            : {}),
+          ...(typeof object.maxImageBytes === "number"
+            ? { maxImageBytes: object.maxImageBytes }
+            : {}),
+          ...(typeof object.maxAudioBytes === "number"
+            ? { maxAudioBytes: object.maxAudioBytes }
+            : {}),
+          ...(Object.keys(capabilities).length > 0 ? { capabilities } : {}),
+        });
+      }
+      case "multimodal.image.inspect": {
+        const object = readObject(payload);
+        const source = object.source === "workspace" ? "workspace" : "home";
+        const mode =
+          object.mode === "vision_describe" ||
+          object.mode === "vision_ocr" ||
+          object.mode === "metadata_only"
+            ? object.mode
+            : "metadata_only";
+        const privacy =
+          object.privacy === "local_only" ? "local_only" : "private";
+        return runtime.multimodalService.inspectImage({
+          source,
+          relativePath: readString(payload, "relativePath"),
+          ...(typeof object.rootId === "string" && object.rootId.trim()
+            ? { rootId: object.rootId.trim() }
+            : {}),
+          mode,
+          privacy,
+          ...(typeof object.prompt === "string" && object.prompt.trim()
+            ? { prompt: object.prompt.trim() }
+            : {}),
+          channel: "web",
+        });
+      }
+      case "multimodal.audio.inspect": {
+        const object = readObject(payload);
+        const source = object.source === "workspace" ? "workspace" : "home";
+        const mode =
+          object.mode === "audio_transcribe" || object.mode === "metadata_only"
+            ? object.mode
+            : "metadata_only";
+        const privacy =
+          object.privacy === "local_only" ? "local_only" : "private";
+        return runtime.multimodalService.inspectAudio({
+          source,
+          relativePath: readString(payload, "relativePath"),
+          ...(typeof object.rootId === "string" && object.rootId.trim()
+            ? { rootId: object.rootId.trim() }
+            : {}),
+          mode,
+          privacy,
+          channel: "web",
+        });
+      }
+      case "body.root.add": {
+        const object = readObject(payload);
+        return runtime.multimodalService.addAuthorizedRoot({
+          path: readString(payload, "path"),
+          label: readString(payload, "label"),
+          permission:
+            object.permission === "read_write" ? "read_write" : "read",
+          confirm: object.confirm === true,
+        });
+      }
+      case "body.root.remove":
+        return {
+          removed: await runtime.multimodalService.removeAuthorizedRoot(
+            readString(payload, "rootId"),
+          ),
+        };
+      case "body.action.execute": {
+        const object = readObject(payload);
+        const action = parseControlledBodyAction(object.action);
+        return runtime.multimodalService.executeBodyAction({
+          action,
+          confirm: object.confirm === true,
+          ...(typeof object.recordExperience === "boolean"
+            ? { recordExperience: object.recordExperience }
+            : {}),
+        });
+      }
       case "proactive.trigger":
         return { text: await runtime.proactiveService.triggerNow() };
       case "pet.get": {
@@ -1332,4 +1471,72 @@ function readObject(value: unknown): Record<string, any> {
 /** 判断未知值是否为普通对象。 */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** 严格按白名单解析并校验受控电脑空间动作（拒绝未知 kind 与畸形字段）。 */
+function parseControlledBodyAction(raw: unknown): ControlledBodyAction {
+  if (!isPlainObject(raw) || typeof raw["kind"] !== "string") {
+    throw new Error("action.kind 必须是非空字符串");
+  }
+  const kind = raw["kind"];
+  switch (kind) {
+    case "workspace.list":
+      return {
+        kind,
+        rootId: readRequiredString(raw["rootId"], "action.rootId"),
+        ...(typeof raw["subpath"] === "string" && raw["subpath"].trim()
+          ? { subpath: raw["subpath"] }
+          : {}),
+      };
+    case "workspace.read_text":
+      return {
+        kind,
+        rootId: readRequiredString(raw["rootId"], "action.rootId"),
+        relativePath: readRequiredString(
+          raw["relativePath"],
+          "action.relativePath",
+        ),
+        ...(typeof raw["maxChars"] === "number" && Number.isFinite(raw["maxChars"])
+          ? { maxChars: raw["maxChars"] }
+          : {}),
+      };
+    case "workspace.write_note":
+      if (typeof raw["content"] !== "string") {
+        throw new Error("action.content 必须是字符串");
+      }
+      return {
+        kind,
+        rootId: readRequiredString(raw["rootId"], "action.rootId"),
+        fileName: readRequiredString(raw["fileName"], "action.fileName"),
+        content: raw["content"],
+      };
+    case "host.open_url": {
+      const target = raw["target"];
+      if (
+        target !== undefined &&
+        target !== "chrome" &&
+        target !== "edge" &&
+        target !== "default"
+      ) {
+        throw new Error("action.target 必须是 chrome、edge 或 default");
+      }
+      return {
+        kind,
+        url: readRequiredString(raw["url"], "action.url"),
+        ...(target === undefined ? {} : { target }),
+      };
+    }
+    case "host.launch_app":
+      return {
+        kind,
+        target: readRequiredString(raw["target"], "action.target"),
+      };
+    case "speech.speak":
+      return {
+        kind,
+        text: readRequiredString(raw["text"], "action.text"),
+      };
+    default:
+      throw new Error(`不支持的受控空间动作类型：${kind}`);
+  }
 }

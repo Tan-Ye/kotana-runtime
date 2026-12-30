@@ -36,16 +36,27 @@ export interface CollectorStatus {
   readonly probeError?: string;
 }
 
+/** 采集器控制操作类型。 */
+export type CollectorControlAction = "stop" | "pause" | "resume";
+
+/** 采集器控制操作的结构化结果。 */
+export interface CollectorControlResult {
+  readonly ok: boolean;
+  readonly action: CollectorControlAction;
+  readonly code: number;
+  readonly error?: string;
+}
+
 /** 采集器控制。 */
 export interface ActivityCollector {
   /** 拉起采集器进程；已在运行则什么都不做。 */
   start(): Promise<void>;
   /** 让采集器保存并退出。 */
-  stop(): Promise<void>;
+  stop(): Promise<CollectorControlResult>;
   /** 暂停采集（保留进程与托盘）。 */
-  pause(): Promise<void>;
+  pause(): Promise<CollectorControlResult>;
   /** 恢复采集。 */
-  resume(): Promise<void>;
+  resume(): Promise<CollectorControlResult>;
   /** 读取当前状态；采集器没在运行时也能返回一份「未运行」状态。 */
   status(): Promise<CollectorStatus>;
 }

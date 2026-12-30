@@ -167,6 +167,10 @@ export const CLI_HELP = `Kotana 本地 CLI
                        查看成长与反思进度（兴趣、跨日目标、作品、技能与周期反思）
   /relations [show|add|consent|stop|boundary|outreach|audit]
                        查看与管理多维人际关系、主动联系许可、停聊与免打扰设置
+  /media [status|image <路径>|audio <路径>]
+                       图片/OCR 与音频本地感知（别名 /multimodal，支持 --ocr 与 --local-only）
+  /body [status|roots|enable|disable|list <rootId>|read <rootId> <路径>|audit]
+                       查看与管理受控电脑空间、开放目录及只读操作回执
   /agents                             检测本机可用执行者、桌面客户端与本地模型服务
   /agents role <id> <岗位>            给检测到的执行者设置工作岗位
   /agents role <id> --clear           清除执行者的工作岗位

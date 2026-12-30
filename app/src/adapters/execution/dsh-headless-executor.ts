@@ -11,6 +11,13 @@ import type {
   AgentTask,
 } from "../../ports/agent-executor.js";
 import { evaluateExecutionResult } from "./result-classification.js";
+import {
+  DEFAULT_EVENTS_MAX_COUNT,
+  DEFAULT_STDERR_TAIL_MAX_CHARS,
+  DEFAULT_STDOUT_MAX_LINES,
+  appendTailText,
+  pushBoundedTail,
+} from "./output-retention.js";
 
 /** dsh headless 执行器配置。 */
 export interface DshHeadlessExecutorOptions {
@@ -174,13 +181,11 @@ export class DshHeadlessExecutor implements AgentExecutor {
       if (stdout) {
         const lines = createInterface({ input: stdout });
         lines.on("line", (line) => {
-          if (stdoutLines.length < 2_000) {
-            stdoutLines.push(line);
-          }
+          pushBoundedTail(stdoutLines, line, DEFAULT_STDOUT_MAX_LINES);
 
           const event = parseHeadlessEvent(line);
           if (event === null) return;
-          events.push(event);
+          pushBoundedTail(events, event, DEFAULT_EVENTS_MAX_COUNT);
           if (event.kind === "final") {
             const raw = event.raw;
             if (typeof raw["text"] === "string") finalText = raw["text"];
@@ -197,9 +202,13 @@ export class DshHeadlessExecutor implements AgentExecutor {
         });
       }
 
-      // stderr 一般只是诊断噪声，但下属完全没给结论时要靠它说明原因。
+      // stderr 一般只是诊断噪声，但下属完全没给结论时要靠真实尾部说明原因。
       child.stderr?.on("data", (chunk: Buffer) => {
-        if (stderrTail.length < 8_000) stderrTail += chunk.toString("utf8");
+        stderrTail = appendTailText(
+          stderrTail,
+          chunk.toString("utf8"),
+          DEFAULT_STDERR_TAIL_MAX_CHARS,
+        );
       });
 
       child.on("error", () => {

@@ -26,6 +26,14 @@ import type {
   SubjectIsolationAuditRecordView,
   UpdateEnvironmentSettingsInputView,
   WorldStateSnapshotView,
+  AddBodyRootInputView,
+  BodyActionReceiptView,
+  BodyAuthorizedRootView,
+  InspectMediaInputView,
+  MediaObservationRecordView,
+  MultimodalBodySettingsView,
+  MultimodalBodySnapshotView,
+  UpdateMultimodalBodySettingsInputView,
   CreatePersonInputView,
   CreatePersonResultView,
   ExternalChannel,
@@ -301,6 +309,22 @@ export interface RuntimeBridge {
     readonly limit?: number;
     readonly since?: string;
   }): Promise<readonly SubjectIsolationAuditRecordView[]>;
+  getMultimodal(): Promise<MultimodalBodySnapshotView>;
+  updateMultimodalSettings(
+    patch: UpdateMultimodalBodySettingsInputView,
+  ): Promise<MultimodalBodySettingsView>;
+  inspectImage(
+    input: InspectMediaInputView,
+  ): Promise<MediaObservationRecordView>;
+  inspectAudio(
+    input: InspectMediaInputView,
+  ): Promise<MediaObservationRecordView>;
+  addBodyRoot(input: AddBodyRootInputView): Promise<BodyAuthorizedRootView>;
+  removeBodyRoot(rootId: string): Promise<{ readonly removed: boolean }>;
+  executeBodyAction(
+    action: Readonly<Record<string, unknown>>,
+    confirm: boolean,
+  ): Promise<BodyActionReceiptView>;
   /** 读取人格。 */
   getPersona(): Promise<Persona>;
   /** 修改人格并立即持久化。 */
@@ -484,6 +508,15 @@ export function createRuntimeBridge(customInvoke?: TauriInvoke): RuntimeBridge {
     updateEnvironmentSettings: (patch) =>
       transport.updateEnvironmentSettings(patch),
     listEnvironmentAudits: (options) => transport.listEnvironmentAudits(options),
+    getMultimodal: () => transport.getMultimodal(),
+    updateMultimodalSettings: (patch) =>
+      transport.updateMultimodalSettings(patch),
+    inspectImage: (input) => transport.inspectImage(input),
+    inspectAudio: (input) => transport.inspectAudio(input),
+    addBodyRoot: (input) => transport.addBodyRoot(input),
+    removeBodyRoot: (rootId) => transport.removeBodyRoot(rootId),
+    executeBodyAction: (action, confirm) =>
+      transport.executeBodyAction(action, confirm),
     getPersona: () => transport.getPersona(),
     updatePersona: (input) => transport.updatePersona(input),
     resetPersona: () => transport.resetPersona(),

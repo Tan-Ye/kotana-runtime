@@ -692,3 +692,29 @@ function clampNumber(value: unknown, fallback: number): number {
   }
   return Math.max(0, Math.min(1, value));
 }
+
+/** Stage 5.5：受控空间能力中文标签（严禁禁用词）。 */
+export const BODY_CAPABILITY_LABELS: Readonly<Record<string, string>> = {
+  workspace_read: "读取开放目录",
+  workspace_write: "新建目录笔记",
+  host_open_url: "打开安全网页",
+  host_launch_app: "启动已登记软件",
+  speech_tts: "本地语音朗读",
+};
+
+/** Stage 5.5：媒体检查模式中文标签。 */
+export const MEDIA_MODE_LABELS: Readonly<Record<string, string>> = {
+  metadata_only: "仅本地元信息",
+  vision_describe: "图片内容描述",
+  vision_ocr: "图片文字提取",
+  audio_transcribe: "语音转写文字",
+};
+
+/** Stage 5.5：受控空间回执状态中文标签。 */
+export const BODY_RECEIPT_STATUS_LABELS: Readonly<
+  Record<"completed" | "blocked" | "failed", string>
+> = {
+  completed: "已完成",
+  blocked: "已拦截",
+  failed: "失败",
+};

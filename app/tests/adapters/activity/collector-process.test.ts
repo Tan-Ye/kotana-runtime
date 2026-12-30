@@ -121,18 +121,18 @@ describe("CollectorProcess", () => {
     }
   });
 
-  it("pause / resume / stop 分别发对应命令", async () => {
+  it("pause / resume / stop 分别发对应命令并返回结构化成功结果", async () => {
     const { run, calls } = fakeRun(() => ({ code: 0 }));
     const collector = new CollectorProcess({ exePath: "C:/fake/collector.exe", run });
 
-    await collector.pause();
-    await collector.resume();
-    await collector.stop();
+    await expect(collector.pause()).resolves.toEqual({ ok: true, action: "pause", code: 0 });
+    await expect(collector.resume()).resolves.toEqual({ ok: true, action: "resume", code: 0 });
+    await expect(collector.stop()).resolves.toEqual({ ok: true, action: "stop", code: 0 });
 
     expect(calls).toEqual([["--pause"], ["--resume"], ["--quit"]]);
   });
 
-  it("启动命令失败时只记日志，不抛异常", async () => {
+  it("控制命令失败时记日志并返回结构化失败结果", async () => {
     const logs: string[] = [];
     const { run } = fakeRun(() => ({ code: 1, stderr: "BehaviorCollector 未在运行" }));
     const collector = new CollectorProcess({
@@ -141,7 +141,12 @@ describe("CollectorProcess", () => {
       log: (level, message) => logs.push(`${level}:${message}`),
     });
 
-    await expect(collector.pause()).resolves.toBeUndefined();
+    await expect(collector.pause()).resolves.toEqual({
+      ok: false,
+      action: "pause",
+      code: 1,
+      error: "BehaviorCollector 未在运行",
+    });
     expect(logs.join("\n")).toContain("采集器暂停失败");
   });
 

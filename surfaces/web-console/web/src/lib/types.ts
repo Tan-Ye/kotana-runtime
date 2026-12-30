@@ -2260,3 +2260,129 @@ export interface WorldStateSnapshotView {
   readonly isolationStats: SubjectIsolationStatsView;
   readonly settings: EnvironmentSettingsView;
 }
+
+/** Stage 5.5：媒体感知模式与隐私。 */
+export type MediaKindView = "image" | "audio";
+export type MediaInspectModeView =
+  | "metadata_only"
+  | "vision_describe"
+  | "vision_ocr"
+  | "audio_transcribe";
+export type MediaPrivacyView = "private" | "local_only";
+
+export interface MediaMetadataView {
+  readonly format: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly durationSec?: number;
+  readonly sampleRate?: number;
+  readonly channels?: number;
+}
+
+export interface MediaObservationRecordView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly kind: MediaKindView;
+  readonly mode: MediaInspectModeView;
+  readonly fileName: string;
+  readonly relativePath?: string;
+  readonly sizeBytes: number;
+  readonly mimeType: string;
+  readonly privacy: MediaPrivacyView;
+  readonly subjectType: "self" | "owner";
+  readonly usedCloudApi: boolean;
+  readonly summary: string;
+  readonly extractedText?: string;
+  readonly transcript?: string;
+  readonly metadata: MediaMetadataView;
+  readonly evidenceId: string;
+  readonly createdAt: string;
+}
+
+export type BodyGrantPermissionView = "read" | "read_write";
+export type BodyCapabilityKeyView =
+  | "workspace_read"
+  | "workspace_write"
+  | "host_open_url"
+  | "host_launch_app"
+  | "speech_tts";
+
+export interface BodyAuthorizedRootView {
+  readonly id: string;
+  readonly path: string;
+  readonly label: string;
+  readonly permission: BodyGrantPermissionView;
+  readonly addedAt: string;
+}
+
+export interface MultimodalBodySettingsView {
+  readonly schemaVersion: 1;
+  readonly bodyEnabled: boolean;
+  readonly visionOutboundEnabled: boolean;
+  readonly audioOutboundEnabled: boolean;
+  readonly ttsEnabled: boolean;
+  readonly maxImageBytes: number;
+  readonly maxAudioBytes: number;
+  readonly capabilities: Readonly<Record<BodyCapabilityKeyView, boolean>>;
+  readonly authorizedRoots: readonly BodyAuthorizedRootView[];
+  readonly updatedAt: string;
+}
+
+export interface UpdateMultimodalBodySettingsInputView {
+  readonly bodyEnabled?: boolean;
+  readonly visionOutboundEnabled?: boolean;
+  readonly audioOutboundEnabled?: boolean;
+  readonly ttsEnabled?: boolean;
+  readonly capabilities?: Partial<Record<BodyCapabilityKeyView, boolean>>;
+}
+
+export interface BodyActionReceiptView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly actionKind: string;
+  readonly targetSummary: string;
+  readonly status: "completed" | "blocked" | "failed";
+  readonly requiresConfirm: boolean;
+  readonly confirmed: boolean;
+  readonly durationMs: number;
+  readonly summary: string;
+  readonly outputPreview?: string;
+  readonly error?: string;
+  readonly evidenceId?: string;
+  readonly at: string;
+}
+
+export interface MultimodalAuditRecordView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly at: string;
+  readonly kind: string;
+  readonly summary: string;
+  readonly detail?: string;
+}
+
+export interface MultimodalBodySnapshotView {
+  readonly settings: MultimodalBodySettingsView;
+  readonly recentObservations: readonly MediaObservationRecordView[];
+  readonly recentReceipts: readonly BodyActionReceiptView[];
+  readonly recentAudits: readonly MultimodalAuditRecordView[];
+  readonly sttAvailable: boolean;
+  readonly ttsAvailable: boolean;
+  readonly paused: boolean;
+}
+
+export interface AddBodyRootInputView {
+  readonly path: string;
+  readonly label: string;
+  readonly permission: BodyGrantPermissionView;
+  readonly confirm: true;
+}
+
+export interface InspectMediaInputView {
+  readonly source: "home" | "workspace";
+  readonly relativePath: string;
+  readonly rootId?: string;
+  readonly mode?: MediaInspectModeView;
+  readonly privacy?: MediaPrivacyView;
+  readonly prompt?: string;
+}

@@ -95,6 +95,8 @@ export interface LifeEngineServiceOptions {
   };
   readonly now?: () => string;
   readonly onError?: (error: unknown) => void;
+  /** 可选：LifeState 每次落盘后的只读通知（供表达路由同步桌宠等外围状态）。 */
+  readonly onStateChanged?: (state: LifeState) => void;
 }
 
 /** LifeEngine 完整只读状态快照（供 CLI `/life` 与控制面 `life.get` 使用）。 */
@@ -170,6 +172,7 @@ export class LifeEngineService {
     | undefined;
   private readonly now: () => string;
   private readonly onError: (error: unknown) => void;
+  private readonly onStateChanged: ((state: LifeState) => void) | undefined;
 
   private queue: Promise<void> = Promise.resolve();
   private running = false;
@@ -202,6 +205,7 @@ export class LifeEngineService {
     this.environmentObserver = options.environmentObserver;
     this.now = options.now ?? (() => new Date().toISOString());
     this.onError = options.onError ?? (() => undefined);
+    this.onStateChanged = options.onStateChanged;
   }
 
   /** 启动生命引擎：初始化个人空间 8 目录、按离线保护演化并开启本地定时器。 */
@@ -231,7 +235,7 @@ export class LifeEngineService {
             focus: "idle_background",
             nowIso,
           });
-      await this.lifeStore.saveState(nextAttention);
+      await this.persistState(nextAttention);
       this.running = true;
       return nextAttention;
     });
@@ -263,7 +267,7 @@ export class LifeEngineService {
           nowIso,
         },
       );
-      await this.lifeStore.saveState(settled);
+      await this.persistState(settled);
     });
   }
 
@@ -282,7 +286,7 @@ export class LifeEngineService {
         note: reason,
         nowIso: this.now(),
       });
-      await this.lifeStore.saveState(next);
+      await this.persistState(next);
     });
 
     return aborted;
@@ -301,7 +305,7 @@ export class LifeEngineService {
           focus: this.inUserConversation ? "user_conversation" : "idle_background",
           nowIso: this.now(),
         });
-        await this.lifeStore.saveState(next);
+        await this.persistState(next);
       }
     });
   }
@@ -321,7 +325,7 @@ export class LifeEngineService {
           focus: "user_conversation",
           nowIso: this.now(),
         });
-        await this.lifeStore.saveState(next);
+        await this.persistState(next);
       }
     });
   }
@@ -345,7 +349,7 @@ export class LifeEngineService {
               nowIso: this.now(),
             })
           : updated;
-      await this.lifeStore.saveState(next);
+      await this.persistState(next);
     });
   }
 
@@ -369,7 +373,7 @@ export class LifeEngineService {
           ...(personality === undefined ? {} : { personality }),
         }),
       );
-      await this.lifeStore.saveState(evolved);
+      await this.persistState(evolved);
       return {
         state: evolved,
         settings: this.cachedSettings,
@@ -496,7 +500,7 @@ export class LifeEngineService {
 
     await this.runSerialized(async () => {
       const current = await this.ensureInitializedLocked();
-      await this.lifeStore.saveState(
+      await this.persistState(
         transitionAttention(current, {
           focus: "active_autonomous_activity",
           activityId,
@@ -711,7 +715,7 @@ export class LifeEngineService {
         });
       }
 
-      await this.lifeStore.saveState(next);
+      await this.persistState(next);
       return next;
     });
 
@@ -903,9 +907,21 @@ export class LifeEngineService {
     }
 
     const fresh = createInitialLifeState(this.now());
-    await this.lifeStore.saveState(fresh);
+    await this.persistState(fresh);
     this.initialized = true;
     return fresh;
+  }
+
+  /** 持久化最新 LifeState 并安全通知只读监听者。 */
+  private async persistState(state: LifeState): Promise<void> {
+    await this.lifeStore.saveState(state);
+    if (this.onStateChanged) {
+      try {
+        this.onStateChanged(state);
+      } catch {
+        // 表达层等外围订阅者异常不得影响 LifeState 持久化。
+      }
+    }
   }
 
   private async abortActiveActivity(

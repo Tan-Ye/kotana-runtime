@@ -1431,6 +1431,47 @@ export function createStandaloneMockResponder(
     updatedAt: iso(-600_000),
   };
 
+  let mockMultimodalSettings: {
+    schemaVersion: 1;
+    bodyEnabled: boolean;
+    visionOutboundEnabled: boolean;
+    audioOutboundEnabled: boolean;
+    ttsEnabled: boolean;
+    maxImageBytes: number;
+    maxAudioBytes: number;
+    capabilities: Record<
+      "workspace_read" | "workspace_write" | "host_open_url" | "host_launch_app" | "speech_tts",
+      boolean
+    >;
+    authorizedRoots: Array<{
+      id: string;
+      path: string;
+      label: string;
+      permission: "read" | "read_write";
+      addedAt: string;
+    }>;
+    updatedAt: string;
+  } = {
+    schemaVersion: 1,
+    bodyEnabled: false,
+    visionOutboundEnabled: true,
+    audioOutboundEnabled: false,
+    ttsEnabled: false,
+    maxImageBytes: 4 * 1024 * 1024,
+    maxAudioBytes: 10 * 1024 * 1024,
+    capabilities: {
+      workspace_read: false,
+      workspace_write: false,
+      host_open_url: false,
+      host_launch_app: false,
+      speech_tts: false,
+    },
+    authorizedRoots: [],
+    updatedAt: iso(),
+  };
+  let mockMediaObservations: Array<Record<string, unknown>> = [];
+  let mockBodyReceipts: Array<Record<string, unknown>> = [];
+  const mockMultimodalAudits: Array<Record<string, unknown>> = [];
   let mockEnvAudits: SubjectIsolationAuditRecordView[] = [
     {
       schemaVersion: 1,
@@ -2644,6 +2685,64 @@ export function createStandaloneMockResponder(
       }
       case "environment.get":
         return buildMockWorldState();
+      case "expression.status":
+        return {
+          channels: [
+            {
+              id: "cli",
+              label: "命令行对话",
+              availability: "offline",
+              degraded: false,
+              canDeliver: false,
+              updatedAt: iso(),
+            },
+            {
+              id: "qq",
+              label: "QQ 私聊",
+              availability: "online",
+              degraded: false,
+              canDeliver: true,
+              lastActiveAt: iso(),
+              updatedAt: iso(),
+            },
+            {
+              id: "pet",
+              label: "桌面形象",
+              availability: "online",
+              degraded: false,
+              canDeliver: true,
+              updatedAt: iso(),
+            },
+            {
+              id: "web",
+              label: "桌面界面",
+              availability: "online",
+              degraded: false,
+              canDeliver: true,
+              lastActiveAt: iso(),
+              updatedAt: iso(),
+            },
+            {
+              id: "system",
+              label: "系统提醒",
+              availability: "online",
+              degraded: false,
+              canDeliver: true,
+              updatedAt: iso(),
+            },
+          ],
+          preferredChannel: "qq",
+          activeChannelsCount: 4,
+          degradedChannels: [],
+          lastPetSync: {
+            mood: "calm",
+            attention: "idle_background",
+            workState: "idle",
+            label: "平静待机",
+            syncedAt: iso(),
+          },
+          updatedAt: iso(),
+        };
       case "environment.refresh":
         mockEnvAudits = [
           ...mockEnvAudits,
@@ -2692,6 +2791,143 @@ export function createStandaloneMockResponder(
       }
       case "environment.audit.list":
         return mockEnvAudits.slice(-Number(args["limit"] ?? 30));
+      case "multimodal.get":
+        return {
+          settings: mockMultimodalSettings,
+          recentObservations: mockMediaObservations,
+          recentReceipts: mockBodyReceipts,
+          recentAudits: mockMultimodalAudits,
+          sttAvailable: false,
+          ttsAvailable: true,
+          paused: false,
+        };
+      case "multimodal.observations.list":
+        return mockMediaObservations.slice(-Number(args["limit"] ?? 50));
+      case "multimodal.receipts.list":
+        return mockBodyReceipts.slice(-Number(args["limit"] ?? 50));
+      case "multimodal.audit.list":
+        return mockMultimodalAudits.slice(-Number(args["limit"] ?? 50));
+      case "multimodal.settings.update": {
+        mockMultimodalSettings = {
+          ...mockMultimodalSettings,
+          ...(typeof args["bodyEnabled"] === "boolean"
+            ? { bodyEnabled: args["bodyEnabled"] }
+            : {}),
+          ...(typeof args["visionOutboundEnabled"] === "boolean"
+            ? { visionOutboundEnabled: args["visionOutboundEnabled"] }
+            : {}),
+          ...(typeof args["audioOutboundEnabled"] === "boolean"
+            ? { audioOutboundEnabled: args["audioOutboundEnabled"] }
+            : {}),
+          ...(typeof args["ttsEnabled"] === "boolean"
+            ? { ttsEnabled: args["ttsEnabled"] }
+            : {}),
+          ...(args["capabilities"] && typeof args["capabilities"] === "object"
+            ? {
+                capabilities: {
+                  ...mockMultimodalSettings.capabilities,
+                  ...(args["capabilities"] as Record<string, boolean>),
+                },
+              }
+            : {}),
+          updatedAt: iso(),
+        };
+        return mockMultimodalSettings;
+      }
+      case "multimodal.image.inspect": {
+        const rel = String(args["relativePath"] ?? "sample.png");
+        const localOnly = args["privacy"] === "local_only";
+        const obs = {
+          schemaVersion: 1 as const,
+          id: `obs-${Date.now().toString(36)}`,
+          kind: "image" as const,
+          mode: (args["mode"] as string) ?? "metadata_only",
+          fileName: rel.split("/").pop() ?? rel,
+          relativePath: `home/Pictures/${rel}`,
+          sizeBytes: 24_576,
+          mimeType: "image/png",
+          privacy: localOnly ? ("local_only" as const) : ("private" as const),
+          subjectType: "self" as const,
+          usedCloudApi: !localOnly && args["mode"] !== "metadata_only",
+          summary: localOnly
+            ? "仅本地解析元信息（png，800x600），未外发。"
+            : "示例图片分析完成：画面包含清晰的桌面布局。",
+          metadata: { format: "png", width: 800, height: 600 },
+          evidenceId: `multimodal:mock-${Date.now().toString(36)}`,
+          createdAt: iso(),
+        };
+        mockMediaObservations = [...mockMediaObservations, obs];
+        return obs;
+      }
+      case "multimodal.audio.inspect": {
+        const rel = String(args["relativePath"] ?? "note.wav");
+        const obs = {
+          schemaVersion: 1 as const,
+          id: `obs-${Date.now().toString(36)}`,
+          kind: "audio" as const,
+          mode: (args["mode"] as string) ?? "metadata_only",
+          fileName: rel.split("/").pop() ?? rel,
+          relativePath: `home/Music/${rel}`,
+          sizeBytes: 88_200,
+          mimeType: "audio/wav",
+          privacy: args["privacy"] === "local_only" ? ("local_only" as const) : ("private" as const),
+          subjectType: "self" as const,
+          usedCloudApi: false,
+          summary: "本地音频解析完成（wav，1.0秒，44100Hz，1声道）。",
+          metadata: { format: "wav", durationSec: 1.0, sampleRate: 44100, channels: 1 },
+          evidenceId: `multimodal:mock-${Date.now().toString(36)}`,
+          createdAt: iso(),
+        };
+        mockMediaObservations = [...mockMediaObservations, obs];
+        return obs;
+      }
+      case "body.root.add": {
+        if (args["confirm"] !== true) {
+          throw new Error("登记受控开放目录需要 confirm=true 确认");
+        }
+        const root = {
+          id: `root-${Date.now().toString(36)}`,
+          path: String(args["path"] ?? "D:\\Notes"),
+          label: String(args["label"] ?? "示例目录"),
+          permission: args["permission"] === "read_write" ? ("read_write" as const) : ("read" as const),
+          addedAt: iso(),
+        };
+        mockMultimodalSettings = {
+          ...mockMultimodalSettings,
+          authorizedRoots: [...mockMultimodalSettings.authorizedRoots, root],
+          updatedAt: iso(),
+        };
+        return root;
+      }
+      case "body.root.remove": {
+        const rootId = String(args["rootId"] ?? "");
+        const before = mockMultimodalSettings.authorizedRoots.length;
+        mockMultimodalSettings = {
+          ...mockMultimodalSettings,
+          authorizedRoots: mockMultimodalSettings.authorizedRoots.filter((r) => r.id !== rootId),
+          updatedAt: iso(),
+        };
+        return { removed: mockMultimodalSettings.authorizedRoots.length < before };
+      }
+      case "body.action.execute": {
+        const action = (args["action"] ?? {}) as Record<string, unknown>;
+        const rcp = {
+          schemaVersion: 1 as const,
+          id: `rcp-${Date.now().toString(36)}`,
+          actionKind: String(action["kind"] ?? "speech.speak"),
+          targetSummary: String(action["text"] ?? action["relativePath"] ?? "sample"),
+          status: mockMultimodalSettings.bodyEnabled ? ("completed" as const) : ("blocked" as const),
+          requiresConfirm: false,
+          confirmed: args["confirm"] === true,
+          durationMs: 12,
+          summary: mockMultimodalSettings.bodyEnabled
+            ? "已完成受控空间示例操作。"
+            : "受控电脑空间总开关未开启，操作已拦截。",
+          at: iso(),
+        };
+        mockBodyReceipts = [...mockBodyReceipts, rcp];
+        return rcp;
+      }
       case "persona.get":
         return persona;
       case "persona.update":

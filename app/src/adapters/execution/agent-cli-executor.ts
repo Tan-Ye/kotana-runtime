@@ -7,6 +7,11 @@ import type {
   CancellationState,
 } from "../../ports/agent-executor.js";
 import { evaluateExecutionResult } from "./result-classification.js";
+import {
+  DEFAULT_STDERR_TAIL_MAX_CHARS,
+  DEFAULT_STDOUT_TAIL_MAX_CHARS,
+  truncateTailText,
+} from "./output-retention.js";
 
 /** 一次 agent 真实调用的结果（结构类型，匹配 agent-scanner 适配器）。 */
 export interface AgentInvokeOutput {
@@ -154,8 +159,14 @@ export class AgentCliExecutor implements AgentExecutor {
         exitCode: result.exitCode,
         durationMs: result.durationMs,
         resultLayers,
-        stdout: result.stdout ?? result.text,
-        stderr: result.stderr ?? result.error ?? "",
+        stdout: truncateTailText(
+          result.stdout ?? result.text,
+          DEFAULT_STDOUT_TAIL_MAX_CHARS,
+        ),
+        stderr: truncateTailText(
+          result.stderr ?? result.error ?? "",
+          DEFAULT_STDERR_TAIL_MAX_CHARS,
+        ),
         toolCalls: [],
         ...(conclusion === undefined ? {} : { conclusion }),
       };

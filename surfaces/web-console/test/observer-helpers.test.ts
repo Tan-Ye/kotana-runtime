@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  BODY_CAPABILITY_LABELS,
+  BODY_RECEIPT_STATUS_LABELS,
   DAY_PART_LABELS,
+  MEDIA_MODE_LABELS,
   PERSON_ROLE_LABELS,
   PROACTIVE_CONSENT_LABELS,
   RELATIONSHIP_METRIC_ORDER,
@@ -198,4 +201,14 @@ test("Stage 5.4 环境感知标签映射完整", () => {
   assert.equal(USER_ACTIVITY_CATEGORY_LABELS.media_audio, "音乐音频");
   assert.equal(USER_ACTIVITY_CATEGORY_LABELS.media_video, "视频观影");
   assert.equal(DAY_PART_LABELS.late_night, "深夜");
+});
+
+test("Stage 5.5 多模态与受控空间标签映射完整", () => {
+  assert.equal(BODY_CAPABILITY_LABELS.workspace_read, "读取开放目录");
+  assert.equal(BODY_CAPABILITY_LABELS.workspace_write, "新建目录笔记");
+  assert.equal(BODY_CAPABILITY_LABELS.host_launch_app, "启动已登记软件");
+  assert.equal(MEDIA_MODE_LABELS.vision_ocr, "图片文字提取");
+  assert.equal(BODY_RECEIPT_STATUS_LABELS.completed, "已完成");
+  assert.equal(BODY_RECEIPT_STATUS_LABELS.blocked, "已拦截");
+  assert.equal(BODY_RECEIPT_STATUS_LABELS.failed, "失败");
 });

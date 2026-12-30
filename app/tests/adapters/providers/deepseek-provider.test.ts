@@ -159,4 +159,48 @@ describe("DeepSeekProvider 重试", () => {
     expect(sleeps).toEqual([1_000]);
   });
 
+  it("存在图片 attachments 时将末条用户消息序列化为多模态数组", async () => {
+    let capturedBody: Record<string, unknown> | undefined;
+    const fetch = vi.fn(async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { role: "assistant", content: "看到一张图" }, finish_reason: "stop" }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    const provider = new DeepSeekProvider({
+      config: {
+        provider: "deepseek",
+        model: "deepseek-chat",
+        apiKey: "test-key",
+        timeoutMs: 1_000,
+        maxRetries: 0,
+        retryDelayMs: 0,
+      },
+      fetch,
+    });
+
+    await provider.complete({
+      messages: [
+        {
+          id: "m1",
+          role: "user",
+          content: "看看这张图",
+          createdAt: "2026-12-30T11:00:00.000Z",
+        },
+      ],
+      attachments: [{ kind: "image", mimeType: "image/png", dataBase64: "AAAA", name: "a.png" }],
+    });
+
+    const msgs = capturedBody?.messages as Array<{ role: string; content: unknown }>;
+    const lastUser = msgs[msgs.length - 1]!;
+    expect(Array.isArray(lastUser.content)).toBe(true);
+    expect(lastUser.content).toEqual([
+      { type: "text", text: expect.any(String) },
+      { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+    ]);
+  });
+
 });

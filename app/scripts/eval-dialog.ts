@@ -15,6 +15,8 @@
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createMemory, type MemoryType } from "persistent-memory";
 import { LocalPromptAssembler } from "../src/application/prompt-assembler.js";
 import { DeepSeekProvider } from "../src/adapters/providers/deepseek-provider.js";
@@ -25,7 +27,7 @@ import { createMessage, type Message } from "../src/domain/message.js";
 import type { Mode } from "../src/domain/mode.js";
 
 /** 固定基准时间，保证每次装配的提示词一致。 */
-const BASE_TIME = "2026-12-01T09:00:00.000Z";
+export const BASE_TIME = "2026-12-01T09:00:00.000Z";
 
 /** 场景里的记忆定义。 */
 interface ScenarioMemory {
@@ -274,14 +276,16 @@ const SCENARIOS: readonly Scenario[] = [
 ];
 
 /** 单个场景的执行结果。 */
-interface ScenarioResult {
+export interface ScenarioResult {
   readonly id: string;
   readonly title: string;
   readonly category: string;
   readonly note: string;
+  readonly promptChecked?: boolean;
   readonly promptPassed: boolean;
   readonly promptMisses: readonly string[];
   readonly answer?: string;
+  readonly answerChecked?: boolean;
   readonly answerPassed?: boolean;
   readonly answerMisses?: readonly string[];
   readonly answerHits?: readonly string[];
@@ -335,14 +339,16 @@ function buildSystemPrompt(scenario: Scenario): string {
   });
 }
 
-/** 本轮发给模型的消息：最近窗口 + 当前输入。 */
-function buildMessages(scenario: Scenario): Message[] {
-  const history = (scenario.history ?? []).map((message, index) =>
+/** 本轮发给模型的消息：最近窗口（严格早于 BASE_TIME 且单调递增） + 当前输入。 */
+export function buildMessages(scenario: Pick<Scenario, "history" | "input">): Message[] {
+  const baseMs = Date.parse(BASE_TIME);
+  const rawHistory = scenario.history ?? [];
+  const history = rawHistory.map((message, index) =>
     createMessage({
       role: message.role,
       content: message.content,
       createdAt: new Date(
-        Date.parse(BASE_TIME) + index * 60_000,
+        baseMs - (rawHistory.length - index) * 60_000,
       ).toISOString(),
     }),
   );
@@ -362,37 +368,61 @@ function hitsAny(text: string, keywords: readonly string[]): string[] {
   return keywords.filter((keyword) => text.includes(keyword));
 }
 
-/** 检查系统提示。 */
-function checkPrompt(scenario: Scenario, prompt: string): {
+/** 检查系统提示（EVAL-001：无断言时标记 checked=false，避免冒充已通过）。 */
+export function checkPrompt(
+  scenario: Pick<Scenario, "promptExpect" | "promptForbid">,
+  prompt: string,
+): {
+  readonly checked: boolean;
   readonly passed: boolean;
   readonly misses: readonly string[];
 } {
-  const misses = (scenario.promptExpect ?? []).filter(
-    (needle) => !prompt.includes(needle),
-  );
-  const forbidden = (scenario.promptForbid ?? []).filter((needle) =>
-    prompt.includes(needle),
-  );
+  const expectList = scenario.promptExpect ?? [];
+  const forbidList = scenario.promptForbid ?? [];
+  const checked = expectList.length > 0 || forbidList.length > 0;
+  if (!checked) {
+    return { checked: false, passed: true, misses: [] };
+  }
+  const misses = expectList.filter((needle) => !prompt.includes(needle));
+  const forbidden = forbidList.filter((needle) => prompt.includes(needle));
 
-  return { passed: misses.length === 0 && forbidden.length === 0, misses: [...misses, ...forbidden] };
+  return {
+    checked: true,
+    passed: misses.length === 0 && forbidden.length === 0,
+    misses: [...misses, ...forbidden.map((needle) => `出现了不应出现的内容：${needle}`)],
+  };
 }
 
-/** 检查模型回答。 */
-function checkAnswer(scenario: Scenario, answer: string): {
+/** 检查模型回答（EVAL-001：无断言时标记 checked=false，避免冒充已通过）。 */
+export function checkAnswer(
+  scenario: Pick<Scenario, "answerExpectAny" | "answerForbid">,
+  answer: string,
+): {
+  readonly checked: boolean;
   readonly passed: boolean;
   readonly hits: readonly string[];
   readonly misses: readonly string[];
 } {
   const expectAny = scenario.answerExpectAny ?? [];
-  const hits = hitsAny(answer, expectAny);
   const forbidden = scenario.answerForbid ?? [];
+  const checked = expectAny.length > 0 || forbidden.length > 0;
+  if (!checked) {
+    return { checked: false, passed: true, hits: [], misses: [] };
+  }
+  const hits = hitsAny(answer, expectAny);
   const forbiddenHits = hitsAny(answer, forbidden);
+  const misses = [
+    ...(expectAny.length > 0 && hits.length === 0
+      ? [`未命中预期关键词：${expectAny.join(" / ")}`]
+      : []),
+    ...forbiddenHits.map((word) => `出现了不应出现的内容：${word}`),
+  ];
 
   return {
-    passed:
-      (expectAny.length === 0 || hits.length > 0) && forbiddenHits.length === 0,
+    checked: true,
+    passed: misses.length === 0,
     hits,
-    misses: forbiddenHits.map((word) => `出现了不应出现的内容：${word}`),
+    misses,
   };
 }
 
@@ -446,6 +476,7 @@ async function run(): Promise<RunReport> {
         title: scenario.title,
         category: scenario.category,
         note: scenario.note,
+        promptChecked: promptCheck.checked,
         promptPassed: promptCheck.passed,
         promptMisses: promptCheck.misses,
       };
@@ -469,9 +500,11 @@ async function run(): Promise<RunReport> {
         title: scenario.title,
         category: scenario.category,
         note: scenario.note,
+        promptChecked: promptCheck.checked,
         promptPassed: promptCheck.passed,
         promptMisses: promptCheck.misses,
         answer,
+        answerChecked: answerCheck.checked,
         answerPassed: answerCheck.passed,
         answerHits: answerCheck.hits,
         answerMisses: answerCheck.misses,
@@ -484,6 +517,7 @@ async function run(): Promise<RunReport> {
         title: scenario.title,
         category: scenario.category,
         note: scenario.note,
+        promptChecked: promptCheck.checked,
         promptPassed: promptCheck.passed,
         promptMisses: promptCheck.misses,
         error: error instanceof Error ? error.message : String(error),
@@ -516,28 +550,46 @@ async function run(): Promise<RunReport> {
 
 /** 打印仅提示词模式的结果。 */
 function printPromptResult(result: ScenarioResult, prompt: string): void {
-  const status = result.promptPassed ? "PASS" : "FAIL";
+  const status =
+    result.promptChecked === false ? "SKIP" : result.promptPassed ? "PASS" : "FAIL";
   console.log(`\n[${status}] ${result.id} · ${result.title}（${result.category}）`);
   console.log(`  考察点：${result.note}`);
-  if (!result.promptPassed) {
+  if (result.promptChecked !== false && !result.promptPassed) {
     console.log(`  提示词未命中：${result.promptMisses.join("、")}`);
   }
   console.log(`  系统提示：\n${indent(prompt)}`);
 }
 
+/** 统一场景状态判定（EVAL-003：printLiveResult 与 statusLabel 共用同一规则）。 */
+export function classifyScenarioStatus(
+  result: ScenarioResult | undefined,
+): "ERROR" | "PASS" | "PARTIAL" | "FAIL" | "SKIP" | "提示通过" | "提示失败" | "缺失" {
+  if (!result) return "缺失";
+  if (result.error !== undefined) return "ERROR";
+  if (result.answer !== undefined) {
+    const promptChecked = result.promptChecked !== false;
+    const answerChecked = result.answerChecked !== false;
+    if (!promptChecked && !answerChecked) return "SKIP";
+    const promptOk = promptChecked ? result.promptPassed : undefined;
+    const answerOk = answerChecked ? result.answerPassed === true : undefined;
+    if ((promptOk === undefined || promptOk) && (answerOk === undefined || answerOk)) {
+      return "PASS";
+    }
+    if (promptOk === true || answerOk === true) {
+      return "PARTIAL";
+    }
+    return "FAIL";
+  }
+  if (result.promptChecked === false) return "SKIP";
+  return result.promptPassed ? "提示通过" : "提示失败";
+}
+
 /** 打印真实模型模式的结果。 */
 function printLiveResult(result: ScenarioResult): void {
-  const status =
-    result.error !== undefined
-      ? "ERROR"
-      : result.promptPassed && result.answerPassed
-        ? "PASS"
-        : result.promptPassed || result.answerPassed
-          ? "PARTIAL"
-          : "FAIL";
+  const status = classifyScenarioStatus(result);
   console.log(`\n[${status}] ${result.id} · ${result.title}（${result.category}）`);
   console.log(`  考察点：${result.note}`);
-  if (!result.promptPassed) {
+  if (result.promptChecked !== false && !result.promptPassed) {
     console.log(`  提示词未命中：${result.promptMisses.join("、")}`);
   }
   if (result.answer !== undefined) {
@@ -552,18 +604,54 @@ function printLiveResult(result: ScenarioResult): void {
   }
 }
 
+/** 计算报告汇总统计（EVAL-001 / EVAL-004）。 */
+export function computeSummaryStats(results: readonly ScenarioResult[]): {
+  readonly total: number;
+  readonly promptChecked: number;
+  readonly promptPassed: number;
+  readonly promptSkipped: number;
+  readonly answerChecked: number;
+  readonly answerPassed: number;
+  readonly answerSkipped: number;
+  readonly errors: number;
+} {
+  const promptCheckedItems = results.filter((item) => item.promptChecked !== false);
+  const answerAttempted = results.filter((item) => item.answer !== undefined);
+  const answerCheckedItems = answerAttempted.filter(
+    (item) => item.answerChecked !== false,
+  );
+  return {
+    total: results.length,
+    promptChecked: promptCheckedItems.length,
+    promptPassed: promptCheckedItems.filter((item) => item.promptPassed).length,
+    promptSkipped: results.length - promptCheckedItems.length,
+    answerChecked: answerCheckedItems.length,
+    answerPassed: answerCheckedItems.filter((item) => item.answerPassed === true).length,
+    answerSkipped: answerAttempted.length - answerCheckedItems.length,
+    errors: results.filter((item) => item.error !== undefined).length,
+  };
+}
+
 /** 打印汇总。 */
 function printSummary(report: RunReport): void {
-  const total = report.results.length;
-  const promptPassed = report.results.filter((item) => item.promptPassed).length;
-  const answered = report.results.filter((item) => item.answerPassed === true).length;
-  const attempted = report.results.filter((item) => item.answer !== undefined).length;
+  const stats = computeSummaryStats(report.results);
 
   console.log("\n" + "=".repeat(72));
   console.log(`模式：${report.mode}${report.model ? `（${report.provider}/${report.model}）` : ""}`);
   if (report.reason) console.log(`原因：${report.reason}`);
-  console.log(`提示词检查：${promptPassed}/${total}`);
-  if (attempted > 0) console.log(`回答检查：${answered}/${attempted}`);
+  console.log(
+    `提示词检查：${stats.promptPassed}/${stats.promptChecked}` +
+      (stats.promptSkipped > 0 ? `（跳过无断言 ${stats.promptSkipped}）` : ""),
+  );
+  if (stats.answerChecked > 0 || stats.answerSkipped > 0) {
+    console.log(
+      `回答检查：${stats.answerPassed}/${stats.answerChecked}` +
+        (stats.answerSkipped > 0 ? `（跳过无断言 ${stats.answerSkipped}）` : ""),
+    );
+  }
+  if (stats.errors > 0) {
+    console.log(`调用错误：${stats.errors}`);
+  }
   console.log("=".repeat(72));
 }
 
@@ -599,14 +687,17 @@ function compare(beforePath: string, afterPath: string): void {
     );
   }
 
-  const beforePrompt = before.results.filter((item) => item.promptPassed).length;
-  const afterPrompt = after.results.filter((item) => item.promptPassed).length;
-  const beforeAnswer = before.results.filter((item) => item.answerPassed === true).length;
-  const afterAnswer = after.results.filter((item) => item.answerPassed === true).length;
+  const beforeStats = computeSummaryStats(before.results);
+  const afterStats = computeSummaryStats(after.results);
 
   console.log("-".repeat(72));
-  console.log(`提示词通过：${beforePrompt} → ${afterPrompt}`);
-  console.log(`回答通过：${beforeAnswer} → ${afterAnswer}`);
+  console.log(
+    `提示词通过：${beforeStats.promptPassed}/${beforeStats.promptChecked} → ${afterStats.promptPassed}/${afterStats.promptChecked}`,
+  );
+  console.log(
+    `回答通过：${beforeStats.answerPassed}/${beforeStats.answerChecked} → ${afterStats.answerPassed}/${afterStats.answerChecked}`,
+  );
+  console.log(`调用错误：${beforeStats.errors} → ${afterStats.errors}`);
 }
 
 /** 读取并校验结果文件。 */
@@ -619,14 +710,8 @@ function readReport(path: string): RunReport {
 }
 
 /** 把结果映射成对比表里的短标签。 */
-function statusLabel(result: ScenarioResult | undefined): string {
-  if (!result) return "缺失";
-  if (result.error) return "ERROR";
-  if (result.answer !== undefined) {
-    if (result.answerPassed === true && result.promptPassed) return "PASS";
-    return result.answerPassed === true ? "PARTIAL" : "FAIL";
-  }
-  return result.promptPassed ? "提示通过" : "提示失败";
+export function statusLabel(result: ScenarioResult | undefined): string {
+  return classifyScenarioStatus(result);
 }
 
 /** 对比表里的变化列。 */
@@ -636,6 +721,7 @@ function changeLabel(before: string, after: string): string {
     ERROR: 0,
     FAIL: 1,
     PARTIAL: 2,
+    SKIP: 2,
     "提示失败": 1,
     "提示通过": 3,
     PASS: 3,
@@ -653,27 +739,36 @@ function indent(text: string, spaces = 2): string {
     .join("\n");
 }
 
-const compareBefore = readFlag("--compare");
-if (compareBefore) {
-  const afterPath = process.argv[process.argv.indexOf("--compare") + 2];
-  if (!afterPath || afterPath.startsWith("--")) {
-    console.error("用法：--compare before.json after.json");
-    process.exitCode = 1;
+/** 判断当前模块是否作为 CLI 入口直接执行。 */
+function isDirectExecution(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  return resolve(entry) === resolve(fileURLToPath(import.meta.url));
+}
+
+if (isDirectExecution()) {
+  const compareBefore = readFlag("--compare");
+  if (compareBefore) {
+    const afterPath = process.argv[process.argv.indexOf("--compare") + 2];
+    if (!afterPath || afterPath.startsWith("--")) {
+      console.error("用法：--compare before.json after.json");
+      process.exitCode = 1;
+    } else {
+      try {
+        compare(compareBefore, afterPath);
+      } catch (error) {
+        console.error(
+          `对比失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+        process.exitCode = 1;
+      }
+    }
   } else {
-    try {
-      compare(compareBefore, afterPath);
-    } catch (error) {
+    run().catch((error) => {
       console.error(
-        `对比失败：${error instanceof Error ? error.message : String(error)}`,
+        `评测失败：${error instanceof Error ? error.message : String(error)}`,
       );
       process.exitCode = 1;
-    }
+    });
   }
-} else {
-  run().catch((error) => {
-    console.error(
-      `评测失败：${error instanceof Error ? error.message : String(error)}`,
-    );
-    process.exitCode = 1;
-  });
 }

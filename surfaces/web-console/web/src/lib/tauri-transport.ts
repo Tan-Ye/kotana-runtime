@@ -6,6 +6,14 @@ import type {
   SubjectIsolationAuditRecordView,
   UpdateEnvironmentSettingsInputView,
   WorldStateSnapshotView,
+  AddBodyRootInputView,
+  BodyActionReceiptView,
+  BodyAuthorizedRootView,
+  InspectMediaInputView,
+  MediaObservationRecordView,
+  MultimodalBodySettingsView,
+  MultimodalBodySnapshotView,
+  UpdateMultimodalBodySettingsInputView,
   CreatePersonInputView,
   CreatePersonResultView,
   ExternalChannel,
@@ -196,6 +204,13 @@ export interface ReadOnlyRuntimeTransport {
   refreshEnvironment(): Promise<WorldStateSnapshotView>;
   updateEnvironmentSettings(patch: UpdateEnvironmentSettingsInputView): Promise<EnvironmentSettingsView>;
   listEnvironmentAudits(options?: { readonly limit?: number; readonly since?: string }): Promise<readonly SubjectIsolationAuditRecordView[]>;
+  getMultimodal(): Promise<MultimodalBodySnapshotView>;
+  updateMultimodalSettings(patch: UpdateMultimodalBodySettingsInputView): Promise<MultimodalBodySettingsView>;
+  inspectImage(input: InspectMediaInputView): Promise<MediaObservationRecordView>;
+  inspectAudio(input: InspectMediaInputView): Promise<MediaObservationRecordView>;
+  addBodyRoot(input: AddBodyRootInputView): Promise<BodyAuthorizedRootView>;
+  removeBodyRoot(rootId: string): Promise<{ readonly removed: boolean }>;
+  executeBodyAction(action: Readonly<Record<string, unknown>>, confirm: boolean): Promise<BodyActionReceiptView>;
   /** 读取人格。 */
   getPersona(): Promise<Persona>;
   /** 修改人格并立即持久化。 */
@@ -569,6 +584,34 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
 
   listEnvironmentAudits(options?: { readonly limit?: number; readonly since?: string }): Promise<readonly SubjectIsolationAuditRecordView[]> {
     return this.request("environment.audit.list", options ?? null);
+  }
+
+  getMultimodal(): Promise<MultimodalBodySnapshotView> {
+    return this.request("multimodal.get", null);
+  }
+
+  updateMultimodalSettings(patch: UpdateMultimodalBodySettingsInputView): Promise<MultimodalBodySettingsView> {
+    return this.request("multimodal.settings.update", patch);
+  }
+
+  inspectImage(input: InspectMediaInputView): Promise<MediaObservationRecordView> {
+    return this.request("multimodal.image.inspect", input);
+  }
+
+  inspectAudio(input: InspectMediaInputView): Promise<MediaObservationRecordView> {
+    return this.request("multimodal.audio.inspect", input);
+  }
+
+  addBodyRoot(input: AddBodyRootInputView): Promise<BodyAuthorizedRootView> {
+    return this.request("body.root.add", input);
+  }
+
+  removeBodyRoot(rootId: string): Promise<{ readonly removed: boolean }> {
+    return this.request("body.root.remove", { rootId });
+  }
+
+  executeBodyAction(action: Readonly<Record<string, unknown>>, confirm: boolean): Promise<BodyActionReceiptView> {
+    return this.request("body.action.execute", { action, confirm });
   }
 
   getPersona(): Promise<Persona> {

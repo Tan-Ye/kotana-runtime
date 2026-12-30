@@ -32,6 +32,14 @@ export interface ProviderUsage {
   readonly totalTokens?: number;
 }
 
+/** 发给视觉/多模态模型的规范化附件（保持与具体供应商解耦）。 */
+export interface ProviderMediaAttachment {
+  readonly kind: "image";
+  readonly mimeType: string;
+  readonly dataBase64: string;
+  readonly name?: string;
+}
+
 /** 发给模型 Provider 的模型无关请求。 */
 export interface ProviderRequest {
   /** 已经规范化的会话消息。 */
@@ -42,6 +50,8 @@ export interface ProviderRequest {
    * Provider 自行决定是否支持；不支持时可以直接忽略。
    */
   readonly system?: string;
+  /** 可选的多模态附件（如本地图片经隐私校验后转 Base64 附带至末条用户消息）。 */
+  readonly attachments?: readonly ProviderMediaAttachment[];
   /** 当前轮次允许模型调用的工具。 */
   readonly tools?: readonly ProviderToolDefinition[];
   /** 生成随机性提示；具体 Provider 可以选择如何映射。 */

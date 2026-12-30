@@ -239,7 +239,7 @@ export function resolveCognitionProfile(
   };
 }
 
-/** 保守估算一次请求的输入 token 数（覆盖 system、messages 与 tools）。 */
+/** 保守估算一次请求的输入 token 数（覆盖 system、messages、tools 与图片附件）。 */
 export function estimateRequestInputTokens(request: ProviderRequest): number {
   let chars = request.system?.length ?? 0;
 
@@ -254,7 +254,12 @@ export function estimateRequestInputTokens(request: ProviderRequest): number {
     chars += safeJsonLength(request.tools);
   }
 
-  return Math.ceil(chars / 1.5) + 64;
+  const imageTokens = (request.attachments ?? []).reduce(
+    (sum, item) => sum + (item.kind === "image" ? 1024 : 0),
+    0,
+  );
+
+  return Math.ceil(chars / 1.5) + 64 + imageTokens;
 }
 
 /** 保守估算一次请求的输出 token 数。 */

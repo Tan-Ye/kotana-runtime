@@ -590,6 +590,21 @@ export function App({
         readonly limit?: number;
         readonly since?: string;
       }) => store.listEnvironmentAudits(options),
+      getMultimodal: () => store.getMultimodal(),
+      updateMultimodalSettings: (
+        patch: Parameters<typeof store.updateMultimodalSettings>[0],
+      ) => store.updateMultimodalSettings(patch),
+      inspectImage: (input: Parameters<typeof store.inspectImage>[0]) =>
+        store.inspectImage(input),
+      inspectAudio: (input: Parameters<typeof store.inspectAudio>[0]) =>
+        store.inspectAudio(input),
+      addBodyRoot: (input: Parameters<typeof store.addBodyRoot>[0]) =>
+        store.addBodyRoot(input),
+      removeBodyRoot: (rootId: string) => store.removeBodyRoot(rootId),
+      executeBodyAction: (
+        action: Readonly<Record<string, unknown>>,
+        confirm: boolean,
+      ) => store.executeBodyAction(action, confirm),
     }),
     [store],
   );

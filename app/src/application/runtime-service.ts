@@ -274,160 +274,50 @@ export class RuntimeService {
 
     const runId = randomUUID();
     let session: Session | undefined;
-    let runtimeState: RuntimeState | undefined;
-    let memoryResults: readonly Memory[] = [];
     let succeeded = false;
 
     try {
-      await this.options.lifeObserver?.onUserInteractionStart?.();
-      await this.appendLog(runId, {
-        eventType: "run.started",
-        ...(input.sessionId?.trim() ? { sessionId: input.sessionId.trim() } : {}),
-        payload: {
-          hasSessionId: Boolean(input.sessionId?.trim()),
-          contentLength: input.content.length,
-        },
-      });
-
-      const loadResult = await this.loadOrCreateSession(input.sessionId);
-      session = loadResult.session;
-      // 长期聊天只保留人格与记忆，不把当前工作模式和任务带进来，避免互相打扰。
-      runtimeState = isCompanionSession(session)
-        ? undefined
-        : await this.options.runtimeStateReader?.getState();
-      memoryResults = await this.rankMemories(
-        this.buildRetrievalQuery(session, input.content),
+      const prepared = await this.prepareTurn({
         runId,
-        input.personId,
-      );
-
-      if (loadResult.created) {
-        await this.appendLog(runId, {
-          eventType: "session.created",
-          sessionId: session.id,
-          payload: {},
-        });
-      }
-
-      const commandResults: RuntimeCommandExecutionResult[] = [];
-
-      session = await this.appendMessageToSession(
-        session.id,
-        createMessage({
-          role: "user",
-          content: input.content,
-          ...(input.origin ? { metadata: { origin: input.origin } } : {}),
-          createdAt: this.now(),
-        }),
-        this.now(),
-      );
-      await this.appendMessageLog(runId, session, "user");
-      // 在请求 Provider 之前收缩上下文：摘要覆盖更早的消息，窗口只保留最近一批。
-      session = await this.summarizeSession(session, runId);
-
-      const window = this.buildConversationWindow(session);
-      await this.appendLog(runId, {
-        eventType: "provider.requested",
-        sessionId: session.id,
-        payload: {
-          provider: this.options.provider.name,
-          messageCount: session.messages.length,
-          windowMessageCount: window.messages.length,
-          ...(window.truncated === undefined
-            ? {}
-            : { windowTruncated: window.truncated }),
-          ...(window.estimatedTokens === undefined
-            ? {}
-            : { estimatedWindowTokens: window.estimatedTokens }),
-          memoryCount: memoryResults.length,
+        input,
+        streaming: false,
+        onSessionLoaded: (loaded) => {
+          session = loaded;
         },
       });
-      const systemPrompt = await this.assembleSystemPrompt(
-        runtimeState,
-        memoryResults,
-        session,
-        window.summaryText,
-        input.personId,
-      );
+      session = prepared.session;
+
       const response = await this.options.provider.complete({
-        messages: window.messages,
-        ...(systemPrompt ? { system: systemPrompt } : {}),
+        messages: prepared.window.messages,
+        ...(prepared.systemPrompt ? { system: prepared.systemPrompt } : {}),
         metadata: {
           runId,
           sessionId: session.id,
           channel: input.origin ?? "system",
           purpose: "chat",
-          ...(runtimeState || this.options.memoryStore
-            ? { runtimeContext: this.createRuntimeContext(runtimeState, memoryResults) }
+          ...(prepared.runtimeState || this.options.memoryStore
+            ? {
+                runtimeContext: this.createRuntimeContext(
+                  prepared.runtimeState,
+                  prepared.memoryResults,
+                ),
+              }
             : {}),
         },
         ...(input.signal ? { signal: input.signal } : {}),
       });
 
-      await this.appendLog(runId, {
-        eventType: "provider.responded",
-        sessionId: session.id,
-        payload: {
-          provider: this.options.provider.name,
-          finishReason: response.finishReason,
-          commandCount: response.commands?.length ?? 0,
-          ...(response.usage ? { usage: response.usage } : {}),
-        },
+      const finalized = await this.finalizeTurn({
+        runId,
+        input,
+        session,
+        response,
+        memoryResults: prepared.memoryResults,
+        streaming: false,
       });
-
-      const assistantMessage = createMessage({
-        role: "assistant",
-        content: response.content,
-        toolCalls: response.toolCalls,
-        createdAt: this.now(),
-      });
-      session = await this.appendMessageToSession(
-        session.id,
-        assistantMessage,
-        this.now(),
-      );
-      await this.appendMessageLog(runId, session, "assistant", assistantMessage.id);
-
-      if (response.commands?.length && this.options.runtimeCommandService) {
-        const results = await this.options.runtimeCommandService.executeAll(
-          response.commands,
-          { runId, sessionId: session.id },
-        );
-        commandResults.push(...results);
-        runtimeState = await this.options.runtimeStateReader?.getState();
-      }
-
-      // 若本轮模型已经直接执行了 memory.create / memory.update，跳过后台重复抽取，
-      // 避免同一句话产生多条高度重合的碎片记忆，同时省去一次额外模型调用。
-      if (!hasExecutedMemoryWrite(commandResults)) {
-        void this.captureConversation(session, input, response.content, runId);
-      }
-
-      if (input.personId) {
-        void Promise.resolve(
-          this.options.relationshipObserver?.onConversationCompleted?.({
-            personId: input.personId,
-            ...(input.origin === undefined ? {} : { origin: input.origin }),
-            sessionId: session.id,
-            userText: input.content,
-            assistantText: response.content,
-            evidenceId: assistantMessage.id,
-          }),
-        ).catch(() => undefined);
-      }
-
-      await this.appendLog(runId, {
-        eventType: "run.completed",
-        sessionId: session.id,
-        payload: {
-          messageCount: session.messages.length,
-          commandResultCount: commandResults.length,
-          memoryResultCount: memoryResults.length,
-        },
-      });
-
+      session = finalized.session;
       succeeded = true;
-      return { session, response, commandResults, memoryResults };
+      return finalized;
     } catch (error) {
       await this.appendLog(runId, {
         eventType: "run.failed",
@@ -472,91 +362,33 @@ export class RuntimeService {
     let succeeded = false;
 
     try {
-      await this.options.lifeObserver?.onUserInteractionStart?.();
-      await this.appendLog(runId, {
-        eventType: "run.started",
-        ...(input.sessionId?.trim() ? { sessionId: input.sessionId.trim() } : {}),
-        payload: {
-          hasSessionId: Boolean(input.sessionId?.trim()),
-          contentLength: input.content.length,
-          streaming: true,
-        },
-      });
-      throwIfStreamCancelled(input.signal);
-
-      const loadResult = await this.loadOrCreateSession(input.sessionId);
-      session = loadResult.session;
-      // 长期聊天只保留人格与记忆，不把当前工作模式和任务带进来，避免互相打扰。
-      let runtimeState = isCompanionSession(session)
-        ? undefined
-        : await this.options.runtimeStateReader?.getState();
-      const memoryResults = await this.rankMemories(
-        this.buildRetrievalQuery(session, input.content),
+      const prepared = await this.prepareTurn({
         runId,
-        input.personId,
-      );
-
-      if (loadResult.created) {
-        await this.appendLog(runId, {
-          eventType: "session.created",
-          sessionId: session.id,
-          payload: {},
-        });
-      }
-
-      session = await this.appendMessageToSession(
-        session.id,
-        createMessage({
-          role: "user",
-          content: input.content,
-          ...(input.origin ? { metadata: { origin: input.origin } } : {}),
-          createdAt: this.now(),
-        }),
-        this.now(),
-      );
-      await this.appendMessageLog(runId, session, "user");
-      // 在请求 Provider 之前收缩上下文：摘要覆盖更早的消息，窗口只保留最近一批。
-      session = await this.summarizeSession(session, runId);
-
-      const commandResults: RuntimeCommandExecutionResult[] = [];
-
-      const window = this.buildConversationWindow(session);
-      await this.appendLog(runId, {
-        eventType: "provider.requested",
-        sessionId: session.id,
-        payload: {
-          provider: this.options.provider.name,
-          messageCount: session.messages.length,
-          windowMessageCount: window.messages.length,
-          ...(window.truncated === undefined
-            ? {}
-            : { windowTruncated: window.truncated }),
-          ...(window.estimatedTokens === undefined
-            ? {}
-            : { estimatedWindowTokens: window.estimatedTokens }),
-          memoryCount: memoryResults.length,
-          streaming: true,
+        input,
+        streaming: true,
+        checkCancellation: true,
+        onSessionLoaded: (loaded) => {
+          session = loaded;
         },
       });
+      session = prepared.session;
 
       let response: ProviderResponse | undefined;
-      const systemPrompt = await this.assembleSystemPrompt(
-        runtimeState,
-        memoryResults,
-        session,
-        window.summaryText,
-        input.personId,
-      );
       for await (const event of this.options.provider.stream({
-        messages: window.messages,
-        ...(systemPrompt ? { system: systemPrompt } : {}),
+        messages: prepared.window.messages,
+        ...(prepared.systemPrompt ? { system: prepared.systemPrompt } : {}),
         metadata: {
           runId,
           sessionId: session.id,
           channel: input.origin ?? "system",
           purpose: "chat.stream",
-          ...(runtimeState || this.options.memoryStore
-            ? { runtimeContext: this.createRuntimeContext(runtimeState, memoryResults) }
+          ...(prepared.runtimeState || this.options.memoryStore
+            ? {
+                runtimeContext: this.createRuntimeContext(
+                  prepared.runtimeState,
+                  prepared.memoryResults,
+                ),
+              }
             : {}),
         },
         ...(input.signal ? { signal: input.signal } : {}),
@@ -578,80 +410,21 @@ export class RuntimeService {
         throw new Error("模型服务的流式响应不完整，缺少结束标记。");
       }
 
-      await this.appendLog(runId, {
-        eventType: "provider.responded",
-        sessionId: session.id,
-        payload: {
-          provider: this.options.provider.name,
-          finishReason: response.finishReason,
-          commandCount: response.commands?.length ?? 0,
-          streaming: true,
-          ...(response.usage ? { usage: response.usage } : {}),
-        },
+      const finalized = await this.finalizeTurn({
+        runId,
+        input,
+        session,
+        response,
+        memoryResults: prepared.memoryResults,
+        streaming: true,
       });
-
-      const assistantMessage = createMessage({
-        role: "assistant",
-        content: response.content,
-        toolCalls: response.toolCalls,
-        createdAt: this.now(),
-      });
-      session = await this.appendMessageToSession(
-        session.id,
-        assistantMessage,
-        this.now(),
-      );
-      await this.appendMessageLog(runId, session, "assistant", assistantMessage.id);
-
-      if (response.commands?.length && this.options.runtimeCommandService) {
-        const results = await this.options.runtimeCommandService.executeAll(
-          response.commands,
-          { runId, sessionId: session.id },
-        );
-        commandResults.push(...results);
-        runtimeState = await this.options.runtimeStateReader?.getState();
-      }
-
-      // 若本轮模型已经直接执行了 memory.create / memory.update，跳过后台重复抽取，
-      // 避免同一句话产生多条高度重合的碎片记忆，同时省去一次额外模型调用。
-      if (!hasExecutedMemoryWrite(commandResults)) {
-        void this.captureConversation(session, input, response.content, runId);
-      }
-
-      if (input.personId) {
-        void Promise.resolve(
-          this.options.relationshipObserver?.onConversationCompleted?.({
-            personId: input.personId,
-            ...(input.origin === undefined ? {} : { origin: input.origin }),
-            sessionId: session.id,
-            userText: input.content,
-            assistantText: response.content,
-            evidenceId: assistantMessage.id,
-          }),
-        ).catch(() => undefined);
-      }
-
-      await this.appendLog(runId, {
-        eventType: "run.completed",
-        sessionId: session.id,
-        payload: {
-          messageCount: session.messages.length,
-          commandResultCount: commandResults.length,
-          memoryResultCount: memoryResults.length,
-          streaming: true,
-        },
-      });
+      session = finalized.session;
       terminalLogged = true;
       succeeded = true;
 
       yield {
         type: "completed",
-        result: {
-          session,
-          response,
-          commandResults,
-          memoryResults,
-        },
+        result: finalized,
       };
     } catch (error) {
       const cancelled = input.signal?.aborted === true || isAbortLikeError(error);
@@ -706,6 +479,186 @@ export class RuntimeService {
         this.options.lifeObserver?.onUserInteractionEnd?.({ succeeded }),
       ).catch(() => undefined);
     }
+  }
+
+  /**
+   * 共享回合准备管线（KRT-207）：
+   * 会话加载、记忆检索、用户消息落盘、摘要收缩、窗口构建与系统提示装配。
+   */
+  private async prepareTurn(params: {
+    readonly runId: string;
+    readonly input: RuntimeRunInput;
+    readonly streaming: boolean;
+    readonly checkCancellation?: boolean;
+    readonly onSessionLoaded?: (session: Session) => void;
+  }): Promise<{
+    readonly session: Session;
+    readonly runtimeState: RuntimeState | undefined;
+    readonly memoryResults: readonly Memory[];
+    readonly window: ReturnType<RuntimeService["buildConversationWindow"]>;
+    readonly systemPrompt: string | undefined;
+  }> {
+    const { runId, input, streaming, checkCancellation, onSessionLoaded } = params;
+    await this.options.lifeObserver?.onUserInteractionStart?.();
+    await this.appendLog(runId, {
+      eventType: "run.started",
+      ...(input.sessionId?.trim() ? { sessionId: input.sessionId.trim() } : {}),
+      payload: {
+        hasSessionId: Boolean(input.sessionId?.trim()),
+        contentLength: input.content.length,
+        ...(streaming ? { streaming: true } : {}),
+      },
+    });
+    if (checkCancellation) {
+      throwIfStreamCancelled(input.signal);
+    }
+
+    const loadResult = await this.loadOrCreateSession(input.sessionId);
+    let session = loadResult.session;
+    onSessionLoaded?.(session);
+    // 长期聊天只保留人格与记忆，不把当前工作模式和任务带进来，避免互相打扰。
+    const runtimeState = isCompanionSession(session)
+      ? undefined
+      : await this.options.runtimeStateReader?.getState();
+    const memoryResults = await this.rankMemories(
+      this.buildRetrievalQuery(session, input.content),
+      runId,
+      input.personId,
+    );
+
+    if (loadResult.created) {
+      await this.appendLog(runId, {
+        eventType: "session.created",
+        sessionId: session.id,
+        payload: {},
+      });
+    }
+
+    session = await this.appendMessageToSession(
+      session.id,
+      createMessage({
+        role: "user",
+        content: input.content,
+        ...(input.origin ? { metadata: { origin: input.origin } } : {}),
+        createdAt: this.now(),
+      }),
+      this.now(),
+    );
+    onSessionLoaded?.(session);
+    await this.appendMessageLog(runId, session, "user");
+    // 在请求 Provider 之前收缩上下文：摘要覆盖更早的消息，窗口只保留最近一批。
+    session = await this.summarizeSession(session, runId);
+    onSessionLoaded?.(session);
+
+    const window = this.buildConversationWindow(session);
+    await this.appendLog(runId, {
+      eventType: "provider.requested",
+      sessionId: session.id,
+      payload: {
+        provider: this.options.provider.name,
+        messageCount: session.messages.length,
+        windowMessageCount: window.messages.length,
+        ...(window.truncated === undefined
+          ? {}
+          : { windowTruncated: window.truncated }),
+        ...(window.estimatedTokens === undefined
+          ? {}
+          : { estimatedWindowTokens: window.estimatedTokens }),
+        memoryCount: memoryResults.length,
+        ...(streaming ? { streaming: true } : {}),
+      },
+    });
+    const systemPrompt = await this.assembleSystemPrompt(
+      runtimeState,
+      memoryResults,
+      session,
+      window.summaryText,
+      input.personId,
+    );
+
+    return { session, runtimeState, memoryResults, window, systemPrompt };
+  }
+
+  /**
+   * 共享回合收尾管线（KRT-207）：
+   * 响应日志、助手消息落盘、命令执行、记忆抽取、关系回调与完成日志。
+   */
+  private async finalizeTurn(params: {
+    readonly runId: string;
+    readonly input: RuntimeRunInput;
+    readonly session: Session;
+    readonly response: ProviderResponse;
+    readonly memoryResults: readonly Memory[];
+    readonly streaming: boolean;
+  }): Promise<RuntimeRunResult> {
+    const { runId, input, response, memoryResults, streaming } = params;
+    let session = params.session;
+    const commandResults: RuntimeCommandExecutionResult[] = [];
+
+    await this.appendLog(runId, {
+      eventType: "provider.responded",
+      sessionId: session.id,
+      payload: {
+        provider: this.options.provider.name,
+        finishReason: response.finishReason,
+        commandCount: response.commands?.length ?? 0,
+        ...(streaming ? { streaming: true } : {}),
+        ...(response.usage ? { usage: response.usage } : {}),
+      },
+    });
+
+    const assistantMessage = createMessage({
+      role: "assistant",
+      content: response.content,
+      toolCalls: response.toolCalls,
+      createdAt: this.now(),
+    });
+    session = await this.appendMessageToSession(
+      session.id,
+      assistantMessage,
+      this.now(),
+    );
+    await this.appendMessageLog(runId, session, "assistant", assistantMessage.id);
+
+    if (response.commands?.length && this.options.runtimeCommandService) {
+      const results = await this.options.runtimeCommandService.executeAll(
+        response.commands,
+        { runId, sessionId: session.id },
+      );
+      commandResults.push(...results);
+    }
+
+    // 若本轮模型已经直接执行了 memory.create / memory.update，跳过后台重复抽取，
+    // 避免同一句话产生多条高度重合的碎片记忆，同时省去一次额外模型调用。
+    if (!hasExecutedMemoryWrite(commandResults)) {
+      void this.captureConversation(session, input, response.content, runId);
+    }
+
+    if (input.personId) {
+      void Promise.resolve(
+        this.options.relationshipObserver?.onConversationCompleted?.({
+          personId: input.personId,
+          ...(input.origin === undefined ? {} : { origin: input.origin }),
+          sessionId: session.id,
+          userText: input.content,
+          assistantText: response.content,
+          evidenceId: assistantMessage.id,
+        }),
+      ).catch(() => undefined);
+    }
+
+    await this.appendLog(runId, {
+      eventType: "run.completed",
+      sessionId: session.id,
+      payload: {
+        messageCount: session.messages.length,
+        commandResultCount: commandResults.length,
+        memoryResultCount: memoryResults.length,
+        ...(streaming ? { streaming: true } : {}),
+      },
+    });
+
+    return { session, response, commandResults, memoryResults };
   }
 
   /** 加载指定会话，或创建并持久化一个新会话。 */

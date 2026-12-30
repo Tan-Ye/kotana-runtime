@@ -87,6 +87,7 @@ export type MessageHandlerRuntime = Pick<
       | "growthService"
       | "relationshipService"
       | "environmentService"
+      | "multimodalService"
     >
   >;
 
@@ -320,6 +321,21 @@ async function dispatchMessage(
     line === "/env"
   ) {
     await handleActivityCommand(line === "/env" ? "/activity world" : line, runtime, write);
+    return sessionId;
+  }
+
+  if (
+    line === "/media" ||
+    line.startsWith("/media ") ||
+    line === "/multimodal" ||
+    line.startsWith("/multimodal ")
+  ) {
+    await handleMediaCommand(line, runtime, write);
+    return sessionId;
+  }
+
+  if (line === "/body" || line.startsWith("/body ")) {
+    await handleBodyCommand(line, runtime, write);
     return sessionId;
   }
 
@@ -1586,6 +1602,180 @@ async function handleRelationsCommand(
   throw new Error(
     "用法：/relations [list|show|add|consent|stop|boundary|outreach|audit|metrics]",
   );
+}
+
+/** 处理 /media（或 /multimodal）：图片/OCR 与音频本地元信息感知。 */
+async function handleMediaCommand(
+  line: string,
+  runtime: MessageHandlerRuntime,
+  write: (text: string) => void,
+): Promise<void> {
+  const rest = line.startsWith("/multimodal")
+    ? line.slice("/multimodal".length).trim()
+    : line.slice("/media".length).trim();
+  const tokens = rest.split(/\s+/u).filter(Boolean);
+  const sub = tokens[0] ?? "status";
+  const service = runtime.multimodalService;
+  if (!service) {
+    throw new Error("当前环境未开启多模态能力。");
+  }
+
+  if (sub === "status") {
+    const snap = await service.getSnapshot();
+    write(
+      [
+        `多模态状态：图片外发 ${snap.settings.visionOutboundEnabled ? "开启" : "关闭"}，音频外发 ${snap.settings.audioOutboundEnabled ? "开启" : "关闭"}`,
+        `语音能力：转写 ${snap.sttAvailable ? "可用" : "未接入"}，本地朗读 ${snap.ttsAvailable ? "可用" : "不可用"}`,
+        `最近观察记录：${snap.recentObservations.length} 条`,
+      ].join("\n") + "\n",
+    );
+    return;
+  }
+
+  if (sub === "image") {
+    const relPath = tokens[1];
+    if (!relPath) {
+      throw new Error("用法：/media image <相对Pictures路径> [--ocr] [--local-only]");
+    }
+    const useOcr = tokens.includes("--ocr");
+    const localOnly = tokens.includes("--local-only");
+    const record = await service.inspectImage({
+      source: "home",
+      relativePath: relPath,
+      mode: localOnly ? "metadata_only" : useOcr ? "vision_ocr" : "vision_describe",
+      privacy: localOnly ? "local_only" : "private",
+      channel: "cli",
+    });
+    write(
+      [
+        `[图片] ${record.fileName}（${record.metadata.format}${record.metadata.width ? ` ${record.metadata.width}x${record.metadata.height}` : ""}）`,
+        `云端调用：${record.usedCloudApi ? "是" : "否（仅本地）"}`,
+        `摘要：${record.summary}`,
+        ...(record.extractedText ? [`提取文字：\n${record.extractedText}`] : []),
+      ].join("\n") + "\n",
+    );
+    return;
+  }
+
+  if (sub === "audio") {
+    const relPath = tokens[1];
+    if (!relPath) {
+      throw new Error("用法：/media audio <相对Music路径> [--transcribe] [--local-only]");
+    }
+    const transcribe = tokens.includes("--transcribe");
+    const localOnly = tokens.includes("--local-only");
+    const record = await service.inspectAudio({
+      source: "home",
+      relativePath: relPath,
+      mode: transcribe ? "audio_transcribe" : "metadata_only",
+      privacy: localOnly ? "local_only" : "private",
+      channel: "cli",
+    });
+    write(
+      [
+        `[音频] ${record.fileName}（${record.metadata.format}）`,
+        `摘要：${record.summary}`,
+        ...(record.transcript ? [`转写：\n${record.transcript}`] : []),
+      ].join("\n") + "\n",
+    );
+    return;
+  }
+
+  throw new Error("用法：/media [status|image|audio]");
+}
+
+/** 处理 /body：受控电脑空间开放目录与只读查看。 */
+async function handleBodyCommand(
+  line: string,
+  runtime: MessageHandlerRuntime,
+  write: (text: string) => void,
+): Promise<void> {
+  const rest = line.slice("/body".length).trim();
+  const tokens = rest.split(/\s+/u).filter(Boolean);
+  const sub = tokens[0] ?? "status";
+  const service = runtime.multimodalService;
+  if (!service) {
+    throw new Error("当前环境未开启受控电脑空间能力。");
+  }
+
+  if (sub === "status") {
+    const snap = await service.getSnapshot();
+    const caps = Object.entries(snap.settings.capabilities)
+      .map(([k, v]) => `${k}=${v ? "开" : "关"}`)
+      .join("，");
+    write(
+      [
+        `受控电脑空间：${snap.settings.bodyEnabled ? "开启" : "关闭"}（急停：${snap.paused ? "暂停中" : "正常"}）`,
+        `能力开关：${caps}`,
+        `已开放目录：${snap.settings.authorizedRoots.length} 个`,
+        `最近回执：${snap.recentReceipts.length} 条`,
+      ].join("\n") + "\n",
+    );
+    return;
+  }
+
+  if (sub === "roots") {
+    const snap = await service.getSnapshot();
+    if (snap.settings.authorizedRoots.length === 0) {
+      write("还没有登记受控开放目录。\n");
+      return;
+    }
+    write(
+      snap.settings.authorizedRoots
+        .map((r) => `- ${r.id} | ${r.label} | ${r.permission} | ${r.path}`)
+        .join("\n") + "\n",
+    );
+    return;
+  }
+
+  if (sub === "enable" || sub === "disable") {
+    const next = await service.updateSettings({ bodyEnabled: sub === "enable" });
+    write(`受控电脑空间已${next.bodyEnabled ? "开启" : "关闭"}。\n`);
+    return;
+  }
+
+  if (sub === "list") {
+    const rootId = tokens[1];
+    if (!rootId) throw new Error("用法：/body list <rootId> [subpath]");
+    const receipt = await service.executeBodyAction({
+      action: {
+        kind: "workspace.list",
+        rootId,
+        ...(tokens[2] ? { subpath: tokens[2] } : {}),
+      },
+      confirm: false,
+    });
+    write(`${receipt.summary}\n${receipt.outputPreview ? `${receipt.outputPreview}\n` : ""}`);
+    return;
+  }
+
+  if (sub === "read") {
+    const rootId = tokens[1];
+    const relPath = tokens[2];
+    if (!rootId || !relPath) throw new Error("用法：/body read <rootId> <relPath>");
+    const receipt = await service.executeBodyAction({
+      action: {
+        kind: "workspace.read_text",
+        rootId,
+        relativePath: relPath,
+      },
+      confirm: false,
+    });
+    write(`${receipt.summary}\n${receipt.outputPreview ? `${receipt.outputPreview}\n` : ""}`);
+    return;
+  }
+
+  if (sub === "audit") {
+    const audits = await service.listAudits(20);
+    if (audits.length === 0) {
+      write("还没有受控空间审计记录。\n");
+      return;
+    }
+    write(audits.map((a) => `- ${a.at} [${a.kind}] ${a.summary}`).join("\n") + "\n");
+    return;
+  }
+
+  throw new Error("用法：/body [status|roots|enable|disable|list|read|audit]");
 }
 
 /** 将毫秒时长格式化为紧凑中文。 */

@@ -163,3 +163,58 @@ test("独立检视桩走通 Stage 5.4 环境感知与主客体隔离双栏快照
   const envAudits = await store.listEnvironmentAudits();
   assert.ok(envAudits.length >= 3);
 });
+
+test("独立检视桩走通 expression.status 与 Stage 5.5 多模态与受控空间接口", async () => {
+  const responder = createStandaloneMockResponder("D:/kotana-test-standalone");
+  const invoke = createStandaloneMockInvoke(responder);
+  const transport = new TauriReadOnlyTransport({ invoke });
+  const store = new KotanaStore(transport as never);
+
+  await store.init();
+
+  const expr = (await invoke("kotana_request", {
+    method: "expression.status",
+    payload: null,
+  })) as {
+    channels: Array<{ id: string }>;
+    preferredChannel: string;
+  };
+  assert.equal(expr.channels.length, 5);
+  assert.equal(expr.preferredChannel, "qq");
+
+  const snap = await store.getMultimodal();
+  assert.equal(snap.settings.bodyEnabled, false);
+  assert.equal(snap.sttAvailable, false);
+
+  const blocked = await store.executeBodyAction({ kind: "speech.speak", text: "hi" }, false);
+  assert.equal(blocked.status, "blocked");
+
+  await store.updateMultimodalSettings({ bodyEnabled: true, ttsEnabled: true });
+  const root = await store.addBodyRoot({
+    path: "D:/Notes",
+    label: "笔记目录",
+    permission: "read",
+    confirm: true,
+  });
+  const obs = await store.inspectImage({
+    source: "home",
+    relativePath: "sample.png",
+    mode: "vision_ocr",
+    privacy: "local_only",
+  });
+  assert.equal(obs.usedCloudApi, false);
+
+  const audioObs = await store.inspectAudio({
+    source: "home",
+    relativePath: "note.wav",
+    mode: "metadata_only",
+    privacy: "private",
+  });
+  assert.equal(audioObs.kind, "audio");
+
+  const executed = await store.executeBodyAction({ kind: "speech.speak", text: "你好" }, false);
+  assert.equal(executed.status, "completed");
+
+  const removed = await store.removeBodyRoot(root.id);
+  assert.equal(removed.removed, true);
+});

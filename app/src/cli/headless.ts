@@ -313,6 +313,7 @@ export async function runHeadless(
   let detachPetDispatchState: (() => void) | undefined;
   let detachPetApprovalState: (() => void) | undefined;
   let detachWebEvents: (() => void) | undefined;
+  let detachExpressionRouter: Array<() => void> = [];
 
   /** 绑定桌宠右键自定义事件并同步菜单文案。 */
   const startPetMenu = async (): Promise<void> => {
@@ -514,6 +515,64 @@ export async function runHeadless(
       },
     });
     detachWebEvents = attachWebConsoleEvents(runtime, webConsole);
+    detachExpressionRouter = [
+      runtime.expressionRouter.attachPetSink({
+        isAvailable: () => petRuntime?.running ?? false,
+        setState: (state, label) => {
+          petRuntime?.setState(state, label);
+        },
+      }),
+      runtime.expressionRouter.registerChannel({
+        id: "qq",
+        probe: () => {
+          const s = qq?.status();
+          if (!s) return { availability: "offline" };
+          if (s.state === "connected") return { availability: "online" };
+          if (s.state === "failed") {
+            return {
+              availability: "degraded",
+              degraded: true,
+              ...(s.lastError ? { lastError: s.lastError } : {}),
+            };
+          }
+          return { availability: "offline", detail: s.state };
+        },
+        deliverText: async (text) => {
+          if (qq === undefined) throw new Error("QQ 通道尚未初始化");
+          await qq.sendOwner(text);
+        },
+      }),
+      runtime.expressionRouter.registerChannel({
+        id: "pet",
+        probe: () => {
+          const s = petRuntime?.getStatus();
+          if (!s) return { availability: "offline" };
+          if (s.degraded) {
+            return {
+              availability: "degraded",
+              degraded: true,
+              ...(s.lastError ? { lastError: s.lastError } : {}),
+            };
+          }
+          return {
+            availability: s.running ? "online" : "offline",
+            ...(s.hint ? { detail: s.hint } : {}),
+          };
+        },
+        deliverText: (text) => {
+          petRuntime?.showBubble({ text });
+        },
+      }),
+      runtime.expressionRouter.registerChannel({
+        id: "web",
+        probe: async () => {
+          const s = await webConsole?.status();
+          return { availability: s?.running ? "online" : "offline" };
+        },
+        deliverText: (text) =>
+          publishProactiveToSession(runtime, text, new Date().toISOString()),
+      }),
+    ];
 
     let currentDispatchState: DispatchActivityState = "idle";
     let pendingApprovals = runtime.approvalService.pendingCount;
@@ -685,6 +744,7 @@ export async function runHeadless(
     await control?.stop().catch(() => undefined);
 
     detachWebEvents?.();
+    for (const detach of detachExpressionRouter) detach();
     detachPetDispatchState?.();
     detachPetApprovalState?.();
     detachPetMenuListener?.();

@@ -30,6 +30,8 @@ import {
 } from "../adapters/persistence/file-individual-store.js";
 import { FileGrowthStore } from "../adapters/persistence/file-growth-store.js";
 import { FileEnvironmentStore } from "../adapters/persistence/file-environment-store.js";
+import { FileMultimodalStore } from "../adapters/persistence/file-multimodal-store.js";
+import { WindowsLocalTtsAdapter } from "../adapters/speech/windows-local-tts.js";
 import { FileRelationshipStore } from "../adapters/persistence/file-relationship-store.js";
 import { FileHomeSpace } from "../adapters/persistence/file-home-space.js";
 import { FileLifeStore } from "../adapters/persistence/file-life-store.js";
@@ -99,6 +101,8 @@ import {
 } from "../application/individual-service.js";
 import { GrowthReflectionService } from "../application/growth-reflection-service.js";
 import { EnvironmentAwarenessService } from "../application/environment-awareness-service.js";
+import { MultimodalBodyService } from "../application/multimodal-body-service.js";
+import { ExpressionRouterService } from "../application/expression-router-service.js";
 import { RelationshipService } from "../application/relationship-service.js";
 import { LifeEngineService } from "../application/life-engine-service.js";
 import {
@@ -175,6 +179,8 @@ import type {
   PersonalityAuditStore,
 } from "../ports/individual-store.js";
 import type { EnvironmentStore } from "../ports/environment-store.js";
+import type { MultimodalStore } from "../ports/multimodal-store.js";
+import type { SpeechRecognizer, SpeechSynthesizer } from "../ports/speech.js";
 import type { RelationshipStore } from "../ports/relationship-store.js";
 import type { RuntimeStateStore } from "../ports/runtime-state-store.js";
 import type { SessionStore } from "../ports/session-store.js";
@@ -239,6 +245,8 @@ export interface CreateRuntimeOptions {
   readonly individualService?: IndividualService;
   /** 自主生活引擎（Life Engine）；未提供时自动组装。 */
   readonly lifeEngine?: LifeEngineService;
+  /** 统一表达路由服务；未提供时自动组装。 */
+  readonly expressionRouter?: ExpressionRouterService;
   /** 成长与反思服务（Growth & Reflection）；未提供时自动组装。 */
   readonly growthService?: GrowthReflectionService;
   /** 人际关系存储；未提供时使用 `<dataDir>/relations/`。 */
@@ -249,6 +257,14 @@ export interface CreateRuntimeOptions {
   readonly environmentStore?: EnvironmentStore;
   /** 环境感知与主客体隔离服务；未提供时自动组装。 */
   readonly environmentService?: EnvironmentAwarenessService;
+  /** 多模态与受控空间存储；未提供时使用 `<dataDir>/multimodal/`。 */
+  readonly multimodalStore?: MultimodalStore;
+  /** 可插拔语音识别（STT）适配器。 */
+  readonly speechRecognizer?: SpeechRecognizer;
+  /** 可插拔语音合成（TTS）适配器；Windows 默认注入本地 System.Speech。 */
+  readonly speechSynthesizer?: SpeechSynthesizer;
+  /** 多模态与受控空间服务；未提供时自动组装。 */
+  readonly multimodalService?: MultimodalBodyService;
   /** 会话上下文窗口与摘要服务；未提供时使用默认窗口。 */
   readonly conversationContext?: ConversationContextService;
   /** 对话摘要器；未提供时用当前 Provider 生成。 */
@@ -356,12 +372,16 @@ export interface RuntimeComponents {
   readonly individualService: IndividualService;
   /** 自主生活引擎；LifeState 的唯一权威写入者。 */
   readonly lifeEngine: LifeEngineService;
+  /** 统一表达路由服务；聚合多出口状态并联动 LifeState → 桌宠。 */
+  readonly expressionRouter: ExpressionRouterService;
   /** 成长与反思服务：兴趣演化、跨日目标、个人作品、技能实证与周期反思。 */
   readonly growthService: GrowthReflectionService;
   /** 多维人际关系与授权社交服务：独立人物档案、8 维关系、停聊/免打扰与主动社交门禁。 */
   readonly relationshipService: RelationshipService;
   /** 环境感知与主客体隔离服务（WorldState 唯一权威聚合器）。 */
   readonly environmentService: EnvironmentAwarenessService;
+  /** 多模态感知与受控电脑空间服务（Stage 5.5）。 */
+  readonly multimodalService: MultimodalBodyService;
   /** 会话滑动窗口与摘要。 */
   readonly conversationContext: ConversationContextService;
   /** 采集数据变成的对话上下文与记忆。 */
@@ -639,12 +659,23 @@ export function createRuntime(
   });
 
   // 4. 人格、对话上下文、记忆抽取、活动摘要、主动关心、自主生活引擎与主对话循环。
+  const expressionRouter =
+    options.expressionRouter ??
+    new ExpressionRouterService({
+      ...(now ? { now } : {}),
+    });
+  expressionRouter.registerChannel({
+    id: "system",
+    probe: () => ({ availability: "online" }),
+  });
+
   const companion = assembleCompanionSystem({
     dataDir: config.dataDir,
     fileWriteQueue,
     provider,
     cognitionGateway,
     executionControlService,
+    expressionRouter,
     sessionStore,
     sessionService,
     runLogger,
@@ -671,6 +702,29 @@ export function createRuntime(
   });
 
   // 5. 风控、急停、桌面任务、审批、管家派活与目录自动派单。
+  const multimodalService =
+    options.multimodalService ??
+    new MultimodalBodyService({
+      store:
+        options.multimodalStore ??
+        new FileMultimodalStore({
+          dataDir: config.dataDir,
+          writeQueue: fileWriteQueue,
+        }),
+      homeRoot: path.join(config.dataDir, "home"),
+      cognitionGateway,
+      experienceService: memory.experienceService,
+      hostActionExecutor: tooling.hostActionExecutor,
+      resolveAppLaunch: (name) => resolveAppLaunch(tooling.softwareScanner, name),
+      executionControl: executionControlService,
+      ...(options.speechRecognizer === undefined
+        ? {}
+        : { speechRecognizer: options.speechRecognizer }),
+      speechSynthesizer:
+        options.speechSynthesizer ?? new WindowsLocalTtsAdapter(),
+      ...(now ? { now } : {}),
+    });
+
   const execution = assembleSafetyAndExecution({
     dataDir: config.dataDir,
     fileWriteQueue,
@@ -732,9 +786,11 @@ export function createRuntime(
     personaService: companion.personaService,
     individualService: companion.individualService,
     lifeEngine: companion.lifeEngine,
+    expressionRouter,
     growthService: companion.growthService,
     relationshipService: companion.relationshipService,
     environmentService: companion.environmentService,
+    multimodalService,
     conversationContext: companion.conversationContext,
     activityContext: companion.activityContext,
     proactiveService: companion.proactiveService,
@@ -1000,6 +1056,7 @@ function assembleCompanionSystem(input: {
   readonly provider: Provider;
   readonly cognitionGateway: CognitionGateway;
   readonly executionControlService: ExecutionControlService;
+  readonly expressionRouter: ExpressionRouterService;
   readonly sessionStore: SessionStore;
   readonly sessionService: SessionService;
   readonly runLogger: RunLogger;
@@ -1017,6 +1074,7 @@ function assembleCompanionSystem(input: {
     provider,
     cognitionGateway,
     executionControlService,
+    expressionRouter,
     sessionStore,
     sessionService,
     runLogger,
@@ -1161,6 +1219,11 @@ function assembleCompanionSystem(input: {
       individualReader: individualService,
       executionControl: executionControlService,
       proactiveDelivery,
+      onStateChanged: (state) => {
+        expressionRouter.syncLifeStateToPet(state, {
+          paused: executionControlService.isPaused(),
+        });
+      },
       socialOutreachGate: {
         evaluateOwnerShare: async (nowIso) => {
           const verdict = await relationshipService.evaluateOwnerAmbientOutreachGate({

@@ -172,6 +172,15 @@ export const DATA_ENTRIES: readonly DataEntryDefinition[] = [
     credential: false,
   },
   {
+    id: "multimodal",
+    label: "多模态与受控空间记录",
+    path: "multimodal",
+    kind: "directory",
+    backup: true,
+    clear: true,
+    credential: false,
+  },
+  {
     id: "proactive",
     label: "主动关心",
     path: "proactive.json",

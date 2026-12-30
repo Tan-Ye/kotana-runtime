@@ -8,6 +8,14 @@ import type {
   SubjectIsolationAuditRecordView,
   UpdateEnvironmentSettingsInputView,
   WorldStateSnapshotView,
+  AddBodyRootInputView,
+  BodyActionReceiptView,
+  BodyAuthorizedRootView,
+  InspectMediaInputView,
+  MediaObservationRecordView,
+  MultimodalBodySettingsView,
+  MultimodalBodySnapshotView,
+  UpdateMultimodalBodySettingsInputView,
   CreatePersonInputView,
   CreatePersonResultView,
   ExternalChannel,
@@ -995,6 +1003,43 @@ export class KotanaStore {
     readonly since?: string;
   }): Promise<readonly SubjectIsolationAuditRecordView[]> {
     return this.bridge.listEnvironmentAudits(options);
+  }
+
+  getMultimodal(): Promise<MultimodalBodySnapshotView> {
+    return this.bridge.getMultimodal();
+  }
+
+  updateMultimodalSettings(
+    patch: UpdateMultimodalBodySettingsInputView,
+  ): Promise<MultimodalBodySettingsView> {
+    return this.bridge.updateMultimodalSettings(patch);
+  }
+
+  inspectImage(
+    input: InspectMediaInputView,
+  ): Promise<MediaObservationRecordView> {
+    return this.bridge.inspectImage(input);
+  }
+
+  inspectAudio(
+    input: InspectMediaInputView,
+  ): Promise<MediaObservationRecordView> {
+    return this.bridge.inspectAudio(input);
+  }
+
+  addBodyRoot(input: AddBodyRootInputView): Promise<BodyAuthorizedRootView> {
+    return this.bridge.addBodyRoot(input);
+  }
+
+  removeBodyRoot(rootId: string): Promise<{ readonly removed: boolean }> {
+    return this.bridge.removeBodyRoot(rootId);
+  }
+
+  executeBodyAction(
+    action: Readonly<Record<string, unknown>>,
+    confirm: boolean,
+  ): Promise<BodyActionReceiptView> {
+    return this.bridge.executeBodyAction(action, confirm);
   }
 
   /** 读取人格。 */

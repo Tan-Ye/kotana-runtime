@@ -185,7 +185,7 @@ export class QqChannelProcess implements ChatChannel {
  *
  * 协议行只走子进程 stdout；stderr 逐行转日志，避免污染协议。
  */
-class StdioQqToolClient implements QqToolClient {
+export class StdioQqToolClient implements QqToolClient {
   private readonly dataDir: string;
   private readonly outboxPath: string;
   private readonly entryPath: string | undefined;
@@ -501,18 +501,41 @@ class StdioQqToolClient implements QqToolClient {
     );
   }
 
-  /** 发一次请求；调用前确保 ready。 */
+  /** 发一次请求；调用前确保 ready，并将 ensureReady 等待计入总超时预算。 */
   private async request(
     method: string,
     params?: Record<string, unknown>,
     timeoutMs = 30_000,
   ): Promise<unknown> {
-    await this.ensureReady();
+    const deadline = Date.now() + timeoutMs;
+    let readyTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const readyPromise = this.ensureReady();
+      // 防止竞态超时先 reject 后，底层 ensureReady 延迟失败触发未处理拒绝。
+      readyPromise.catch(() => undefined);
+      await Promise.race([
+        readyPromise,
+        new Promise<never>((_, reject) => {
+          readyTimer = setTimeout(() => {
+            reject(new Error(`QQ 工具请求超时：${method}`));
+          }, Math.max(1, timeoutMs));
+        }),
+      ]);
+    } finally {
+      if (readyTimer !== undefined) {
+        clearTimeout(readyTimer);
+      }
+    }
 
     const child = this.child;
 
     if (child === undefined) {
       throw new Error("QQ 工具未启动");
+    }
+
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new Error(`QQ 工具请求超时：${method}`);
     }
 
     return new Promise<unknown>((resolve, reject) => {
@@ -521,7 +544,7 @@ class StdioQqToolClient implements QqToolClient {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`QQ 工具请求超时：${method}`));
-      }, timeoutMs);
+      }, Math.max(1, remainingMs));
 
       this.pending.set(id, { resolve, reject, timer });
 
@@ -581,8 +604,13 @@ class StdioQqToolClient implements QqToolClient {
     }
   }
 
-  /** 清理读流。 */
-  private cleanup(): void {
+  /** 清理读流、句柄与所有挂起请求定时器。 */
+  private cleanup(reason = "QQ 工具已停止"): void {
+    for (const [id, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+      this.pending.delete(id);
+    }
     this.cleanupReaders();
     this.child = undefined;
     this.ready = undefined;

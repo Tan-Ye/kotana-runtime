@@ -200,6 +200,70 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     });
   // 桌宠右键一级菜单里的值班台开关：通过自定义事件 `console.toggle` 触发。
   let detachPetMenuListener: (() => void) | undefined;
+  const detachPetExpressionSink = runtime.expressionRouter.attachPetSink({
+    isAvailable: () => petRuntime.running,
+    setState: (state, label) => {
+      petRuntime.setState(state, label);
+    },
+  });
+  const detachExpressionChannels = [
+    runtime.expressionRouter.registerChannel({
+      id: "cli",
+      probe: () => ({ availability: "online" }),
+      deliverText: (text) => {
+        output.write(`${text}\n`);
+      },
+    }),
+    runtime.expressionRouter.registerChannel({
+      id: "qq",
+      probe: () => {
+        const s = qq.status();
+        if (s.state === "connected") {
+          return { availability: "online" };
+        }
+        if (s.state === "failed") {
+          return {
+            availability: "degraded",
+            degraded: true,
+            ...(s.lastError ? { lastError: s.lastError } : {}),
+          };
+        }
+        return { availability: "offline", detail: s.state };
+      },
+      deliverText: async (text) => {
+        await qq.sendOwner(text);
+      },
+    }),
+    runtime.expressionRouter.registerChannel({
+      id: "pet",
+      probe: () => {
+        const s = petRuntime.getStatus();
+        if (s.degraded) {
+          return {
+            availability: "degraded",
+            degraded: true,
+            ...(s.lastError ? { lastError: s.lastError } : {}),
+          };
+        }
+        return {
+          availability: s.running ? "online" : "offline",
+          ...(s.hint ? { detail: s.hint } : {}),
+        };
+      },
+      deliverText: (text) => {
+        petRuntime.showBubble({ text });
+      },
+    }),
+    runtime.expressionRouter.registerChannel({
+      id: "web",
+      probe: async () => {
+        const s = await webConsole.status();
+        return { availability: s.running ? "online" : "offline" };
+      },
+      deliverText: (text) =>
+        publishProactiveToSession(runtime, text, new Date().toISOString()),
+    }),
+  ];
   let webMenuBusy = false;
 
   /** 把当前值班台状态同步到桌宠菜单文案。 */
@@ -498,6 +562,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     detachPetDispatchState();
     detachPetApprovalState();
     detachPetMenuListener?.();
+    detachPetExpressionSink();
+    for (const detach of detachExpressionChannels) detach();
     await petRuntime.stop();
 
     if (qqRouter !== null) {

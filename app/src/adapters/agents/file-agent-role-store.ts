@@ -3,7 +3,6 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { AgentRoleAssignment } from "../../domain/agent-role.js";
 import type { AgentRoleStore } from "../../ports/agent-role-store.js";
-import { loadRuntimeConfig } from "../../runtime/config.js";
 import { FileWriteQueue } from "persistent-memory/adapters";
 
 /** agent 岗位文件使用的数据格式版本。 */
@@ -11,8 +10,8 @@ const AGENT_ROLES_SCHEMA_VERSION = 1;
 
 /** 文件岗位存储的配置。 */
 export interface FileAgentRoleStoreOptions {
-  /** Kotana 数据根目录；未提供时从运行时配置解析。 */
-  readonly dataDir?: string;
+  /** Kotana 数据根目录（显式注入，避免适配器反向依赖运行时配置）。 */
+  readonly dataDir: string;
   /** 共享文件写入队列；未提供时为当前实例创建独立队列。 */
   readonly writeQueue?: FileWriteQueue;
   /** 当前时间函数，测试可注入。 */
@@ -44,8 +43,8 @@ export class FileAgentRoleStore implements AgentRoleStore {
   private readonly now: () => string;
 
   /** 创建文件岗位存储。 */
-  constructor(options: FileAgentRoleStoreOptions = {}) {
-    const dataDir = options.dataDir ?? loadRuntimeConfig().dataDir;
+  constructor(options: FileAgentRoleStoreOptions) {
+    const dataDir = requireText(options.dataDir, "dataDir");
     this.filePath = resolve(dataDir, "agents", "roles.json");
     this.writeQueue = options.writeQueue ?? new FileWriteQueue();
     this.now = options.now ?? (() => new Date().toISOString());

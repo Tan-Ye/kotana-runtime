@@ -14,7 +14,12 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import type { ActivityCollector, CollectorStatus } from "../../ports/activity-collector.js";
+import type {
+  ActivityCollector,
+  CollectorControlAction,
+  CollectorControlResult,
+  CollectorStatus,
+} from "../../ports/activity-collector.js";
 
 const NOT_RUNNING_STATUS: Omit<CollectorStatus, "paused" | "dataDir" | "dbPath"> = {
   running: false,
@@ -136,25 +141,40 @@ export class CollectorProcess implements ActivityCollector {
     this.log("info", "采集器已拉起");
   }
 
-  async stop(): Promise<void> {
-    const { code, stderr } = await this.run(["--quit", ...this.dataDirArgs]);
-    if (code !== 0) {
-      this.log("warn", `采集器退出失败：${stderr.trim() || `exit ${code}`}`);
-    }
+  async stop(): Promise<CollectorControlResult> {
+    return this.runControl("stop", "--quit", "退出");
   }
 
-  async pause(): Promise<void> {
-    const { code, stderr } = await this.run(["--pause", ...this.dataDirArgs]);
-    if (code !== 0) {
-      this.log("warn", `采集器暂停失败：${stderr.trim() || `exit ${code}`}`);
-    }
+  async pause(): Promise<CollectorControlResult> {
+    return this.runControl("pause", "--pause", "暂停");
   }
 
-  async resume(): Promise<void> {
-    const { code, stderr } = await this.run(["--resume", ...this.dataDirArgs]);
-    if (code !== 0) {
-      this.log("warn", `采集器继续失败：${stderr.trim() || `exit ${code}`}`);
+  async resume(): Promise<CollectorControlResult> {
+    return this.runControl("resume", "--resume", "继续");
+  }
+
+  /** 执行采集器控制命令并返回结构化结果（失败记 warn，不吞错）。 */
+  private async runControl(
+    action: CollectorControlAction,
+    flag: string,
+    label: string,
+  ): Promise<CollectorControlResult> {
+    const result = await this.run([flag, ...this.dataDirArgs]);
+    if (result.code === 0 && result.timedOut !== true && !result.errorCode) {
+      return { ok: true, action, code: 0 };
     }
+
+    const error =
+      result.stderr.trim() ||
+      result.errorMessage?.trim() ||
+      (result.timedOut === true ? "控制命令超时" : `exit ${result.code}`);
+    this.log("warn", `采集器${label}失败：${error}`);
+    return {
+      ok: false,
+      action,
+      code: result.code,
+      error,
+    };
   }
 
   async status(): Promise<CollectorStatus> {

@@ -355,7 +355,35 @@ export class DeepSeekProvider implements Provider {
 
   /** 将 Runtime 请求转换为 DeepSeek Chat Completions 请求。 */
   private createRequestBody(request: ProviderRequest): DeepSeekRequestBody {
-    const messages = request.messages.map(toDeepSeekMessage);
+    const messages: DeepSeekMessage[] = request.messages.map(toDeepSeekMessage);
+    const imageAttachments = (request.attachments ?? []).filter(
+      (item) => item.kind === "image",
+    );
+    if (imageAttachments.length > 0) {
+      let targetIndex = -1;
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i]!.role === "user") {
+          targetIndex = i;
+          break;
+        }
+      }
+      if (targetIndex >= 0) {
+        const target = messages[targetIndex]!;
+        const textContent = typeof target.content === "string" ? target.content : "";
+        messages[targetIndex] = {
+          role: "user",
+          content: [
+            { type: "text", text: textContent },
+            ...imageAttachments.map((img) => ({
+              type: "image_url" as const,
+              image_url: {
+                url: `data:${img.mimeType};base64,${img.dataBase64}`,
+              },
+            })),
+          ],
+        };
+      }
+    }
     const system = request.system?.trim();
 
     return {
@@ -510,9 +538,20 @@ interface DeepSeekRequestBody {
   readonly stream: false;
 }
 
+/** OpenAI 兼容多模态用户消息片段。 */
+type DeepSeekContentPart =
+  | { readonly type: "text"; readonly text: string }
+  | {
+      readonly type: "image_url";
+      readonly image_url: { readonly url: string };
+    };
+
 /** DeepSeek 消息结构。 */
 type DeepSeekMessage =
-  | { readonly role: "system" | "user" | "assistant"; readonly content: string }
+  | {
+      readonly role: "system" | "user" | "assistant";
+      readonly content: string | readonly DeepSeekContentPart[];
+    }
   | {
       readonly role: "assistant";
       readonly content: string | null;
