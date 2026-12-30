@@ -25,6 +25,13 @@ export interface UnreadBookCandidate {
   readonly started: boolean;
 }
 
+/** 自主网页与订阅探索目标。 */
+export interface WebExploreTarget {
+  readonly kind: "feed" | "page";
+  readonly url: string;
+  readonly label?: string;
+}
+
 /** 一个可执行的候选自主活动。 */
 export interface DecisionCandidate {
   readonly kind: LifeActivityKind;
@@ -90,6 +97,12 @@ export interface DecisionContext {
   readonly hasActivitiesToday: boolean;
   /** 可选：环境感知提示（未知状态不改变决策）。 */
   readonly environment?: EnvironmentDecisionHint;
+  /** 可选：是否启用自主网页与 RSS 订阅探索（默认 false）。 */
+  readonly webExploreEnabled?: boolean;
+  /** 可选：自主网页探索门禁是否放行。 */
+  readonly webExploreAllowed?: boolean;
+  /** 可选：待探索的订阅源与网页目标。 */
+  readonly webTargets?: readonly WebExploreTarget[];
   /** 确定性探索种子（0~1），便于单元测试复现。 */
   readonly explorationSeed?: number;
 }
@@ -109,6 +122,7 @@ const MIN_UTILITY_THRESHOLD = 0.08;
 /** 各活动默认最小冷却时间（毫秒），防止紧邻周期机械重复。 */
 const ACTIVITY_COOLDOWN_MS: Readonly<Record<LifeActivityKind, number>> = {
   read_book: 15 * 60_000,
+  read_web: 30 * 60_000,
   write_note: 20 * 60_000,
   write_diary: 6 * 3_600_000,
   organize_memory: 2 * 3_600_000,
@@ -139,6 +153,14 @@ export function evaluateActivityDecision(
   const completedRecent = context.recentActivities
     .filter((item) => item.status === "completed")
     .slice(-REPETITION_WINDOW_SIZE);
+  // 网页探索在 skipped（无新条目）与 failed（404/门禁/超时）时同样进入冷却，避免高频空刷外网。
+  const recentWebAttempts = context.recentActivities.filter(
+    (item) =>
+      item.kind === "read_web" &&
+      (item.status === "completed" ||
+        item.status === "skipped" ||
+        item.status === "failed"),
+  );
 
   // 1. 生成候选池
   const candidates: DecisionCandidate[] = [];
@@ -270,6 +292,48 @@ export function evaluateActivityDecision(
     });
   }
 
+  // 1f. 网页与订阅阅读（仅在显式开启 webExploreEnabled 时参与决策）
+  if (context.webExploreEnabled === true) {
+    const webTargets = context.webTargets ?? [];
+    if (webTargets.length === 0) {
+      excluded.push({ kind: "read_web", reason: "尚未配置订阅源或待读网页" });
+    } else if (!context.autonomousApiAllowed || context.webExploreAllowed === false) {
+      excluded.push({
+        kind: "read_web",
+        reason: "预算水位受限或网页探索被门禁拦截",
+      });
+    } else if (isInCooldown("read_web", recentWebAttempts, nowMs)) {
+      excluded.push({ kind: "read_web", reason: "网页探索仍在冷却期内" });
+    } else {
+      const feedTarget = webTargets.find((item) => item.kind === "feed");
+      const pageTarget = webTargets.find((item) => item.kind === "page");
+      if (feedTarget !== undefined) {
+        candidates.push({
+          kind: "read_web",
+          targetId: `feed:${feedTarget.url}`,
+          targetLabel: feedTarget.label ?? feedTarget.url,
+          estimatedEnergyCost: 0.08,
+          estimatedTimeMinutes: 10,
+          requiresApi: true,
+          apiCostWeight: 0.15,
+          explorationBand: "explore",
+        });
+      }
+      if (pageTarget !== undefined) {
+        candidates.push({
+          kind: "read_web",
+          targetId: `page:${pageTarget.url}`,
+          targetLabel: pageTarget.label ?? pageTarget.url,
+          estimatedEnergyCost: 0.08,
+          estimatedTimeMinutes: 10,
+          requiresApi: true,
+          apiCostWeight: 0.15,
+          explorationBand: "explore",
+        });
+      }
+    }
+  }
+
   if (candidates.length === 0) {
     return {
       chosen: null,
@@ -346,6 +410,15 @@ function scoreCandidate(
       novelty = candidate.explorationBand === "explore" ? 0.18 : 0.06;
       environmentFit = state.energy >= 0.45 ? 0.08 : -0.14;
       break;
+    case "read_web":
+      needSatisfaction = state.needs.curiosity * 0.52 + state.needs.novelty * 0.32;
+      interestMatch = personality
+        ? (personality.curiosity + personality.openness) * 0.14
+        : 0.14;
+      goalProgress = 0.08;
+      novelty = 0.2;
+      environmentFit = state.energy >= 0.45 ? 0.08 : -0.14;
+      break;
     case "write_note":
       needSatisfaction =
         state.needs.creation * 0.4 +
@@ -395,7 +468,11 @@ function scoreCandidate(
 
   // 环境感知温和适配：用户空闲时适合安静阅读/整理，用户专注时避免打扰倾向。
   if (context.environment?.userPresence === "idle") {
-    if (candidate.kind === "read_book" || candidate.kind === "organize_memory") {
+    if (
+      candidate.kind === "read_book" ||
+      candidate.kind === "read_web" ||
+      candidate.kind === "organize_memory"
+    ) {
       environmentFit += 0.05;
     }
   } else if (context.environment?.userPresence === "focused") {

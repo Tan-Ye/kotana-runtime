@@ -9,6 +9,8 @@ import {
   createInitialLifeState,
   evolveLifeState,
   isInDndWindow,
+  isLifeSettings,
+  mergeLifeSettings,
   recordLightShareSent,
   transitionAttention,
   type LifeActivityRecord,
@@ -282,5 +284,119 @@ describe("行为效用决策与对照实验", () => {
     const readScore = decision.scores.find((s) => s.candidate.kind === "read_book");
     expect(readScore?.breakdown.repetitionPenalty).toBeGreaterThan(0.3);
     expect(decision.chosen?.kind).not.toBe("read_book");
+  });
+
+  it("LifeSettings 兼容旧版配置、去重规范化网页 URL 并拒绝非法/内嵌凭据地址", () => {
+    const legacy = {
+      schemaVersion: 1,
+      enabled: true,
+      autonomousApiEnabled: true,
+      shareEnabled: true,
+      tickIntervalMs: 30_000,
+      decisionIntervalMs: 300_000,
+      shareCooldownMs: 3_600_000,
+      maxSharesPerDay: 3,
+      dndStartHour: 23,
+      dndEndHour: 8,
+    };
+    expect(isLifeSettings(legacy)).toBe(true);
+
+    const defaults = createDefaultLifeSettings();
+    expect(defaults.webExploreEnabled).toBe(false);
+    expect(defaults.webFeedUrls).toEqual([]);
+    expect(defaults.webBookmarkUrls).toEqual([]);
+
+    const merged = mergeLifeSettings(defaults, {
+      webExploreEnabled: true,
+      webFeedUrls: [
+        " https://example.com/rss.xml ",
+        "https://example.com/rss.xml",
+      ],
+      webBookmarkUrls: ["https://docs.example/guide"],
+    });
+    expect(merged.webFeedUrls).toEqual(["https://example.com/rss.xml"]);
+    expect(merged.webBookmarkUrls).toEqual(["https://docs.example/guide"]);
+
+    expect(() =>
+      mergeLifeSettings(defaults, {
+        webFeedUrls: ["ftp://example.com/rss.xml"],
+      }),
+    ).toThrow("生活引擎配置参数超出合法范围");
+    expect(() =>
+      mergeLifeSettings(defaults, {
+        webBookmarkUrls: ["https://alice:secret@example.com/private"],
+      }),
+    ).toThrow("生活引擎配置参数超出合法范围");
+    expect(() =>
+      mergeLifeSettings(defaults, {
+        webFeedUrls: ["   "],
+      }),
+    ).toThrow("网页与订阅源列表不允许包含空字符串");
+  });
+
+  it("read_web 在 skipped 或 failed 后进入 30 分钟冷却期，避免空刷外网", () => {
+    const baseState = {
+      ...createInitialLifeState(BASE_TIME),
+      energy: 0.9,
+      needs: {
+        ...createInitialLifeState(BASE_TIME).needs,
+        curiosity: 0.95,
+        novelty: 0.95,
+      },
+    };
+    const skippedAttempt: LifeActivityRecord = {
+      ...makeCompletedRecord("read_web", "2026-12-29T09:50:00.000Z", "w-skip"),
+      status: "skipped",
+    };
+    const failedAttempt: LifeActivityRecord = {
+      ...makeCompletedRecord("read_web", "2026-12-29T09:55:00.000Z", "w-fail"),
+      status: "failed",
+    };
+
+    for (const attempt of [skippedAttempt, failedAttempt]) {
+      const decision = evaluateActivityDecision({
+        state: baseState,
+        nowIso: BASE_TIME,
+        paused: false,
+        autonomousApiAllowed: true,
+        recentActivities: [attempt],
+        openGoals: [],
+        unreadBooks: [],
+        hasOrganizableMemories: false,
+        hasDiaryToday: false,
+        hasActivitiesToday: false,
+        webExploreEnabled: true,
+        webExploreAllowed: true,
+        webTargets: [{ kind: "feed", url: "https://example.com/rss.xml" }],
+        explorationSeed: 0.95,
+      });
+      expect(
+        decision.excluded.some(
+          (item) => item.kind === "read_web" && item.reason.includes("冷却期"),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("read_web 活动完成后降低求知/新鲜感需求并提升满意度", () => {
+    const initial = {
+      ...createInitialLifeState(BASE_TIME),
+      needs: {
+        ...createInitialLifeState(BASE_TIME).needs,
+        curiosity: 0.8,
+        novelty: 0.8,
+      },
+    };
+    const next = applyActivityOutcomeToState(initial, {
+      kind: "read_web",
+      completed: true,
+      nowIso: BASE_TIME,
+      createdGoal: true,
+    });
+    expect(next.needs.curiosity).toBeLessThan(initial.needs.curiosity);
+    expect(next.needs.novelty).toBeLessThan(initial.needs.novelty);
+    expect(next.emotions.satisfaction).toBeGreaterThan(
+      initial.emotions.satisfaction,
+    );
   });
 });

@@ -40,6 +40,7 @@ import {
   evaluateActivityDecision,
   type ActivityDecisionResult,
   type EnvironmentDecisionHint,
+  type WebExploreTarget,
 } from "../domain/life-decision.js";
 import type { CognitionGateway } from "../ports/cognition-gateway.js";
 import type { ExecutionControl } from "../ports/execution-control.js";
@@ -54,11 +55,13 @@ import {
   LIFE_COGNITION_PROFILES,
   executeOrganizeMemoryActivity,
   executeReadBookActivity,
+  executeReadWebActivity,
   executeRestActivity,
   executeWriteNoteOrDiaryActivity,
   hasOrganizableMemories,
 } from "./life-activities.js";
 import type { LifePromptContext } from "./prompt-assembler.js";
+import type { WebExplorerService } from "./web-explorer-service.js";
 
 /** LifeEngineService 构造选项（构造阶段零 I/O，保持 createRuntime 同步）。 */
 export interface LifeEngineServiceOptions {
@@ -97,6 +100,11 @@ export interface LifeEngineServiceOptions {
   readonly onError?: (error: unknown) => void;
   /** 可选：LifeState 每次落盘后的只读通知（供表达路由同步桌宠等外围状态）。 */
   readonly onStateChanged?: (state: LifeState) => void;
+  /** 可选：经急停/预算/SSRF 门禁包裹的网页阅读与订阅服务。 */
+  readonly webExplorerService?: Pick<
+    WebExplorerService,
+    "evaluateAccess" | "readFeed" | "readPage"
+  >;
 }
 
 /** LifeEngine 完整只读状态快照（供 CLI `/life` 与控制面 `life.get` 使用）。 */
@@ -173,6 +181,9 @@ export class LifeEngineService {
   private readonly now: () => string;
   private readonly onError: (error: unknown) => void;
   private readonly onStateChanged: ((state: LifeState) => void) | undefined;
+  private readonly webExplorerService:
+    | LifeEngineServiceOptions["webExplorerService"]
+    | undefined;
 
   private queue: Promise<void> = Promise.resolve();
   private running = false;
@@ -189,7 +200,10 @@ export class LifeEngineService {
     goalId?: string;
     bookPath?: string;
     charOffset?: number;
+    webTarget?: string;
   } | null = null;
+  /** 记录每个网页/订阅源目标最近一次尝试时间戳（ms），避免多源时第 1 项饥饿后续目标。 */
+  private readonly lastWebTargetAttemptAt = new Map<string, number>();
   private cachedSettings: LifeSettings = createDefaultLifeSettings();
 
   constructor(options: LifeEngineServiceOptions) {
@@ -206,6 +220,7 @@ export class LifeEngineService {
     this.now = options.now ?? (() => new Date().toISOString());
     this.onError = options.onError ?? (() => undefined);
     this.onStateChanged = options.onStateChanged;
+    this.webExplorerService = options.webExplorerService;
   }
 
   /** 启动生命引擎：初始化个人空间 8 目录、按离线保护演化并开启本地定时器。 */
@@ -441,6 +456,46 @@ export class LifeEngineService {
       ?.getDecisionHint()
       .catch(() => undefined);
 
+    const webExploreEnabled =
+      phase1.settings.webExploreEnabled === true &&
+      this.webExplorerService !== undefined;
+    const readWebUrls = new Set(
+      progressList
+        .filter((entry) => entry.relativePath.startsWith("web:") && entry.completed)
+        .map((entry) => entry.relativePath.slice("web:".length)),
+    );
+    const webTargets: WebExploreTarget[] = [];
+    if (webExploreEnabled) {
+      const sortedFeeds = [...(phase1.settings.webFeedUrls ?? [])].sort(
+        (a, b) =>
+          (this.lastWebTargetAttemptAt.get(`feed:${a}`) ?? -1) -
+          (this.lastWebTargetAttemptAt.get(`feed:${b}`) ?? -1),
+      );
+      for (const feedUrl of sortedFeeds) {
+        webTargets.push({ kind: "feed", url: feedUrl });
+      }
+      const sortedPages = (phase1.settings.webBookmarkUrls ?? [])
+        .filter((pageUrl) => !readWebUrls.has(pageUrl))
+        .sort(
+          (a, b) =>
+            (this.lastWebTargetAttemptAt.get(`page:${a}`) ?? -1) -
+            (this.lastWebTargetAttemptAt.get(`page:${b}`) ?? -1),
+        );
+      for (const pageUrl of sortedPages) {
+        webTargets.push({ kind: "page", url: pageUrl });
+      }
+    }
+    const webExploreAllowed =
+      webExploreEnabled && webTargets.length > 0 && autonomousApiAllowed
+        ? (
+            await this.webExplorerService!.evaluateAccess("read", {
+              initiator: "autonomous",
+              purpose: LIFE_COGNITION_PROFILES.read_web.purpose,
+              category: "learning",
+            }).catch(() => ({ allowed: false }))
+          ).allowed
+        : false;
+
     const decision = this.cognitionGateway.runLocal("L1", () =>
       evaluateActivityDecision({
         state: phase1.state,
@@ -467,6 +522,13 @@ export class LifeEngineService {
                 collectorAvailable: environmentHint.collectorAvailable,
               },
             }),
+        ...(webExploreEnabled
+          ? {
+              webExploreEnabled: true,
+              webExploreAllowed,
+              webTargets,
+            }
+          : {}),
         ...(options.explorationSeed === undefined
           ? {}
           : { explorationSeed: options.explorationSeed }),
@@ -520,6 +582,9 @@ export class LifeEngineService {
       memoryService: this.memoryService,
       getIndividualId: async () =>
         (await this.individualReader.getSnapshot()).state.identity.individualId,
+      ...(this.webExplorerService === undefined
+        ? {}
+        : { webExplorerService: this.webExplorerService }),
     };
 
     let resultRecord: LifeActivityRecord;
@@ -542,6 +607,39 @@ export class LifeEngineService {
             if (this.activeActivityMeta !== null) {
               this.activeActivityMeta.bookPath = bookPath;
               this.activeActivityMeta.charOffset = charOffset;
+            }
+          },
+        });
+      } else if (chosen.kind === "read_web") {
+        const rawTarget = chosen.targetId ?? "";
+        const targetKind: "feed" | "page" = rawTarget.startsWith("feed:")
+          ? "feed"
+          : "page";
+        const targetUrl = rawTarget.startsWith("feed:")
+          ? rawTarget.slice("feed:".length)
+          : rawTarget.startsWith("page:")
+            ? rawTarget.slice("page:".length)
+            : rawTarget;
+        this.lastWebTargetAttemptAt.set(
+          `${targetKind}:${targetUrl}`,
+          Date.parse(phase1.nowIso),
+        );
+        if (this.activeActivityMeta !== null) {
+          this.activeActivityMeta.webTarget = `${targetKind}:${targetUrl}`;
+        }
+        executed = await executeReadWebActivity(activityDeps, {
+          activityId,
+          startedAt: phase1.nowIso,
+          endedAt: () => this.now(),
+          reason: decision.reason,
+          targetKind,
+          targetUrl,
+          progressList,
+          goals,
+          signal: controller.signal,
+          onCheckpoint: async (currentArticleUrl) => {
+            if (this.activeActivityMeta !== null) {
+              this.activeActivityMeta.webTarget = currentArticleUrl;
             }
           },
         });
@@ -950,7 +1048,8 @@ export class LifeEngineService {
               ? {}
               : { charOffset: meta.charOffset }),
           }),
-      note,
+      note:
+        meta?.webTarget !== undefined ? `${note}（网页目标：${meta.webTarget}）` : note,
     };
 
     try {

@@ -105,6 +105,7 @@ export interface ExpressionStatusSnapshot {
 /** 活动类型对应的桌宠短标签。 */
 const ACTIVITY_LABELS: Readonly<Record<LifeActivityKind, string>> = {
   read_book: "专心看书",
+  read_web: "浏览网页",
   write_note: "写点笔记",
   write_diary: "写点日记",
   organize_memory: "整理思绪",

@@ -730,6 +730,7 @@ export function createRuntime(
     memory,
     insightSource: tooling.insightSource,
     activityCollector: tooling.activityCollector,
+    webExplorerService,
     options,
     now,
   });
@@ -1117,6 +1118,7 @@ function assembleCompanionSystem(input: {
   readonly memory: ReturnType<typeof assembleMemorySystem>;
   readonly insightSource: InsightSource;
   readonly activityCollector: ActivityCollector;
+  readonly webExplorerService: WebExplorerService;
   readonly options: CreateRuntimeOptions;
   readonly now: (() => string) | undefined;
 }) {
@@ -1137,6 +1139,7 @@ function assembleCompanionSystem(input: {
     memory,
     insightSource,
     activityCollector,
+    webExplorerService,
     options,
     now,
   } = input;
@@ -1273,6 +1276,7 @@ function assembleCompanionSystem(input: {
       individualReader: individualService,
       executionControl: executionControlService,
       proactiveDelivery,
+      webExplorerService,
       onStateChanged: (state) => {
         expressionRouter.syncLifeStateToPet(state, {
           paused: executionControlService.isPaused(),

@@ -177,6 +177,7 @@ export const NEED_HOURLY_GROWTH: Readonly<Record<NeedKey, number>> = {
 /** 首期 4 类真实闭环活动（写笔记与写日记共用创作闭环）。 */
 export const LIFE_ACTIVITY_KINDS = [
   "read_book",
+  "read_web",
   "write_note",
   "write_diary",
   "organize_memory",
@@ -189,6 +190,7 @@ export type LifeActivityKind = (typeof LIFE_ACTIVITY_KINDS)[number];
 /** 活动类型中文标签。 */
 export const LIFE_ACTIVITY_LABELS: Readonly<Record<LifeActivityKind, string>> = {
   read_book: "阅读本地书籍",
+  read_web: "网页与订阅阅读",
   write_note: "写思考笔记",
   write_diary: "写个人日记",
   organize_memory: "整理记忆",
@@ -396,7 +398,17 @@ export interface LifeSettings {
   readonly dndStartHour: number;
   /** 免打扰结束小时（本地 0–23）。 */
   readonly dndEndHour: number;
+  /** 是否开启自主网页/RSS 订阅阅读（默认 false，向后兼容旧版 settings.json）。 */
+  readonly webExploreEnabled?: boolean;
+  /** 自主探索 RSS / Atom 订阅源 URL 列表（最多 20 条，仅 http/https 且禁内嵌凭据）。 */
+  readonly webFeedUrls?: readonly string[];
+  /** 自主探索待读网页 URL 列表（最多 30 条，仅 http/https 且禁内嵌凭据）。 */
+  readonly webBookmarkUrls?: readonly string[];
 }
+
+/** 自主探索订阅源与待读网页上限。 */
+export const MAX_WEB_FEED_URLS = 20;
+export const MAX_WEB_BOOKMARK_URLS = 30;
 
 /** 增量更新 LifeSettings 的输入。 */
 export type UpdateLifeSettingsInput = Partial<
@@ -411,7 +423,7 @@ export interface ActivityOutcomeEffect {
   readonly createdGoal?: boolean;
 }
 
-/** 默认 LifeSettings：默认开启本地演化与限频闭环，分享 4h 冷却 / 每日 ≤ 3 / 23:00–08:00 免打扰。 */
+/** 默认 LifeSettings：默认开启本地演化与限频闭环，分享 4h 冷却 / 每日 ≤ 3 / 23:00–08:00 免打扰；网页自主探索默认关闭。 */
 export function createDefaultLifeSettings(): LifeSettings {
   return {
     schemaVersion: LIFE_SCHEMA_VERSION,
@@ -424,6 +436,9 @@ export function createDefaultLifeSettings(): LifeSettings {
     maxSharesPerDay: 3,
     dndStartHour: 23,
     dndEndHour: 8,
+    webExploreEnabled: false,
+    webFeedUrls: [],
+    webBookmarkUrls: [],
   };
 }
 
@@ -432,6 +447,21 @@ export function mergeLifeSettings(
   current: LifeSettings,
   patch: UpdateLifeSettingsInput,
 ): LifeSettings {
+  const nextWebExploreEnabled =
+    patch.webExploreEnabled ?? current.webExploreEnabled;
+  const nextWebFeedUrls =
+    patch.webFeedUrls !== undefined
+      ? normalizeWebUrlList(patch.webFeedUrls)
+      : current.webFeedUrls !== undefined
+        ? normalizeWebUrlList(current.webFeedUrls)
+        : undefined;
+  const nextWebBookmarkUrls =
+    patch.webBookmarkUrls !== undefined
+      ? normalizeWebUrlList(patch.webBookmarkUrls)
+      : current.webBookmarkUrls !== undefined
+        ? normalizeWebUrlList(current.webBookmarkUrls)
+        : undefined;
+
   const next: LifeSettings = {
     schemaVersion: LIFE_SCHEMA_VERSION,
     enabled: patch.enabled ?? current.enabled,
@@ -444,12 +474,19 @@ export function mergeLifeSettings(
     maxSharesPerDay: patch.maxSharesPerDay ?? current.maxSharesPerDay,
     dndStartHour: patch.dndStartHour ?? current.dndStartHour,
     dndEndHour: patch.dndEndHour ?? current.dndEndHour,
+    ...(nextWebExploreEnabled === undefined
+      ? {}
+      : { webExploreEnabled: nextWebExploreEnabled }),
+    ...(nextWebFeedUrls === undefined ? {} : { webFeedUrls: nextWebFeedUrls }),
+    ...(nextWebBookmarkUrls === undefined
+      ? {}
+      : { webBookmarkUrls: nextWebBookmarkUrls }),
   };
 
   if (!isLifeSettings(next)) {
     throw new LifeDomainError(
       "INVALID_SETTINGS",
-      "生活引擎配置参数超出合法范围（时间间隔需为正整数，免打扰小时需在 0–23 之间）。",
+      "生活引擎配置参数超出合法范围（时间间隔需为正整数，免打扰小时需在 0–23 之间，网页与订阅源须为无内嵌凭据的 http/https 地址且不超过数量上限）。",
     );
   }
   return next;
@@ -675,6 +712,15 @@ export function applyActivityOutcomeToState(
       needDelta.autonomy = -0.1;
       needDelta.rest = 0.06;
       stimuli.curiosity = effect.createdGoal ? 0.16 : 0.08;
+      stimuli.satisfaction = 0.14;
+      break;
+    case "read_web":
+      energyDelta = -0.08;
+      needDelta.curiosity = -0.34;
+      needDelta.novelty = -0.28;
+      needDelta.autonomy = -0.1;
+      needDelta.rest = 0.06;
+      stimuli.curiosity = effect.createdGoal ? 0.16 : 0.1;
       stimuli.satisfaction = 0.14;
       break;
     case "write_note":
@@ -1013,9 +1059,18 @@ export function isLifeState(value: unknown): value is LifeState {
   );
 }
 
-/** 校验 LifeSettings 结构完整性。 */
+/** 校验 LifeSettings 结构完整性（兼容旧版缺少网页探索字段的配置）。 */
 export function isLifeSettings(value: unknown): value is LifeSettings {
   if (!isRecord(value)) return false;
+  const webEnabledOk =
+    value.webExploreEnabled === undefined ||
+    typeof value.webExploreEnabled === "boolean";
+  const webFeedsOk =
+    value.webFeedUrls === undefined ||
+    isValidWebUrlList(value.webFeedUrls, MAX_WEB_FEED_URLS);
+  const webBookmarksOk =
+    value.webBookmarkUrls === undefined ||
+    isValidWebUrlList(value.webBookmarkUrls, MAX_WEB_BOOKMARK_URLS);
   return (
     value.schemaVersion === LIFE_SCHEMA_VERSION &&
     typeof value.enabled === "boolean" &&
@@ -1031,8 +1086,60 @@ export function isLifeSettings(value: unknown): value is LifeSettings {
     value.maxSharesPerDay >= 0 &&
     value.maxSharesPerDay <= 20 &&
     isHour(value.dndStartHour) &&
-    isHour(value.dndEndHour)
+    isHour(value.dndEndHour) &&
+    webEnabledOk &&
+    webFeedsOk &&
+    webBookmarksOk
   );
+}
+
+/** 校验单个网页或订阅源 URL（仅允许无内嵌凭据的 http/https 绝对 URL）。 */
+export function isSafeLifeWebUrl(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return false;
+  }
+  return parsed.username === "" && parsed.password === "";
+}
+
+function isValidWebUrlList(value: unknown, maxCount: number): boolean {
+  if (!Array.isArray(value) || value.length > maxCount) {
+    return false;
+  }
+  return value.every((item) => isSafeLifeWebUrl(item));
+}
+
+function normalizeWebUrlList(raw: readonly string[]): readonly string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      throw new LifeDomainError(
+        "INVALID_SETTINGS",
+        "网页与订阅源列表中的每一项必须是字符串。",
+      );
+    }
+    const trimmed = item.trim();
+    if (!trimmed) {
+      throw new LifeDomainError(
+        "INVALID_SETTINGS",
+        "网页与订阅源列表不允许包含空字符串。",
+      );
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+  }
+  return result;
 }
 
 /** 校验 LifeGoal 结构完整性。 */

@@ -1208,4 +1208,40 @@ describe("createWebConsoleService", () => {
       expect(tauriLib).toContain(`"${method}"`);
     }
   });
+
+  it("life.settings.update 支持网页自主探索配置并拒绝非法 URL", async () => {
+    const dataDir = makeDataDir();
+    const { runtime } = fakeRuntime(dataDir);
+    const lifeEngine = new LifeEngineService({
+      lifeStore: new FileLifeStore({ dataDir }),
+      homeSpace: new FileHomeSpace({ dataDir }),
+      cognitionGateway: {
+        runLocal: (_level: string, fn: () => unknown) => fn(),
+      } as never,
+      experienceService: {} as never,
+      memoryService: { list: async () => [] },
+      individualReader: runtime.individualService,
+    });
+    (runtime as { lifeEngine: LifeEngineService }).lifeEngine = lifeEngine;
+    const service = createWebConsoleService(runtime);
+
+    const updated = (await service.handle("life.settings.update", {
+      webExploreEnabled: true,
+      webFeedUrls: ["https://example.com/rss.xml"],
+      webBookmarkUrls: ["https://docs.example/intro"],
+    })) as {
+      webExploreEnabled?: boolean;
+      webFeedUrls?: readonly string[];
+      webBookmarkUrls?: readonly string[];
+    };
+    expect(updated.webExploreEnabled).toBe(true);
+    expect(updated.webFeedUrls).toEqual(["https://example.com/rss.xml"]);
+    expect(updated.webBookmarkUrls).toEqual(["https://docs.example/intro"]);
+
+    await expect(
+      service.handle("life.settings.update", {
+        webFeedUrls: ["http://user:pw@example.com/rss.xml"],
+      }),
+    ).rejects.toThrow("生活引擎配置参数超出合法范围");
+  });
 });

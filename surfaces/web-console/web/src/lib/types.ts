@@ -1577,7 +1577,7 @@ export type NeedKey =
   | "rest";
 
 /** 首期自主活动类别。 */
-export type LifeActivityKind = "read_book" | "write_note" | "write_diary" | "organize_memory" | "rest";
+export type LifeActivityKind = "read_book" | "read_web" | "write_note" | "write_diary" | "organize_memory" | "rest";
 
 /** 活动结果状态。 */
 export type LifeActivityStatus = "completed" | "interrupted" | "skipped" | "failed";

@@ -344,6 +344,20 @@ export function createWebConsoleService(
           ...(typeof object.dndEndHour === "number"
             ? { dndEndHour: object.dndEndHour }
             : {}),
+          ...(typeof object.webExploreEnabled === "boolean"
+            ? { webExploreEnabled: object.webExploreEnabled }
+            : {}),
+          ...(object.webFeedUrls !== undefined
+            ? { webFeedUrls: readStringArrayField(object.webFeedUrls, "webFeedUrls") }
+            : {}),
+          ...(object.webBookmarkUrls !== undefined
+            ? {
+                webBookmarkUrls: readStringArrayField(
+                  object.webBookmarkUrls,
+                  "webBookmarkUrls",
+                ),
+              }
+            : {}),
         });
       }
       case "life.tick": {
@@ -1549,6 +1563,17 @@ function readOptionalBooleanField(
   const value = payload[field];
   if (typeof value !== "boolean") {
     throw new Error(`${field} 必须是布尔值`);
+  }
+  return value;
+}
+
+/** 校验并读取字符串数组字段。 */
+function readStringArrayField(
+  value: unknown,
+  field: string,
+): readonly string[] {
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
+    throw new Error(`${field} 必须是字符串数组`);
   }
   return value;
 }

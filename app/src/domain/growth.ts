@@ -701,7 +701,9 @@ export function deriveMonthlyPersonalityProposal(input: {
     return null;
   }
 
-  const readCount = completed.filter((a) => a.kind === "read_book").length;
+  const readCount = completed.filter(
+    (a) => a.kind === "read_book" || a.kind === "read_web",
+  ).length;
   const noteCount = completed.filter(
     (a) => a.kind === "write_note" || a.kind === "write_diary",
   ).length;
@@ -717,7 +719,7 @@ export function deriveMonthlyPersonalityProposal(input: {
     deltas.curiosity = readCount >= 5 ? 0.02 : 0.01;
     evidenceIds.push(
       ...completed
-        .filter((a) => a.kind === "read_book")
+        .filter((a) => a.kind === "read_book" || a.kind === "read_web")
         .slice(0, 5)
         .map((a) => `life:activity:${a.id}`),
     );

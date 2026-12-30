@@ -1408,14 +1408,75 @@ async function handleLifeCommand(
       `需求：${needs}`,
       `目标数（待推进）：${snap.activeGoalsCount}；最近活动记录：${snap.recentActivitiesCount} 条`,
       `轻分享：${settings.shareEnabled ? "开启" : "关闭"}（今日 ${state.shareState.sharesToday}/${settings.maxSharesPerDay}，免打扰 ${settings.dndStartHour}:00–${settings.dndEndHour}:00）`,
+      `网页探索：${settings.webExploreEnabled ? "开启" : "关闭"}（订阅源 ${(settings.webFeedUrls ?? []).length} 个，待读网页 ${(settings.webBookmarkUrls ?? []).length} 个）`,
       ...(checkpoint
         ? [`最近检查点：${checkpoint.reason}（${checkpoint.savedAt}）— ${checkpoint.note}`]
         : []),
       "",
-      "用法：/life [status|activities|goals|home|on|off|tick]",
+      "用法：/life [status|activities|goals|home|on|off|tick|web]",
     ];
     write(lines.join("\n") + "\n");
     return;
+  }
+
+  if (sub === "web") {
+    const parts = rest.split(/\s+/u).slice(1);
+    const action = parts[0] ?? "list";
+    const targetUrl = parts[1]?.trim();
+    const settings = (await engine.getSnapshot()).settings;
+    const feeds = settings.webFeedUrls ?? [];
+    const bookmarks = settings.webBookmarkUrls ?? [];
+
+    if (action === "list") {
+      const lines = [
+        `网页自主探索：${settings.webExploreEnabled ? "开启" : "关闭"}`,
+        `订阅源（${feeds.length}）：${feeds.length > 0 ? `\n${feeds.map((u) => `  - ${u}`).join("\n")}` : "无"}`,
+        `待读网页（${bookmarks.length}）：${bookmarks.length > 0 ? `\n${bookmarks.map((u) => `  - ${u}`).join("\n")}` : "无"}`,
+      ];
+      write(`${lines.join("\n")}\n`);
+      return;
+    }
+    if (action === "on") {
+      await engine.updateSettings({ webExploreEnabled: true });
+      write("已开启自主网页与订阅阅读探索。\n");
+      return;
+    }
+    if (action === "off") {
+      await engine.updateSettings({ webExploreEnabled: false });
+      write("已关闭自主网页与订阅阅读探索。\n");
+      return;
+    }
+    if (action === "add-feed") {
+      if (!targetUrl) throw new Error("用法：/life web add-feed <url>");
+      await engine.updateSettings({ webFeedUrls: [...feeds, targetUrl] });
+      write(`已添加订阅源：${targetUrl}\n`);
+      return;
+    }
+    if (action === "remove-feed") {
+      if (!targetUrl) throw new Error("用法：/life web remove-feed <url>");
+      await engine.updateSettings({
+        webFeedUrls: feeds.filter((u) => u !== targetUrl),
+      });
+      write(`已移除订阅源：${targetUrl}\n`);
+      return;
+    }
+    if (action === "add-page") {
+      if (!targetUrl) throw new Error("用法：/life web add-page <url>");
+      await engine.updateSettings({ webBookmarkUrls: [...bookmarks, targetUrl] });
+      write(`已添加待读网页：${targetUrl}\n`);
+      return;
+    }
+    if (action === "remove-page") {
+      if (!targetUrl) throw new Error("用法：/life web remove-page <url>");
+      await engine.updateSettings({
+        webBookmarkUrls: bookmarks.filter((u) => u !== targetUrl),
+      });
+      write(`已移除待读网页：${targetUrl}\n`);
+      return;
+    }
+    throw new Error(
+      "用法：/life web [list|on|off|add-feed <url>|remove-feed <url>|add-page <url>|remove-page <url>]",
+    );
   }
 
   if (sub === "activities") {
@@ -1486,7 +1547,7 @@ async function handleLifeCommand(
     return;
   }
 
-  throw new Error("用法：/life [status|activities|goals|home|on|off|tick]");
+  throw new Error("用法：/life [status|activities|goals|home|on|off|tick|web]");
 }
 
 /** /growth：查看成长与反思进度（兴趣、长期目标、作品、实证技能、周期反思）。 */

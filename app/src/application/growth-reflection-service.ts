@@ -855,6 +855,9 @@ function extractTopicsFromActivity(activity: LifeActivityRecord): readonly strin
     case "read_book":
       topics.push("阅读");
       break;
+    case "read_web":
+      topics.push("网页阅读");
+      break;
     case "write_note":
       topics.push("思考写作");
       break;
@@ -876,6 +879,8 @@ function mapActivityToSkill(
   switch (activity.kind) {
     case "read_book":
       return { name: "本地阅读与摘录", category: "reading" };
+    case "read_web":
+      return { name: "网页与订阅阅读", category: "reading" };
     case "write_note":
       return { name: "本地笔记与思考写作", category: "writing" };
     case "write_diary":
