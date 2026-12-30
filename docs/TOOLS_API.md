@@ -12,6 +12,8 @@
 - `tools/software-scanner/`：进程型 + 类式库 API，`new SoftwareScanner()` 提供 `scan()`；扫描盘通过 `scan({ drives: ["C:", "D:"] })` 显式传入，默认系统盘；默认只返回可调用软件，`scan({ includeUncallable: true })` 追加目录内的不可调用条目，`scan({ includeAll: true })` 再追加注册表里未收录的其他已安装程序。
 - `tools/task-analyzer/`：进程型 + 类式库 API，`new TaskAnalyzer()` 提供 `analyze()`。
 - `tools/host-actions/`：进程型 + 类式库 API，`new HostActionExecutor()` 执行结构化的 `app.launch` / `browser.open` 等宿主机动作。
+- `tools/dialog-evaluator/`：进程型 + 类式库 API，`new DialogEvaluator()` 提供场景校验、断言评估（延续 `EVAL-001~004`）、报告对比与超时/取消控制；CLI 支持 `validate` / `run` / `compare`（全部路径必须绝对路径，输出 `schemaVersion: 1`）。
+- `tools/retrieval-evaluator/`：进程型 + 类式库 API，`new RetrievalEvaluator()` 提供 Recall@K、Precision@K、NDCG@K、MRR、违禁召回、延迟分位统计与多策略/报告对比（直接接入宿主真实检索器避免算法漂移）；CLI 支持 `validate` / `run` / `compare`。
 
 - `tools/butler/`：库型，`new Butler({ collector, dataDir })`；同时保留独立 CLI（`./entry`）。
 - `tools/behavior-collector/`：.NET 进程型，命令行与控制管道是调用方 API；不适用 Node 包的双入口约定。作为 Kotana 工具集成时必须由宿主显式传入 `--data-dir`；程序级默认实例仅用于独立调试或人工直接启动。

@@ -1,0 +1,25 @@
+{
+  "name": "retrieval-evaluator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "通用记忆与文档检索评测工具：Recall@K、Precision@K、NDCG@K、MRR、违禁召回、延迟分位与多策略对比",
+  "exports": {
+    ".": "./src/index.ts",
+    "./entry": "./src/main.ts"
+  },
+  "bin": {
+    "retrieval-evaluator": "./src/main.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}

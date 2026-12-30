@@ -1,0 +1,25 @@
+{
+  "name": "dialog-evaluator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "通用对话、提示词与回归评测工具：固定场景校验、断言评估、结果对比与结构化报告",
+  "exports": {
+    ".": "./src/index.ts",
+    "./entry": "./src/main.ts"
+  },
+  "bin": {
+    "dialog-evaluator": "./src/main.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}

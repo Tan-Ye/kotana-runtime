@@ -14,8 +14,9 @@
  * 脚本不读写会话、记忆等运行数据，只发起真实模型请求并打印结果。
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createMemory, type MemoryType } from "persistent-memory";
 import { LocalPromptAssembler } from "../src/application/prompt-assembler.js";
@@ -655,49 +656,65 @@ function printSummary(report: RunReport): void {
   console.log("=".repeat(72));
 }
 
-/** 对比两次运行，输出场景级差异表。 */
+/** 定位独立工具 dialog-evaluator 的进程入口。 */
+function resolveDialogEvaluatorEntry(): string {
+  return fileURLToPath(
+    new URL("../../tools/dialog-evaluator/src/main.ts", import.meta.url),
+  );
+}
+
+/** 将 Kotana 15 个固定场景（含装配后的系统提示）导出为 dialog-evaluator 标准 JSON。 */
+function exportScenarios(outPath: string): void {
+  const absOut = resolve(outPath);
+  const exported = SCENARIOS.map((scenario) => ({
+    id: scenario.id,
+    title: scenario.title,
+    category: scenario.category,
+    note: scenario.note,
+    input: scenario.input,
+    systemPrompt: buildSystemPrompt(scenario),
+    ...(scenario.history === undefined ? {} : { history: scenario.history }),
+    ...(scenario.promptExpect === undefined
+      ? {}
+      : { promptExpect: scenario.promptExpect }),
+    ...(scenario.promptForbid === undefined
+      ? {}
+      : { promptForbid: scenario.promptForbid }),
+    ...(scenario.answerExpectAny === undefined
+      ? {}
+      : { answerExpectAny: scenario.answerExpectAny }),
+    ...(scenario.answerForbid === undefined
+      ? {}
+      : { answerForbid: scenario.answerForbid }),
+    metadata: {
+      companion: scenario.companion,
+      mode: scenario.mode,
+    },
+  }));
+  mkdirSync(dirname(absOut), { recursive: true });
+  writeFileSync(absOut, `${JSON.stringify(exported, null, 2)}\n`, "utf8");
+  console.log(`已导出 ${exported.length} 个标准场景至 ${absOut}`);
+}
+
+/** 委托独立工具 dialog-evaluator 对比两次评测报告（路径转为绝对路径）。 */
 function compare(beforePath: string, afterPath: string): void {
-  const before = readReport(beforePath);
-  const after = readReport(afterPath);
-  const ids = new Set([
-    ...before.results.map((item) => item.id),
-    ...after.results.map((item) => item.id),
-  ]);
-
-  console.log(`对比：${before.label} → ${after.label}`);
-  console.log(
-    "场景".padEnd(28) +
-      "改前".padEnd(12) +
-      "改后".padEnd(12) +
-      "变化",
+  const entry = resolveDialogEvaluatorEntry();
+  const result = spawnSync(
+    process.execPath,
+    [
+      entry,
+      "compare",
+      "--before",
+      resolve(beforePath),
+      "--after",
+      resolve(afterPath),
+    ],
+    { encoding: "utf8" },
   );
-  console.log("-".repeat(72));
-
-  for (const id of ids) {
-    const left = before.results.find((item) => item.id === id);
-    const right = after.results.find((item) => item.id === id);
-    const leftLabel = statusLabel(left);
-    const rightLabel = statusLabel(right);
-
-    console.log(
-      (left?.title ?? id).padEnd(28) +
-        leftLabel.padEnd(12) +
-        rightLabel.padEnd(12) +
-        changeLabel(leftLabel, rightLabel),
-    );
+  if (result.status !== 0) {
+    throw new Error((result.stderr || result.stdout || "对比工具执行失败").trim());
   }
-
-  const beforeStats = computeSummaryStats(before.results);
-  const afterStats = computeSummaryStats(after.results);
-
-  console.log("-".repeat(72));
-  console.log(
-    `提示词通过：${beforeStats.promptPassed}/${beforeStats.promptChecked} → ${afterStats.promptPassed}/${afterStats.promptChecked}`,
-  );
-  console.log(
-    `回答通过：${beforeStats.answerPassed}/${beforeStats.answerChecked} → ${afterStats.answerPassed}/${afterStats.answerChecked}`,
-  );
-  console.log(`调用错误：${beforeStats.errors} → ${afterStats.errors}`);
+  process.stdout.write(result.stdout);
 }
 
 /** 读取并校验结果文件。 */
@@ -747,8 +764,18 @@ function isDirectExecution(): boolean {
 }
 
 if (isDirectExecution()) {
+  const exportPath = readFlag("--export-scenarios");
   const compareBefore = readFlag("--compare");
-  if (compareBefore) {
+  if (exportPath) {
+    try {
+      exportScenarios(exportPath);
+    } catch (error) {
+      console.error(
+        `导出失败：${error instanceof Error ? error.message : String(error)}`,
+      );
+      process.exitCode = 1;
+    }
+  } else if (compareBefore) {
     const afterPath = process.argv[process.argv.indexOf("--compare") + 2];
     if (!afterPath || afterPath.startsWith("--")) {
       console.error("用法：--compare before.json after.json");

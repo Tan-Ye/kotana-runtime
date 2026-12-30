@@ -9,7 +9,9 @@ packages:
   - packages/watch-dispatch
   - tools/agent-scanner
   - tools/butler
+  - tools/dialog-evaluator
   - tools/host-actions
+  - tools/retrieval-evaluator
   - tools/software-scanner
   - tools/task-analyzer
   - surfaces/qq-channel
