@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  annotateMessageMetadata,
   appendMessage,
   createSession,
   isCompanionSession,
@@ -7,7 +8,12 @@ import {
   type Session,
   type SessionSummary,
 } from "../domain/session.js";
-import { createMessage, type Message, type MessageOrigin } from "../domain/message.js";
+import {
+  createMessage,
+  type Message,
+  type MessageOrigin,
+  type MessageTurnOutcome,
+} from "../domain/message.js";
 import {
   createRunLogEvent,
   type CreateRunLogEventInput,
@@ -274,6 +280,7 @@ export class RuntimeService {
 
     const runId = randomUUID();
     let session: Session | undefined;
+    let userMessageId: string | undefined;
     let succeeded = false;
 
     try {
@@ -284,8 +291,12 @@ export class RuntimeService {
         onSessionLoaded: (loaded) => {
           session = loaded;
         },
+        onUserMessagePersisted: (id) => {
+          userMessageId = id;
+        },
       });
       session = prepared.session;
+      userMessageId = prepared.userMessageId;
 
       const response = await this.options.provider.complete({
         messages: prepared.window.messages,
@@ -319,11 +330,20 @@ export class RuntimeService {
       succeeded = true;
       return finalized;
     } catch (error) {
+      const errorText = getErrorMessage(error);
+      if (session && userMessageId) {
+        await this.recordTurnOutcome(session.id, userMessageId, {
+          runId,
+          status: "failed",
+          recordedAt: this.now(),
+          error: errorText,
+        });
+      }
       await this.appendLog(runId, {
         eventType: "run.failed",
         level: "error",
         ...(session ? { sessionId: session.id } : {}),
-        payload: { error: getErrorMessage(error) },
+        payload: { error: errorText },
       });
       throw error;
     } finally {
@@ -357,6 +377,7 @@ export class RuntimeService {
 
     const runId = randomUUID();
     let session: Session | undefined;
+    let userMessageId: string | undefined;
     let terminalLogged = false;
     let streamedTextLength = 0;
     let succeeded = false;
@@ -370,8 +391,12 @@ export class RuntimeService {
         onSessionLoaded: (loaded) => {
           session = loaded;
         },
+        onUserMessagePersisted: (id) => {
+          userMessageId = id;
+        },
       });
       session = prepared.session;
+      userMessageId = prepared.userMessageId;
 
       let response: ProviderResponse | undefined;
       for await (const event of this.options.provider.stream({
@@ -431,12 +456,22 @@ export class RuntimeService {
       terminalLogged = true;
 
       if (cancelled) {
+        const reason = input.signal?.aborted ? "signal" : "provider_abort";
+        if (session && userMessageId) {
+          await this.recordTurnOutcome(session.id, userMessageId, {
+            runId,
+            status: "cancelled",
+            reason,
+            partialTextLength: streamedTextLength,
+            recordedAt: this.now(),
+          });
+        }
         await this.appendLog(runId, {
           eventType: "run.cancelled",
           level: "info",
           ...(session ? { sessionId: session.id } : {}),
           payload: {
-            reason: input.signal?.aborted ? "signal" : "provider_abort",
+            reason,
             streaming: true,
             partialTextLength: streamedTextLength,
             ...(session ? { messageCount: session.messages.length } : {}),
@@ -447,12 +482,22 @@ export class RuntimeService {
           : new RuntimeCancellationError({ cause: error });
       }
 
+      const errorText = getErrorMessage(error);
+      if (session && userMessageId) {
+        await this.recordTurnOutcome(session.id, userMessageId, {
+          runId,
+          status: "failed",
+          partialTextLength: streamedTextLength,
+          error: errorText,
+          recordedAt: this.now(),
+        });
+      }
       await this.appendLog(runId, {
         eventType: "run.failed",
         level: "error",
         ...(session ? { sessionId: session.id } : {}),
         payload: {
-          error: getErrorMessage(error),
+          error: errorText,
           streaming: true,
           partialTextLength: streamedTextLength,
           ...(session ? { messageCount: session.messages.length } : {}),
@@ -463,6 +508,15 @@ export class RuntimeService {
       // 调用方提前关闭异步迭代器时没有异常可捕获，也要留下可审计的取消记录。
       if (!terminalLogged) {
         terminalLogged = true;
+        if (session && userMessageId) {
+          await this.recordTurnOutcome(session.id, userMessageId, {
+            runId,
+            status: "cancelled",
+            reason: "consumer_closed",
+            partialTextLength: streamedTextLength,
+            recordedAt: this.now(),
+          });
+        }
         await this.appendLog(runId, {
           eventType: "run.cancelled",
           level: "info",
@@ -491,14 +545,23 @@ export class RuntimeService {
     readonly streaming: boolean;
     readonly checkCancellation?: boolean;
     readonly onSessionLoaded?: (session: Session) => void;
+    readonly onUserMessagePersisted?: (messageId: string) => void;
   }): Promise<{
     readonly session: Session;
+    readonly userMessageId: string;
     readonly runtimeState: RuntimeState | undefined;
     readonly memoryResults: readonly Memory[];
     readonly window: ReturnType<RuntimeService["buildConversationWindow"]>;
     readonly systemPrompt: string | undefined;
   }> {
-    const { runId, input, streaming, checkCancellation, onSessionLoaded } = params;
+    const {
+      runId,
+      input,
+      streaming,
+      checkCancellation,
+      onSessionLoaded,
+      onUserMessagePersisted,
+    } = params;
     await this.options.lifeObserver?.onUserInteractionStart?.();
     await this.appendLog(runId, {
       eventType: "run.started",
@@ -534,17 +597,19 @@ export class RuntimeService {
       });
     }
 
+    const userMessage = createMessage({
+      role: "user",
+      content: input.content,
+      ...(input.origin ? { metadata: { origin: input.origin } } : {}),
+      createdAt: this.now(),
+    });
     session = await this.appendMessageToSession(
       session.id,
-      createMessage({
-        role: "user",
-        content: input.content,
-        ...(input.origin ? { metadata: { origin: input.origin } } : {}),
-        createdAt: this.now(),
-      }),
+      userMessage,
       this.now(),
     );
     onSessionLoaded?.(session);
+    onUserMessagePersisted?.(userMessage.id);
     await this.appendMessageLog(runId, session, "user");
     // 在请求 Provider 之前收缩上下文：摘要覆盖更早的消息，窗口只保留最近一批。
     session = await this.summarizeSession(session, runId);
@@ -576,7 +641,14 @@ export class RuntimeService {
       input.personId,
     );
 
-    return { session, runtimeState, memoryResults, window, systemPrompt };
+    return {
+      session,
+      userMessageId: userMessage.id,
+      runtimeState,
+      memoryResults,
+      window,
+      systemPrompt,
+    };
   }
 
   /**
@@ -785,6 +857,46 @@ export class RuntimeService {
       }
     });
     return current;
+  }
+
+  /**
+   * 向已落盘的 user 消息回写取消/失败终态元数据（KRT-208），不伪造 assistant 回复。
+   * 任何存储异常都被捕获，避免掩盖原始取消或失败原因。
+   */
+  private async recordTurnOutcome(
+    sessionId: string,
+    userMessageId: string,
+    outcome: MessageTurnOutcome,
+  ): Promise<void> {
+    try {
+      if (this.options.sessionService) {
+        await this.options.sessionService.annotateMessageMetadata(
+          sessionId,
+          userMessageId,
+          { turnOutcome: outcome },
+          outcome.recordedAt,
+        );
+        return;
+      }
+
+      await this.runFallbackSerialized(sessionId, async () => {
+        const latest = await this.options.sessionStore.get(sessionId);
+        if (!latest || latest.status !== "active") {
+          return;
+        }
+        const next = annotateMessageMetadata(
+          latest,
+          userMessageId,
+          { turnOutcome: outcome },
+          outcome.recordedAt,
+        );
+        if (next !== latest) {
+          await this.options.sessionStore.save(next);
+        }
+      });
+    } catch {
+      // 回写终态元数据失败不能覆盖原始取消/失败异常。
+    }
   }
 
   /** 按 sessionId 重读最新快照后追加消息，避免跨 await 的旧快照覆盖与状态冲突。 */

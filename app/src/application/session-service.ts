@@ -1,11 +1,14 @@
 import {
   COMPANION_SESSION_ID,
   COMPANION_SESSION_TITLE,
+  annotateMessageMetadata as annotateMessageMetadataDomain,
   appendMessage as appendMessageDomain,
   closeSession as closeSessionDomain,
   createCompanionSession,
   createSession as createSessionDomain,
   isCompanionSession,
+  isExternalContactSessionId,
+  isOwnerCompanionSession,
   withSessionSummary,
   type CreateSessionInput,
   type Session,
@@ -23,6 +26,8 @@ export interface SessionServiceOptions {
   readonly activeSessionStore: ActiveSessionStore;
   /** 当前时间函数，测试时可以注入固定时间。 */
   readonly now?: () => string;
+  /** 可选诊断告警回调（例如检测到多份旧主伴侣会话时输出提醒）。 */
+  readonly onWarning?: (message: string) => void;
 }
 
 /** 会话变更事件载荷。 */
@@ -73,6 +78,16 @@ export class SessionService {
 
   /** 创建并持久化一个 active 会话。 */
   async create(input: CreateSessionInput = {}): Promise<Session> {
+    const requestedId = input.id?.trim();
+    if (
+      input.kind === "companion" &&
+      !(requestedId && isExternalContactSessionId(requestedId))
+    ) {
+      throw new Error(
+        "主长期聊天会话唯一，请通过 getOrCreateCompanion() 获取，不要重复创建 companion 会话。",
+      );
+    }
+
     const session = createSessionDomain({
       ...input,
       createdAt: input.createdAt ?? this.now(),
@@ -128,13 +143,24 @@ export class SessionService {
       return direct;
     }
 
-    // 固定 ID 不存在时才扫描列表，兼容迁移早期非固定 ID 的伴侣会话；不删除旧文件。
+    // 固定 ID 不存在时才扫描列表，兼容迁移早期非固定 ID 的主伴侣会话；
+    // 严格排除外部联系人隔离会话（person-chat:*），且不删除任何旧文件。
     const sessions = await this.options.sessionStore.list();
-    const legacy = sessions.find((session) => isCompanionSession(session));
+    const legacyCandidates = sessions
+      .filter((session) => isOwnerCompanionSession(session))
+      .sort(compareLegacyCompanionCandidates);
+    const legacy = legacyCandidates[0];
 
     if (legacy !== undefined) {
       if (legacy.status === "closed") {
         throw new Error("长期聊天会话已关闭，无法继续使用");
+      }
+
+      const duplicateIds = legacyCandidates.slice(1).map((item) => item.id);
+      if (duplicateIds.length > 0) {
+        this.options.onWarning?.(
+          `检测到多份旧主长期聊天会话（共 ${legacyCandidates.length} 份），已选择 ${legacy.id} 迁移，其余旧会话保留原文件未删除：${duplicateIds.join(", ")}`,
+        );
       }
 
       const migrated: Session = {
@@ -149,6 +175,9 @@ export class SessionService {
         metadata: {
           ...(legacy.metadata ?? {}),
           migratedFromSessionId: legacy.id,
+          ...(duplicateIds.length > 0
+            ? { duplicateCompanionSessionIds: duplicateIds }
+            : {}),
         },
       };
 
@@ -275,6 +304,44 @@ export class SessionService {
   }
 
   /**
+   * 按 sessionId 串行合并指定消息的轻量元数据（KRT-208）。
+   *
+   * 会话不存在、已关闭或目标消息不存在时返回 null，绝不覆写 closed 状态。
+   */
+  async annotateMessageMetadata(
+    sessionId: string,
+    messageId: string,
+    metadataPatch: Readonly<Record<string, unknown>>,
+    updatedAt?: string,
+  ): Promise<Session | null> {
+    const normalizedId = sessionId.trim();
+    if (!normalizedId || !messageId.trim()) {
+      return null;
+    }
+
+    return this.runSerialized(normalizedId, async () => {
+      const session = await this.options.sessionStore.get(normalizedId);
+      if (!session || session.status !== "active") {
+        return null;
+      }
+
+      const next = annotateMessageMetadataDomain(
+        session,
+        messageId,
+        metadataPatch,
+        updatedAt ?? this.now(),
+      );
+      if (next === session) {
+        return null;
+      }
+
+      await this.options.sessionStore.save(next);
+      this.emitChange({ sessionId: next.id });
+      return next;
+    });
+  }
+
+  /**
    * 按 sessionId 串行更新会话摘要。
    *
    * 仅基于最新快照替换 summary，保留摘要生成期间并发追加的消息；
@@ -348,4 +415,31 @@ export class SessionService {
   private now(): string {
     return (this.options.now ?? (() => new Date().toISOString()))();
   }
+}
+
+/**
+ * 确定性排序多份旧主长期聊天会话候选（KRT-209）：
+ * active 优先 → updatedAt 降序 → messages.length 降序 → id 字典序升序。
+ */
+function compareLegacyCompanionCandidates(left: Session, right: Session): number {
+  const leftActive = left.status === "active" ? 0 : 1;
+  const rightActive = right.status === "active" ? 0 : 1;
+  if (leftActive !== rightActive) {
+    return leftActive - rightActive;
+  }
+
+  const leftUpdated = Date.parse(left.updatedAt);
+  const rightUpdated = Date.parse(right.updatedAt);
+  if (!Number.isNaN(leftUpdated) && !Number.isNaN(rightUpdated) && leftUpdated !== rightUpdated) {
+    return rightUpdated - leftUpdated;
+  }
+  if (left.updatedAt !== right.updatedAt) {
+    return right.updatedAt.localeCompare(left.updatedAt);
+  }
+
+  if (left.messages.length !== right.messages.length) {
+    return right.messages.length - left.messages.length;
+  }
+
+  return left.id.localeCompare(right.id);
 }

@@ -40,6 +40,27 @@ export interface CreateMessageInput {
 }
 
 /**
+ * 回合在未生成 assistant 回复时结束的轻量结果元数据（KRT-208）。
+ *
+ * 挂在对应 user 消息的 `metadata.turnOutcome` 下，避免取消或失败后
+ * 出现无上下文说明的悬挂 user 消息，且不伪造 assistant 回复。
+ */
+export interface MessageTurnOutcome {
+  /** 本轮交互的 runId，便于与运行日志关联。 */
+  readonly runId: string;
+  /** 终态类别：取消或失败。 */
+  readonly status: "cancelled" | "failed";
+  /** 记录该终态的 ISO 8601 时间戳。 */
+  readonly recordedAt: string;
+  /** 取消原因（例如 signal / provider_abort / consumer_closed）。 */
+  readonly reason?: string;
+  /** 已流式吐出但未落盘为 assistant 消息的字符数。 */
+  readonly partialTextLength?: number;
+  /** 失败时的可读错误说明。 */
+  readonly error?: string;
+}
+
+/**
  * Kotana 内部保存的规范化消息。
  * 该结构不直接复用任何 Provider 的消息类型。
  */

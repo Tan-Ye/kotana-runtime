@@ -271,4 +271,120 @@ describe("SessionService", () => {
     expect((await service.get(standard.id))?.status).toBe("closed");
     expect((await service.get(standard.id))?.messages).toHaveLength(0);
   });
+
+  it("KRT-209：存在外部联系人 person-chat:* 会话时绝不误迁移为主伴侣会话", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-companion-contact-"));
+    tempDirs.push(dataDir);
+    const fileStore = new FileSessionStore({ dataDir });
+    const contactSession = {
+      ...createSession({
+        id: "person-chat:contact-001",
+        title: "社交：张三",
+        kind: "companion",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      }),
+      messages: [
+        createMessage({
+          id: "contact-msg-1",
+          role: "user",
+          content: "这是外部联系人的私聊消息",
+          createdAt: "2026-12-01T00:01:00.000Z",
+        }),
+      ],
+    };
+    await fileStore.create(contactSession);
+
+    const service = new SessionService({
+      sessionStore: fileStore,
+      activeSessionStore: new InMemoryActiveSessionStore(),
+      now: () => "2026-12-30T00:00:00.000Z",
+    });
+
+    const companion = await service.getOrCreateCompanion();
+    expect(companion.id).toBe(COMPANION_SESSION_ID);
+    expect(companion.messages).toHaveLength(0);
+    expect(companion.metadata?.migratedFromSessionId).toBeUndefined();
+    expect((await fileStore.get("person-chat:contact-001"))?.messages).toHaveLength(1);
+  });
+
+  it("KRT-209：多份旧主伴侣会话确定性迁移最新活跃份，告警并保留全部旧文件", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-companion-multi-"));
+    tempDirs.push(dataDir);
+    const fileStore = new FileSessionStore({ dataDir });
+    const older = {
+      ...createSession({
+        id: "legacy-older",
+        kind: "companion",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      }),
+      updatedAt: "2026-01-02T00:00:00.000Z",
+      messages: [
+        createMessage({
+          id: "old-m1",
+          role: "user",
+          content: "旧消息",
+          createdAt: "2026-01-02T00:00:00.000Z",
+        }),
+      ],
+    };
+    const newer = {
+      ...createSession({
+        id: "legacy-newer",
+        kind: "companion",
+        createdAt: "2026-02-01T00:00:00.000Z",
+      }),
+      updatedAt: "2026-02-05T00:00:00.000Z",
+      messages: [
+        createMessage({
+          id: "new-m1",
+          role: "user",
+          content: "较新主伴侣消息",
+          createdAt: "2026-02-05T00:00:00.000Z",
+        }),
+      ],
+    };
+    await fileStore.create(older);
+    await fileStore.create(newer);
+
+    const warnings: string[] = [];
+    const service = new SessionService({
+      sessionStore: fileStore,
+      activeSessionStore: new InMemoryActiveSessionStore(),
+      now: () => "2026-12-30T00:00:00.000Z",
+      onWarning: (msg) => warnings.push(msg),
+    });
+
+    const migrated = await service.getOrCreateCompanion();
+    expect(migrated.id).toBe(COMPANION_SESSION_ID);
+    expect(migrated.messages.map((m) => m.content)).toEqual(["较新主伴侣消息"]);
+    expect(migrated.metadata).toMatchObject({
+      migratedFromSessionId: "legacy-newer",
+      duplicateCompanionSessionIds: ["legacy-older"],
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("legacy-older");
+    // 全部旧文件均保留。
+    expect(await fileStore.get("legacy-older")).not.toBeNull();
+    expect(await fileStore.get("legacy-newer")).not.toBeNull();
+  });
+
+  it("KRT-209：禁止直接 create 主 companion 会话，但放行 person-chat:* 外部联系人会话", async () => {
+    const store = new InMemorySessionStore();
+    const service = createService(store);
+
+    await expect(service.create({ kind: "companion" })).rejects.toThrow(
+      "主长期聊天会话唯一",
+    );
+    await expect(
+      service.create({ id: "custom-companion-2", kind: "companion" }),
+    ).rejects.toThrow("主长期聊天会话唯一");
+
+    const contact = await service.create({
+      id: "person-chat:p1",
+      title: "社交：联系人",
+      kind: "companion",
+    });
+    expect(contact.id).toBe("person-chat:p1");
+    expect(contact.kind).toBe("companion");
+  });
 });

@@ -242,12 +242,72 @@ function isSessionDocument(value: unknown): value is SessionDocument {
 
   return (
     typeof value.session.id === "string" &&
-    (value.session.kind === undefined || value.session.kind === "standard" || value.session.kind === "companion") &&
+    value.session.id.trim().length > 0 &&
+    (value.session.title === undefined || typeof value.session.title === "string") &&
+    (value.session.kind === undefined ||
+      value.session.kind === "standard" ||
+      value.session.kind === "companion") &&
     (value.session.status === "active" || value.session.status === "closed") &&
     Array.isArray(value.session.messages) &&
+    value.session.messages.every(isValidMessageRecord) &&
     isOptionalSummary(value.session.summary) &&
+    (value.session.metadata === undefined || isRecord(value.session.metadata)) &&
     typeof value.session.createdAt === "string" &&
-    typeof value.session.updatedAt === "string"
+    value.session.createdAt.trim().length > 0 &&
+    typeof value.session.updatedAt === "string" &&
+    value.session.updatedAt.trim().length > 0
+  );
+}
+
+/** 逐项校验持久化消息记录的结构完整性（KRT-210）。 */
+function isValidMessageRecord(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+
+  const validRole =
+    value.role === "system" ||
+    value.role === "user" ||
+    value.role === "assistant" ||
+    value.role === "tool";
+
+  if (
+    typeof value.id !== "string" ||
+    value.id.trim().length === 0 ||
+    !validRole ||
+    typeof value.content !== "string" ||
+    typeof value.createdAt !== "string" ||
+    value.createdAt.trim().length === 0
+  ) {
+    return false;
+  }
+
+  if (value.toolCallId !== undefined && typeof value.toolCallId !== "string") {
+    return false;
+  }
+
+  if (value.metadata !== undefined && !isRecord(value.metadata)) {
+    return false;
+  }
+
+  if (value.toolCalls !== undefined) {
+    if (!Array.isArray(value.toolCalls) || !value.toolCalls.every(isValidToolCall)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/** 校验消息中的单个工具调用条目。 */
+function isValidToolCall(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    value.id.trim().length > 0 &&
+    typeof value.name === "string" &&
+    value.name.trim().length > 0 &&
+    isRecord(value.arguments)
   );
 }
 

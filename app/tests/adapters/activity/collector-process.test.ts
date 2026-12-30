@@ -211,4 +211,76 @@ describe("CollectorProcess", () => {
       delete process.env.KOTANA_COLLECTOR_DATA_DIR;
     }
   });
+
+  it("KRT-215：默认 detached 模式下 dispose 不发送 --quit", async () => {
+    const { run, calls } = fakeRun(() => ({ code: 0 }));
+    const collector = new CollectorProcess({ exePath: "C:/fake/collector.exe", run });
+    expect(collector.lifecycleMode).toBe("detached");
+
+    await expect(collector.dispose()).resolves.toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+
+  it("KRT-215：managed 模式下由宿主拉起后 dispose 会发送 --quit 并释放所有权", async () => {
+    let running = false;
+    const { run, calls } = fakeRun((args) => {
+      if (args[0] === "--status") {
+        return running
+          ? { code: 0, stdout: JSON.stringify({ running: true, paused: false }) }
+          : { code: 1, stderr: "BehaviorCollector 未在运行" };
+      }
+      if (args[0] === "--quit") {
+        running = false;
+        return { code: 0 };
+      }
+      return { code: 0 };
+    });
+
+    const collector = new CollectorProcess({
+      exePath: process.execPath,
+      lifecycleMode: "managed",
+      run,
+    });
+    await collector.start();
+    const disposed = await collector.dispose();
+    expect(disposed).toEqual({ ok: true, action: "stop", code: 0 });
+    expect(calls.some((args) => args[0] === "--quit")).toBe(true);
+
+    // 二次 dispose 幂等，不重复发 --quit。
+    const callsBefore = calls.length;
+    await expect(collector.dispose()).resolves.toBeUndefined();
+    expect(calls.length).toBe(callsBefore);
+  });
+
+  it("KRT-215：managed 模式下采集器原本已运行则 dispose 不误杀外部实例", async () => {
+    const { run, calls } = fakeRun(() => ({
+      code: 0,
+      stdout: JSON.stringify({ running: true, paused: false }),
+    }));
+    const collector = new CollectorProcess({
+      exePath: process.execPath,
+      lifecycleMode: "managed",
+      run,
+    });
+
+    await collector.start();
+    await expect(collector.dispose()).resolves.toBeUndefined();
+    expect(calls).toEqual([["--status"]]);
+  });
+
+  it("KRT-215：attached 模式下未运行时 start 拒绝自行拉起", async () => {
+    const { run, calls } = fakeRun(() => ({
+      code: 1,
+      stderr: "BehaviorCollector 未在运行",
+    }));
+    const collector = new CollectorProcess({
+      exePath: process.execPath,
+      lifecycleMode: "attached",
+      run,
+    });
+
+    await expect(collector.start()).rejects.toThrow("attached 模式");
+    await expect(collector.dispose()).resolves.toBeUndefined();
+    expect(calls).toEqual([["--status"]]);
+  });
 });

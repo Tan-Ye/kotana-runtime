@@ -758,6 +758,8 @@ export async function runHeadless(
     await webConsole?.dispose().catch(() => undefined);
     // 退出前收敛所有等待中的审批，避免调用方永久挂起。
     await runtime.approvalService.dispose().catch(() => undefined);
+    // 采集器生命周期收口：默认 detached 为空操作，仅 managed 且由本宿主拉起时优雅退出。
+    await runtime.activityCollector.dispose?.().catch(() => undefined);
     await runtime.lifeEngine.stop().catch(() => undefined);
     await runtime.individualService.onRuntimeStop().catch(() => undefined);
     await instanceLock.release();

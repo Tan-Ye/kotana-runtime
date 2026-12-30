@@ -133,6 +133,87 @@ describe("FileSessionStore", () => {
     );
   });
 
+  it("KRT-210：messages[] 任一项结构损坏时 get() 与 list() 均显式报错", async () => {
+    const validBase = createSession({
+      id: "valid-base",
+      createdAt: "2026-11-20T04:00:00.000Z",
+    });
+    const invalidCases: Array<{ label: string; session: Record<string, unknown> }> = [
+      {
+        label: "非法 role",
+        session: {
+          ...validBase,
+          messages: [{ id: "m1", role: "hacker", content: "hi", createdAt: "2026-11-20T04:00:00.000Z" }],
+        },
+      },
+      {
+        label: "缺少 id",
+        session: {
+          ...validBase,
+          messages: [{ role: "user", content: "hi", createdAt: "2026-11-20T04:00:00.000Z" }],
+        },
+      },
+      {
+        label: "缺少 createdAt",
+        session: {
+          ...validBase,
+          messages: [{ id: "m1", role: "user", content: "hi" }],
+        },
+      },
+      {
+        label: "非字符串 content",
+        session: {
+          ...validBase,
+          messages: [{ id: "m1", role: "user", content: 123, createdAt: "2026-11-20T04:00:00.000Z" }],
+        },
+      },
+      {
+        label: "非法 toolCalls 条目",
+        session: {
+          ...validBase,
+          messages: [
+            {
+              id: "m1",
+              role: "assistant",
+              content: "",
+              toolCalls: [{ id: "tc1", name: "run", arguments: "not-an-object" }],
+              createdAt: "2026-11-20T04:00:00.000Z",
+            },
+          ],
+        },
+      },
+      {
+        label: "非对象 metadata",
+        session: {
+          ...validBase,
+          messages: [
+            {
+              id: "m1",
+              role: "user",
+              content: "hi",
+              metadata: ["bad"],
+              createdAt: "2026-11-20T04:00:00.000Z",
+            },
+          ],
+        },
+      },
+    ];
+
+    for (const item of invalidCases) {
+      const dataDir = await createTemporaryDataDirectory();
+      const store = new FileSessionStore({ dataDir });
+      await store.list();
+      await writeFile(
+        join(dataDir, "sessions", "bad-msg.json"),
+        JSON.stringify({ schemaVersion: 1, type: "session", session: item.session }),
+        "utf8",
+      );
+
+      await expect(store.get("bad-msg"), item.label).rejects.toThrow("会话文件格式无效");
+      await expect(store.list(), item.label).rejects.toThrow("会话文件格式无效");
+    }
+  });
+
   it("使用带版本的会话文件格式", async () => {
     const dataDir = await createTemporaryDataDirectory();
     const store = new FileSessionStore({ dataDir });

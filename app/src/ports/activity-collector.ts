@@ -47,8 +47,18 @@ export interface CollectorControlResult {
   readonly error?: string;
 }
 
+/**
+ * 采集器与宿主之间的生命周期边界模式（KRT-215）：
+ * - `detached`（默认）：宿主可拉起，但退出时不停止采集器（独立托盘进程）。
+ * - `managed`：由本宿主拉起时登记所有权，宿主退出 `dispose()` 时负责优雅停止；外部已运行的实例不误杀。
+ * - `attached`：仅附着外部已运行采集器，宿主不自行拉起，退出时也不停止。
+ */
+export type CollectorLifecycleMode = "detached" | "managed" | "attached";
+
 /** 采集器控制。 */
 export interface ActivityCollector {
+  /** 当前实例使用的生命周期模式；未声明时按 detached 对待。 */
+  readonly lifecycleMode?: CollectorLifecycleMode;
   /** 拉起采集器进程；已在运行则什么都不做。 */
   start(): Promise<void>;
   /** 让采集器保存并退出。 */
@@ -59,4 +69,6 @@ export interface ActivityCollector {
   resume(): Promise<CollectorControlResult>;
   /** 读取当前状态；采集器没在运行时也能返回一份「未运行」状态。 */
   status(): Promise<CollectorStatus>;
+  /** 宿主退出时的生命周期收口（仅 managed 且由本宿主拉起时触发 stop）。 */
+  dispose?(): Promise<CollectorControlResult | void>;
 }

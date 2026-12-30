@@ -8,17 +8,22 @@ export {
   type Message,
   type MessageRole,
   type MessageToolCall,
+  type MessageTurnOutcome,
 } from "./domain/message.js";
 
 /** 导出会话领域模型。 */
 export {
+  annotateMessageMetadata,
   appendMessage,
   closeSession,
   createCompanionSession,
   createSession,
   isCompanionSession,
+  isExternalContactSessionId,
+  isOwnerCompanionSession,
   COMPANION_SESSION_ID,
   COMPANION_SESSION_TITLE,
+  EXTERNAL_CONTACT_SESSION_PREFIX,
   type CreateSessionInput,
   type Session,
   type SessionKind,

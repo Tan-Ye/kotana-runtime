@@ -2,6 +2,31 @@ import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { promisify } from "node:util";
+import type {
+  AgentConnectionInfo,
+  AgentDiscoveryPort,
+  AgentHealthItem,
+  AgentHealthResult,
+  AgentHealthState,
+  AgentInvocationPort,
+  AgentInvokeResult,
+  AgentScanItem,
+  AgentScanResult,
+  AgentToolPort,
+} from "../../ports/agent-scanner.js";
+
+export type {
+  AgentConnectionInfo,
+  AgentDiscoveryPort,
+  AgentHealthItem,
+  AgentHealthResult,
+  AgentHealthState,
+  AgentInvocationPort,
+  AgentInvokeResult,
+  AgentScanItem,
+  AgentScanResult,
+  AgentToolPort,
+};
 
 const execFileAsync = promisify(execFile);
 
@@ -10,89 +35,6 @@ const DEFAULT_INVOKE_TEXT = "回复 ok";
 
 /** 真实调用的默认超时。 */
 const DEFAULT_INVOKE_TIMEOUT_MS = 120_000;
-
-/** agent 连接测试结果。 */
-export interface AgentConnectionInfo {
-  /** ok：探测命令或服务成功；failed：已安装但连接失败；skipped：未安装或不适用。 */
-  readonly status: "ok" | "failed" | "skipped";
-  /** 失败时的原始错误。 */
-  readonly error?: string;
-  /** 跳过测试的原因。 */
-  readonly reason?: string;
-  /** 可能原因。 */
-  readonly hints?: readonly string[];
-}
-
-/** 一个被检测到的 agent 或本地模型服务。 */
-export interface AgentScanItem {
-  readonly id: string;
-  readonly name: string;
-  readonly kind: "cli" | "service" | "app";
-  readonly available: boolean;
-  readonly command?: string;
-  readonly commands?: readonly string[];
-  readonly path?: string;
-  readonly version?: string;
-  readonly endpoint?: string;
-  readonly models?: readonly string[];
-  /** 可用的调用方法：服务是 HTTP 路由，CLI 是子命令。 */
-  readonly methods?: readonly string[];
-  /** 是否支持 `/agents test` 的真实调用。 */
-  readonly invokable?: boolean;
-  readonly error?: string;
-  /** 连接测试结果。 */
-  readonly connection?: AgentConnectionInfo;
-}
-
-/** agent-scanner 的结构化输出。 */
-export interface AgentScanResult {
-  readonly schemaVersion: 1;
-  readonly scannedAt: string;
-  readonly platform: string;
-  readonly items: readonly AgentScanItem[];
-}
-
-/** 执行者健康状态；与 agent-scanner 工具保持一致。 */
-export type AgentHealthState =
-  | "healthy"
-  | "not-installed"
-  | "needs-login"
-  | "not-invokable"
-  | "version-incompatible"
-  | "error";
-
-/** 单个执行者的健康结论。 */
-export interface AgentHealthItem extends AgentScanItem {
-  readonly state: AgentHealthState;
-  readonly healthy: boolean;
-  readonly detail: string;
-  readonly hints?: readonly string[];
-  readonly checkedAt: string;
-}
-
-/** 健康巡检结果。 */
-export interface AgentHealthResult {
-  readonly schemaVersion: 1;
-  readonly checkedAt: string;
-  readonly items: readonly AgentHealthItem[];
-}
-
-/** 一次真实调用的结果。 */
-export interface AgentInvokeResult {
-  readonly schemaVersion: 1;
-  readonly invokedAt: string;
-  readonly id: string;
-  readonly name: string;
-  /** 调用是否成功；agent 的业务失败也用 false 表达，不抛异常。 */
-  readonly ok: boolean;
-  readonly command: string;
-  readonly exitCode: number | null;
-  readonly durationMs: number;
-  readonly text: string;
-  readonly error?: string;
-  /** 失败时的可能原因。 */
-  readonly hints?: readonly string[];
-}
 
 /** 适配器选项。 */
 export interface AgentScannerOptions {
@@ -114,7 +56,7 @@ export interface AgentScannerOptions {
  * 每次 scan 起一次短命子进程，读完 JSON 就结束；不在 Kotana 进程内
  * 执行 PATH 扫描或版本命令，避免阻塞事件循环。
  */
-export class AgentScanner {
+export class AgentScanner implements AgentToolPort {
   private readonly entryPath: string | undefined;
   private readonly timeoutMs: number;
   private readonly pathPrepend: readonly string[];

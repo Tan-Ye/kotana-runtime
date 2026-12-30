@@ -24,6 +24,9 @@ export const COMPANION_SESSION_ID = "kotana-companion" as const;
 /** 长期保留的伴侣聊天会话标题。 */
 export const COMPANION_SESSION_TITLE = "聊天" as const;
 
+/** 外部联系人隔离会话 ID 前缀（不计入主伴侣会话唯一性约束）。 */
+export const EXTERNAL_CONTACT_SESSION_PREFIX = "person-chat:" as const;
+
 /** 创建会话时允许传入的字段。 */
 export interface CreateSessionInput {
   /** 测试或数据迁移时可指定稳定 ID。 */
@@ -92,9 +95,57 @@ export function createCompanionSession(
   });
 }
 
+/** 判断会话 ID 是否属于外部联系人隔离会话。 */
+export function isExternalContactSessionId(sessionId: string): boolean {
+  return sessionId.startsWith(EXTERNAL_CONTACT_SESSION_PREFIX);
+}
+
 /** 判断一个会话是否为长期保留的伴侣聊天会话。 */
 export function isCompanionSession(session: Session): boolean {
   return session.kind === "companion" || session.id === COMPANION_SESSION_ID;
+}
+
+/** 判断一个会话是否属于绑定人自己的主长期聊天会话（排除外部联系人隔离会话）。 */
+export function isOwnerCompanionSession(session: Session): boolean {
+  return isCompanionSession(session) && !isExternalContactSessionId(session.id);
+}
+
+/**
+ * 不可变地向指定消息合并轻量元数据补丁（KRT-208）。
+ *
+ * 会话非 active 或目标消息不存在时原样返回，避免覆写已关闭会话。
+ */
+export function annotateMessageMetadata(
+  session: Session,
+  messageId: string,
+  metadataPatch: Readonly<Record<string, unknown>>,
+  updatedAt?: string,
+): Session {
+  if (session.status !== "active") {
+    return session;
+  }
+
+  const index = session.messages.findIndex((item) => item.id === messageId);
+  if (index < 0) {
+    return session;
+  }
+
+  const target = session.messages[index]!;
+  const updatedMessage: Message = {
+    ...target,
+    metadata: {
+      ...(target.metadata ?? {}),
+      ...metadataPatch,
+    },
+  };
+  const nextMessages = [...session.messages];
+  nextMessages[index] = updatedMessage;
+
+  return {
+    ...session,
+    messages: nextMessages,
+    updatedAt: normalizeIsoTimestamp(updatedAt, "会话更新时间"),
+  };
 }
 
 /**

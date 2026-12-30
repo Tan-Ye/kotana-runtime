@@ -161,7 +161,6 @@ import {
 import {
   FileEmbeddingCache,
   FileMemoryStore,
-  FileWriteQueue,
   SiliconFlowEmbeddingProvider,
 } from "persistent-memory/adapters";
 import type { Provider } from "../ports/provider.js";
@@ -204,6 +203,7 @@ import {
   saveCognitionSettings,
 } from "./settings.js";
 import { resolveToolPaths, type ToolPaths } from "./tool-paths.js";
+import { createScopedWriteQueues, type RuntimeWriteQueues } from "./write-queues.js";
 
 /** Runtime 组装入口的可选依赖。 */
 export interface CreateRuntimeOptions {
@@ -288,7 +288,7 @@ export interface CreateRuntimeOptions {
   readonly activityCollector?: ActivityCollector;
   /** 行为分析（日报/区间）；未提供时加载 butler 的分析函数。 */
   readonly insightSource?: InsightSource;
-  /** 本机 agent 检测器；未提供时使用 workspace 工具 agent-scanner。 */
+  /** 本机执行者工具适配器：兼负只读发现/巡检（AgentDiscoveryPort）与非 dsh 调用（AgentInvocationPort）。 */
   readonly agentScanner?: AgentScanner;
   /** Agents 状态服务；未提供时按 agentScanner 组装。 */
   readonly agentsService?: AgentsService;
@@ -410,7 +410,7 @@ export interface RuntimeComponents {
   readonly activityCollector: ActivityCollector;
   /** 行为分析（butler 的日报与区间回放）。 */
   readonly insightSource: InsightSource;
-  /** 本机 agent 检测器。 */
+  /** 本机执行者工具适配器：同时实现发现/巡检（AgentDiscoveryPort）与调用（AgentInvocationPort）。 */
   readonly agentScanner: AgentScanner;
   /** Agents 页与能力视图共用的 agent 状态服务。 */
   readonly agentsService: AgentsService;
@@ -479,8 +479,8 @@ export function createRuntime(
     installDir: path.resolve(rawConfig.installDir),
   };
   const now = options.now;
-  // 默认文件适配器共享一个写入队列，避免同一 Runtime 内并发写文件。
-  const fileWriteQueue = new FileWriteQueue();
+  // 按文件冲突域拆分写入队列（KRT-206），避免日志清理/记忆写入阻塞会话交互。
+  const writeQueues = createScopedWriteQueues();
   const toolPaths = resolveToolPaths(config);
 
   // 1. 控制面、状态、会话、日志与 Provider 计量底座。
@@ -489,7 +489,7 @@ export function createRuntime(
   // HTTP 控制接口仍由自己的 120/分钟限流器单独约束。
   const controlAudit = new FileControlAudit({
     dataDir: config.dataDir,
-    writeQueue: fileWriteQueue,
+    writeQueue: writeQueues.factLogs,
   });
   const controlPlane = new ControlPlaneService({
     audit: controlAudit,
@@ -499,7 +499,7 @@ export function createRuntime(
     options.runtimeStateStore ??
     new FileRuntimeStateStore({
       dataDir: config.dataDir,
-      writeQueue: fileWriteQueue,
+      writeQueue: writeQueues.runtimeState,
     });
   const sessionChangeListeners = new Set<
     (event: SessionChangeEvent) => void
@@ -528,7 +528,7 @@ export function createRuntime(
     options.sessionStore ??
     new FileSessionStore({
       dataDir: config.dataDir,
-      writeQueue: fileWriteQueue,
+      writeQueue: writeQueues.sessions,
     });
   // 包装一层轻量代理，使 RuntimeService / 主动问候直接写入 sessionStore 时也能触发推送。
   const sessionStore = wrapSessionStoreForEvents(rawSessionStore, (sessionId) =>
@@ -540,7 +540,7 @@ export function createRuntime(
       options.activeSessionStore ??
       new FileActiveSessionStore({
         dataDir: config.dataDir,
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.sessions,
       }),
     ...(now ? { now } : {}),
   });
@@ -549,7 +549,7 @@ export function createRuntime(
     options.runLogger ??
     new FileRunLogger({
       dataDir: config.dataDir,
-      writeQueue: fileWriteQueue,
+      writeQueue: writeQueues.factLogs,
     });
   const modeTaskService = new ModeTaskService({
     stateStore: runtimeStateStore,
@@ -562,7 +562,7 @@ export function createRuntime(
     new ExecutionControlService({
       store: new FileExecutionControlStore({
         dataDir: config.dataDir,
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.runtimeState,
       }),
       ...(now ? { now } : {}),
     });
@@ -577,11 +577,11 @@ export function createRuntime(
     new UsageService({
       store: new FileUsageStore({
         dataDir: path.resolve(config.dataDir),
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.factLogs,
       }),
       pricingStore: new FilePricingStore({
         dataDir: path.resolve(config.dataDir),
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.factLogs,
       }),
     });
   const budgetService =
@@ -589,11 +589,11 @@ export function createRuntime(
     new BudgetService({
       configStore: new FileBudgetConfigStore({
         dataDir: config.dataDir,
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.factLogs,
       }),
       ledgerStore: new FileBudgetLedgerStore({
         dataDir: config.dataDir,
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.factLogs,
       }),
       pricingLoader: () => usageService.getPricing(),
       ...(now ? { now } : {}),
@@ -637,7 +637,7 @@ export function createRuntime(
   // 2. 长期记忆、外发脱敏嵌入、近似查重与命令执行。
   const memory = assembleMemorySystem({
     dataDir: config.dataDir,
-    fileWriteQueue,
+    writeQueues,
     options,
     now,
   });
@@ -648,11 +648,11 @@ export function createRuntime(
     ...(now ? { now } : {}),
   });
 
-  // 3. 外部工具、agent/软件检测与能力视图。
+  // 3. 外部工具、执行者发现/调用端口与能力视图。
   const tooling = assembleToolingAndCapabilities({
     config,
     toolPaths,
-    fileWriteQueue,
+    writeQueues,
     provider,
     options,
     now,
@@ -671,7 +671,7 @@ export function createRuntime(
 
   const companion = assembleCompanionSystem({
     dataDir: config.dataDir,
-    fileWriteQueue,
+    writeQueues,
     provider,
     cognitionGateway,
     executionControlService,
@@ -709,7 +709,7 @@ export function createRuntime(
         options.multimodalStore ??
         new FileMultimodalStore({
           dataDir: config.dataDir,
-          writeQueue: fileWriteQueue,
+          writeQueue: writeQueues.multimodal,
         }),
       homeRoot: path.join(config.dataDir, "home"),
       cognitionGateway,
@@ -727,7 +727,7 @@ export function createRuntime(
 
   const execution = assembleSafetyAndExecution({
     dataDir: config.dataDir,
-    fileWriteQueue,
+    writeQueues,
     provider,
     runLogger,
     tooling,
@@ -743,7 +743,7 @@ export function createRuntime(
   // 6. 首次引导、备份恢复、启动自检、一键诊断包与 JSONL 容量巡检。
   const operations = assembleOperationsServices({
     config,
-    fileWriteQueue,
+    writeQueues,
     providerConfig,
     sessionStore,
     agentsService: tooling.agentsService,
@@ -845,16 +845,16 @@ export function createRuntime(
 /** 组装持久化记忆、外发脱敏嵌入、近似度查重与混合检索。 */
 function assembleMemorySystem(input: {
   readonly dataDir: string;
-  readonly fileWriteQueue: FileWriteQueue;
+  readonly writeQueues: RuntimeWriteQueues;
   readonly options: CreateRuntimeOptions;
   readonly now: (() => string) | undefined;
 }) {
-  const { dataDir, fileWriteQueue, options, now } = input;
+  const { dataDir, writeQueues, options, now } = input;
   const memoryStore =
     options.memoryStore ??
     new FileMemoryStore({
       dataDir,
-      writeQueue: fileWriteQueue,
+      writeQueue: writeQueues.memory,
     });
   const memoryService = new MemoryService({
     memoryStore,
@@ -876,7 +876,7 @@ function assembleMemorySystem(input: {
   const fileEmbeddingCache = embeddingProvider
     ? new FileEmbeddingCache({
         dataDir,
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.memory,
       })
     : undefined;
   const memoryWriter = new MemoryWriter({
@@ -947,12 +947,12 @@ function assembleMemorySystem(input: {
 function assembleToolingAndCapabilities(input: {
   readonly config: RuntimeConfig;
   readonly toolPaths: ToolPaths;
-  readonly fileWriteQueue: FileWriteQueue;
+  readonly writeQueues: RuntimeWriteQueues;
   readonly provider: Provider;
   readonly options: CreateRuntimeOptions;
   readonly now: (() => string) | undefined;
 }) {
-  const { config, toolPaths, fileWriteQueue, provider, options, now } = input;
+  const { config, toolPaths, writeQueues, provider, options, now } = input;
   // 私有安装目录只追加到 Kotana 自己启动的子进程 PATH，不修改系统全局 PATH。
   const privateAgentsBin = path.join(
     config.installDir,
@@ -982,6 +982,7 @@ function assembleToolingAndCapabilities(input: {
     config.environment === "production" ||
     Boolean(process.env.KOTANA_AGENT_SCANNER_ENTRY?.trim()) ||
     existsSync(toolPaths.agentScannerEntry);
+  // agentScanner 同时实现只读发现/巡检（AgentDiscoveryPort）与非 dsh 真实调用（AgentInvocationPort）。
   const agentScanner =
     options.agentScanner ??
     new AgentScanner({
@@ -992,7 +993,7 @@ function assembleToolingAndCapabilities(input: {
     options.agentRoleStore ??
     new FileAgentRoleStore({
       dataDir: config.dataDir,
-      writeQueue: fileWriteQueue,
+      writeQueue: writeQueues.runtimeState,
     });
   const taskAnalyzer = options.taskAnalyzer ?? new TaskAnalyzer();
   // 分流器与聊天共用同一个 Provider：输入先判聊天还是任务，再决定是否派活。
@@ -1052,7 +1053,7 @@ function assembleToolingAndCapabilities(input: {
 /** 组装陪伴人格、对话上下文、记忆抽取、活动上下文、主动关心与主对话循环。 */
 function assembleCompanionSystem(input: {
   readonly dataDir: string;
-  readonly fileWriteQueue: FileWriteQueue;
+  readonly writeQueues: RuntimeWriteQueues;
   readonly provider: Provider;
   readonly cognitionGateway: CognitionGateway;
   readonly executionControlService: ExecutionControlService;
@@ -1070,7 +1071,7 @@ function assembleCompanionSystem(input: {
 }) {
   const {
     dataDir,
-    fileWriteQueue,
+    writeQueues,
     provider,
     cognitionGateway,
     executionControlService,
@@ -1089,7 +1090,7 @@ function assembleCompanionSystem(input: {
 
   const legacyPersonaStore = new FilePersonaStore({
     dataDir,
-    writeQueue: fileWriteQueue,
+    writeQueue: writeQueues.individual,
   });
   const individualService =
     options.individualService ??
@@ -1098,13 +1099,13 @@ function assembleCompanionSystem(input: {
         options.individualStateStore ??
         new FileIndividualStateStore({
           dataDir,
-          writeQueue: fileWriteQueue,
+          writeQueue: writeQueues.individual,
         }),
       auditStore:
         options.personalityAuditStore ??
         new FilePersonalityAuditStore({
           dataDir,
-          writeQueue: fileWriteQueue,
+          writeQueue: writeQueues.individual,
         }),
       legacyPersonaLoader: () => legacyPersonaStore.loadRaw(),
       memoryService: memory.memoryService,
@@ -1144,7 +1145,7 @@ function assembleCompanionSystem(input: {
     });
   const proactiveActivityStore = new FileProactiveActivityStore({
     dataDir,
-    writeQueue: fileWriteQueue,
+    writeQueue: writeQueues.proactive,
   });
   const proactiveDelivery = new ProactiveDeliveryService({
     channels: options.proactiveChannels ?? [new SystemNotificationChannel()],
@@ -1153,11 +1154,11 @@ function assembleCompanionSystem(input: {
   });
   const lifeStore = new FileLifeStore({
     dataDir,
-    writeQueue: fileWriteQueue,
+    writeQueue: writeQueues.life,
   });
   const homeSpace = new FileHomeSpace({
     dataDir,
-    writeQueue: fileWriteQueue,
+    writeQueue: writeQueues.life,
   });
   const relationshipService =
     options.relationshipService ??
@@ -1166,7 +1167,7 @@ function assembleCompanionSystem(input: {
         options.relationshipStore ??
         new FileRelationshipStore({
           dataDir,
-          writeQueue: fileWriteQueue,
+          writeQueue: writeQueues.relations,
         }),
       executionControl: executionControlService,
       experienceService: memory.experienceService,
@@ -1181,7 +1182,7 @@ function assembleCompanionSystem(input: {
         options.environmentStore ??
         new FileEnvironmentStore({
           dataDir,
-          writeQueue: fileWriteQueue,
+          writeQueue: writeQueues.environment,
         }),
       activityCollector,
       activityContext,
@@ -1255,7 +1256,7 @@ function assembleCompanionSystem(input: {
     new GrowthReflectionService({
       growthStore: new FileGrowthStore({
         dataDir,
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.life,
       }),
       homeSpace,
       lifeStore,
@@ -1320,7 +1321,7 @@ function assembleCompanionSystem(input: {
     new ProactiveService({
       store: new FileProactiveSettingsStore({
         dataDir,
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.proactive,
       }),
       model: new ProviderProactiveMessageModel(provider),
       delivery: proactiveDelivery,
@@ -1370,7 +1371,7 @@ function assembleCompanionSystem(input: {
 /** 组装风控审计、全局急停、桌面任务、统一审批、管家派活与目录自动派单。 */
 function assembleSafetyAndExecution(input: {
   readonly dataDir: string;
-  readonly fileWriteQueue: FileWriteQueue;
+  readonly writeQueues: RuntimeWriteQueues;
   readonly provider: Provider;
   readonly runLogger: RunLogger;
   readonly tooling: ReturnType<typeof assembleToolingAndCapabilities>;
@@ -1384,7 +1385,7 @@ function assembleSafetyAndExecution(input: {
 }) {
   const {
     dataDir,
-    fileWriteQueue,
+    writeQueues,
     provider,
     runLogger,
     tooling,
@@ -1400,7 +1401,7 @@ function assembleSafetyAndExecution(input: {
   // 风险策略阻断的事实单独审计；与派活记录分开，避免被当成失败任务。
   const blockedActionAudit = new FileBlockedActionAudit({
     dataDir,
-    writeQueue: fileWriteQueue,
+    writeQueue: writeQueues.factLogs,
   });
   // 词表规则之外，再对可能产生副作用的输入做一次保守的模型风险分类。
   // 分类失败、超时或输出无效时退回词表结果，不会因此放行规则拦下的动作。
@@ -1413,8 +1414,8 @@ function assembleSafetyAndExecution(input: {
     ...(now ? { now } : {}),
   });
   // 管家只负责派活和验收；工作目录显式给出，避免下属跑到别的地方。
-  // dsh 用自己的流式执行器；Claude Code、Antigravity、豆包走 agent-scanner 的真实调用。
-  // 所有执行器都显式注册；未注册的 agent 不会静默回退到 dsh。
+  // dsh 用自己的流式执行器；Claude Code、Antigravity、豆包通过 agentScanner 的
+  // 调用端口（AgentInvocationPort）执行真实调用；未注册的执行者不会静默回退到 dsh。
   const agentExecutor =
     options.agentExecutor ??
     new DshHeadlessExecutor({ env: tooling.runtimePathEnv });
@@ -1441,9 +1442,9 @@ function assembleSafetyAndExecution(input: {
     options.dispatchRecordStore ??
     new FileDispatchRecordStore({
       dataDir,
-      writeQueue: fileWriteQueue,
+      writeQueue: writeQueues.factLogs,
     });
-  // 审批审计与其它本地存储共用写入队列；pending 本身只在进程内等待。
+  // 审批审计与其它事实日志共用 factLogs 域写入队列；pending 本身只在进程内等待。
   const approvalService =
     options.approvalService ??
     new ApprovalService({
@@ -1451,7 +1452,7 @@ function assembleSafetyAndExecution(input: {
         options.approvalStore ??
         new FileApprovalStore({
           dataDir,
-          writeQueue: fileWriteQueue,
+          writeQueue: writeQueues.factLogs,
         }),
       ...(now ? { now } : {}),
     });
@@ -1490,15 +1491,15 @@ function assembleSafetyAndExecution(input: {
     new WatchService({
       settingsStore: new FileWatchSettingsStore({
         dataDir,
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.factLogs,
       }),
       recordStore: new FileWatchRecordStore({
         dataDir,
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.factLogs,
       }),
       stateStore: new FileWatchStateStore({
         dataDir,
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.factLogs,
       }),
       fileSystem: new NodeWatchFileSystem(),
       baseDir: dataDir,
@@ -1552,7 +1553,7 @@ function assembleSafetyAndExecution(input: {
 /** 组装首次使用引导、数据备份与清理、启动自检和一键诊断包服务。 */
 function assembleOperationsServices(input: {
   readonly config: RuntimeConfig;
-  readonly fileWriteQueue: FileWriteQueue;
+  readonly writeQueues: RuntimeWriteQueues;
   readonly providerConfig: ProviderConfig;
   readonly sessionStore: SessionStore;
   readonly agentsService: AgentsService;
@@ -1562,7 +1563,7 @@ function assembleOperationsServices(input: {
 }) {
   const {
     config,
-    fileWriteQueue,
+    writeQueues,
     providerConfig,
     sessionStore,
     agentsService,
@@ -1578,7 +1579,7 @@ function assembleOperationsServices(input: {
     new OnboardingService({
       store: new FileOnboardingStateStore({
         dataDir: config.dataDir,
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.runtimeState,
       }),
       providerConfigured: () =>
         providerConfig.provider === "fake" ||
@@ -1688,11 +1689,11 @@ function assembleOperationsServices(input: {
     new StorageHealthService({
       probe: new FileFactLogProbe({
         dataDir: config.dataDir,
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.factLogs,
       }),
       alertStateStore: new FileStorageAlertStateStore({
         dataDir: config.dataDir,
-        writeQueue: fileWriteQueue,
+        writeQueue: writeQueues.runtimeState,
       }),
       delivery: proactiveDelivery,
       thresholds: storageHealthEnv.thresholds,

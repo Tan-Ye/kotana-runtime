@@ -18,6 +18,7 @@ import type {
   ActivityCollector,
   CollectorControlAction,
   CollectorControlResult,
+  CollectorLifecycleMode,
   CollectorStatus,
 } from "../../ports/activity-collector.js";
 
@@ -34,6 +35,8 @@ export interface CollectorProcessOptions {
   readonly collectorDataDir?: string;
   /** 采集器进程的工作目录（它按这个目录找 config.json）。 */
   readonly workDir?: string;
+  /** 宿主生命周期边界模式，默认 detached（保持既有独立托盘行为）。 */
+  readonly lifecycleMode?: CollectorLifecycleMode;
   /** 诊断日志。 */
   readonly log?: (level: "info" | "warn", message: string) => void;
   /** 测试注入：执行一次 exe 并拿 stdout。 */
@@ -81,13 +84,17 @@ function resolveCollectorDataDir(options: CollectorProcessOptions): string | und
 }
 
 export class CollectorProcess implements ActivityCollector {
+  readonly lifecycleMode: CollectorLifecycleMode;
   private readonly exePath: string;
   private readonly workDir: string;
   private readonly dataDirArgs: readonly string[];
   private readonly log: (level: "info" | "warn", message: string) => void;
   private readonly run: CollectorRun;
+  /** 标记当前运行实例是否由本宿主拉起，避免 managed 退出时误杀外部实例。 */
+  private ownedByHost = false;
 
   constructor(options: CollectorProcessOptions = {}) {
+    this.lifecycleMode = options.lifecycleMode ?? "detached";
     this.exePath = resolveExePath(options);
     this.workDir = options.workDir ? path.resolve(options.workDir) : path.dirname(this.exePath);
     const collectorDataDir = resolveCollectorDataDir(options);
@@ -116,7 +123,12 @@ export class CollectorProcess implements ActivityCollector {
       );
     }
 
-    // 托盘程序独立于 Kotana 存活：detached + unref，父进程退出它也不退。
+    if (this.lifecycleMode === "attached") {
+      throw new Error("采集器处于 attached 模式，不会由宿主自动拉起，请先在外部启动采集器。");
+    }
+
+    // 托盘程序独立于 Kotana 存活：detached + unref，父进程退出它也不强杀；
+    // managed 模式下改为由宿主退出时的 dispose() 优雅发 --quit 收口。
     // 等 spawn 事件落地再返回，启动失败（路径错误、无执行权限）直接抛给调用方；
     // 未监听的 'error' 事件会变成未捕获异常，把整个 Kotana 拖下去。
     await new Promise<void>((resolve, reject) => {
@@ -134,6 +146,7 @@ export class CollectorProcess implements ActivityCollector {
           this.log("warn", `采集器进程错误：${error.message}`);
         });
         child.unref();
+        this.ownedByHost = true;
         resolve();
       });
       child.once("error", onStartError);
@@ -142,7 +155,22 @@ export class CollectorProcess implements ActivityCollector {
   }
 
   async stop(): Promise<CollectorControlResult> {
-    return this.runControl("stop", "--quit", "退出");
+    const result = await this.runControl("stop", "--quit", "退出");
+    if (result.ok) {
+      this.ownedByHost = false;
+    }
+    return result;
+  }
+
+  /**
+   * 宿主退出时的生命周期收口（KRT-215）。
+   * 仅在 `managed` 模式且本宿主拉起过采集器时优雅停止；其余模式不做动作。
+   */
+  async dispose(): Promise<CollectorControlResult | void> {
+    if (this.lifecycleMode !== "managed" || !this.ownedByHost) {
+      return undefined;
+    }
+    return this.stop();
   }
 
   async pause(): Promise<CollectorControlResult> {

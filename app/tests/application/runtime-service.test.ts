@@ -674,6 +674,151 @@ describe("RuntimeService", () => {
     });
   });
 
+  it("KRT-208：流式取消、中途失败、提前关闭与非流式失败均回写 metadata.turnOutcome，不伪造 assistant 或覆写 closed", async () => {
+    // 1) AbortSignal 取消
+    const abortStore = new InMemorySessionStore();
+    const abortLogger = new RecordingRunLogger();
+    const controller = new AbortController();
+    const abortProvider: Provider = {
+      name: "abort-meta-test",
+      complete: async () => ({ content: "", toolCalls: [], finishReason: "stop" }),
+      stream: async function* () {
+        yield { type: "text.delta", text: "半截" };
+        controller.abort();
+        throw new Error("aborted");
+      },
+    };
+    const abortService = new RuntimeService({
+      sessionStore: abortStore,
+      provider: abortProvider,
+      runLogger: abortLogger,
+      now: () => "2026-11-20T04:00:00.000Z",
+    });
+    const consumeAbort = (async () => {
+      for await (const event of abortService.runStream({
+        content: "取消我",
+        signal: controller.signal,
+      })) {
+        void event;
+      }
+    })();
+    await expect(consumeAbort).rejects.toThrow("这次对话已取消");
+    const abortSessions = await abortStore.list();
+    expect(abortSessions[0]?.messages.map((m) => m.role)).toEqual(["user"]);
+    expect(abortSessions[0]?.messages[0]?.metadata?.turnOutcome).toMatchObject({
+      status: "cancelled",
+      reason: "signal",
+      partialTextLength: 2,
+      recordedAt: "2026-11-20T04:00:00.000Z",
+    });
+
+    // 2) consumer_closed
+    const closeStreamStore = new InMemorySessionStore();
+    const closeStreamProvider: Provider = {
+      name: "consumer-close-meta-test",
+      complete: async () => ({ content: "", toolCalls: [], finishReason: "stop" }),
+      stream: async function* () {
+        yield { type: "text.delta", text: "暂存" };
+        await new Promise(() => undefined);
+      },
+    };
+    const closeStreamService = new RuntimeService({
+      sessionStore: closeStreamStore,
+      provider: closeStreamProvider,
+      now: () => "2026-11-20T04:00:00.000Z",
+    });
+    const iterator = closeStreamService.runStream({ content: "关闭输出" })[Symbol.asyncIterator]();
+    await iterator.next();
+    await iterator.return?.();
+    const closeStreamSessions = await closeStreamStore.list();
+    expect(closeStreamSessions[0]?.messages.map((m) => m.role)).toEqual(["user"]);
+    expect(closeStreamSessions[0]?.messages[0]?.metadata?.turnOutcome).toMatchObject({
+      status: "cancelled",
+      reason: "consumer_closed",
+      partialTextLength: 2,
+    });
+
+    // 3) 流式失败
+    const streamFailStore = new InMemorySessionStore();
+    const streamFailProvider: Provider = {
+      name: "stream-fail-meta-test",
+      complete: async () => ({ content: "", toolCalls: [], finishReason: "stop" }),
+      stream: async function* () {
+        yield { type: "text.delta", text: "一半" };
+        throw new Error("SSE 数据损坏");
+      },
+    };
+    const streamFailService = new RuntimeService({
+      sessionStore: streamFailStore,
+      provider: streamFailProvider,
+      now: () => "2026-11-20T04:00:00.000Z",
+    });
+    await expect(
+      (async () => {
+        for await (const event of streamFailService.runStream({ content: "失败吧" })) {
+          void event;
+        }
+      })(),
+    ).rejects.toThrow("SSE 数据损坏");
+    const streamFailSessions = await streamFailStore.list();
+    expect(streamFailSessions[0]?.messages.map((m) => m.role)).toEqual(["user"]);
+    expect(streamFailSessions[0]?.messages[0]?.metadata?.turnOutcome).toMatchObject({
+      status: "failed",
+      partialTextLength: 2,
+      error: "SSE 数据损坏",
+    });
+
+    // 4) 非流式失败 + 等待期间会话被关闭不覆写 closed
+    const failStore = new InMemorySessionStore();
+    const failService = new RuntimeService({
+      sessionStore: failStore,
+      provider: {
+        name: "fail-non-stream",
+        complete: async () => {
+          throw new Error("模型超时");
+        },
+      },
+      now: () => "2026-11-20T04:00:00.000Z",
+    });
+    await expect(failService.run({ content: "你好" })).rejects.toThrow("模型超时");
+    const failSessions = await failStore.list();
+    expect(failSessions[0]?.messages).toHaveLength(1);
+    expect(failSessions[0]?.messages[0]?.metadata?.turnOutcome).toMatchObject({
+      status: "failed",
+      error: "模型超时",
+    });
+
+    const closingStore = new InMemorySessionStore();
+    const seed = {
+      id: "closing-session",
+      status: "active" as const,
+      messages: [],
+      createdAt: "2026-11-20T04:00:00.000Z",
+      updatedAt: "2026-11-20T04:00:00.000Z",
+    };
+    await closingStore.create(seed);
+    const closingService = new RuntimeService({
+      sessionStore: closingStore,
+      provider: {
+        name: "close-during-run",
+        complete: async () => {
+          const current = await closingStore.get(seed.id);
+          if (current) {
+            await closingStore.save({ ...current, status: "closed" });
+          }
+          throw new Error("等待期间关闭");
+        },
+      },
+      now: () => "2026-11-20T04:00:00.000Z",
+    });
+    await expect(
+      closingService.run({ sessionId: seed.id, content: "即将关闭" }),
+    ).rejects.toThrow("等待期间关闭");
+    const reloaded = await closingStore.get(seed.id);
+    expect(reloaded?.status).toBe("closed");
+    expect(reloaded?.messages[0]?.metadata?.turnOutcome).toBeUndefined();
+  });
+
   it("指定不存在的会话时抛出错误", async () => {
     const service = new RuntimeService({
       sessionStore: new InMemorySessionStore(),
