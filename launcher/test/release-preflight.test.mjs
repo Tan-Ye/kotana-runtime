@@ -68,6 +68,7 @@ async function writeValidFixture(root, version = "0.1.0") {
   await writeText(root, "tools/software-scanner/src/main.ts", "// entry\n");
   await writeText(root, "tools/butler/src/lib.js", "// lib\n");
   await writeText(root, "tools/task-analyzer/package.json", '{"name":"task-analyzer"}\n');
+  await writeText(root, "tools/web-explorer/src/index.ts", "// entry\n");
   await writeText(root, "surfaces/qq-channel/package.json", '{"name":"qq-channel"}\n');
 }
 
@@ -146,9 +147,11 @@ test("MIT 许可不一致或缺少 NOTICE.md / CREDITS.md 时校验失败", asyn
 test("缺少核心工具入口时校验失败", async () => {
   await withFixtureRepo(async (root) => {
     await rm(join(root, "tools/butler/src/lib.js"));
+    await rm(join(root, "tools/web-explorer/src/index.ts"));
     const report = checkReleasePreflight(root);
     assert.equal(report.ok, false);
     assert.ok(report.errors.some((msg) => msg.includes("tools/butler/src/lib.js")));
+    assert.ok(report.errors.some((msg) => msg.includes("tools/web-explorer/src/index.ts")));
   });
 });
 

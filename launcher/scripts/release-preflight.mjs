@@ -32,6 +32,7 @@ const REQUIRED_SOURCE_ENTRIES = Object.freeze([
   "tools/software-scanner/src/main.ts",
   "tools/butler/src/lib.js",
   "tools/task-analyzer/package.json",
+  "tools/web-explorer/src/index.ts",
   "surfaces/qq-channel/package.json",
 ]);
 

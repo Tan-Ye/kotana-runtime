@@ -19,6 +19,7 @@ import {
   createAndWritePortableManifest,
   readAndValidatePortableManifest,
 } from "./portable-manifest.mjs";
+import { stageWebExplorerTool } from "./web-explorer-pack.mjs";
 
 const launcherDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(launcherDir, "..");
@@ -354,6 +355,40 @@ for (const toolName of ["agent-scanner", "software-scanner"]) {
   mkdirSync(dstToolDir, { recursive: true });
   copyFileSync(join(srcToolDir, "package.json"), join(dstToolDir, "package.json"));
   cpSync(join(srcToolDir, "src"), join(dstToolDir, "src"), { recursive: true });
+}
+
+// web-explorer 含第三方运行依赖（@mozilla/readability、linkedom），须独立部署生产依赖后暂存至 tools/web-explorer。
+const webExplorerDeployDir = join(
+  outDir,
+  `.deploy-web-explorer-${process.pid}-${Date.now()}`,
+);
+rmSync(webExplorerDeployDir, { recursive: true, force: true });
+mkdirSync(webExplorerDeployDir, { recursive: true });
+
+console.log("部署 web-explorer 独立生产依赖……");
+try {
+  run(
+    "pnpm",
+    [
+      "--filter",
+      "web-explorer",
+      "deploy",
+      "--prod",
+      "--legacy",
+      "--config.node-linker=hoisted",
+      webExplorerDeployDir,
+    ],
+    repoRoot,
+  );
+  const staged = stageWebExplorerTool({
+    deployDir: webExplorerDeployDir,
+    outDir,
+  });
+  console.log(
+    `web-explorer 已暂存：${staged.targetDir}（${staged.fileCount} 个文件）`,
+  );
+} finally {
+  rmSync(webExplorerDeployDir, { recursive: true, force: true });
 }
 
 mkdirSync(join(outDir, "pet"), { recursive: true });
