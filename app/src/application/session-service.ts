@@ -79,9 +79,11 @@ export class SessionService {
   /** 创建并持久化一个 active 会话。 */
   async create(input: CreateSessionInput = {}): Promise<Session> {
     const requestedId = input.id?.trim();
+    const isReservedCompanionId = requestedId === COMPANION_SESSION_ID;
     if (
-      input.kind === "companion" &&
-      !(requestedId && isExternalContactSessionId(requestedId))
+      isReservedCompanionId ||
+      (input.kind === "companion" &&
+        !(requestedId && isExternalContactSessionId(requestedId)))
     ) {
       throw new Error(
         "主长期聊天会话唯一，请通过 getOrCreateCompanion() 获取，不要重复创建 companion 会话。",

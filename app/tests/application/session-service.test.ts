@@ -378,6 +378,9 @@ describe("SessionService", () => {
     await expect(
       service.create({ id: "custom-companion-2", kind: "companion" }),
     ).rejects.toThrow("主长期聊天会话唯一");
+    await expect(
+      service.create({ id: COMPANION_SESSION_ID }),
+    ).rejects.toThrow("主长期聊天会话唯一");
 
     const contact = await service.create({
       id: "person-chat:p1",

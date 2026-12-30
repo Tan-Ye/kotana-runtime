@@ -356,7 +356,75 @@ export class RetrievalEvaluator {
         "不是有效的检索评测报告：缺少 schemaVersion=1、ks 或 strategies",
       );
     }
-    return value as unknown as RetrievalEvalReport;
+
+    if (
+      value.ks.length === 0 ||
+      !value.ks.every((k) => typeof k === "number" && Number.isInteger(k) && k > 0)
+    ) {
+      throw new RetrievalEvaluatorError(
+        "INVALID_REPORT",
+        "不是有效的检索评测报告：ks 必须是非空正整数数组",
+      );
+    }
+
+    for (let i = 0; i < value.strategies.length; i += 1) {
+      const strategy = value.strategies[i];
+      if (!isRecord(strategy)) {
+        throw new RetrievalEvaluatorError(
+          "INVALID_REPORT",
+          `报告 strategies[${i}] 必须是对象`,
+        );
+      }
+      if (typeof strategy.name !== "string" || strategy.name.trim().length === 0) {
+        throw new RetrievalEvaluatorError(
+          "INVALID_REPORT",
+          `报告 strategies[${i}] 缺少有效的 name`,
+        );
+      }
+      if (typeof strategy.mrr !== "number" || !Number.isFinite(strategy.mrr)) {
+        throw new RetrievalEvaluatorError(
+          "INVALID_REPORT",
+          `报告 strategies[${i}]（${strategy.name}）的 mrr 必须是有限数字`,
+        );
+      }
+      if (
+        typeof strategy.forbiddenViolations !== "number" ||
+        !Number.isInteger(strategy.forbiddenViolations) ||
+        strategy.forbiddenViolations < 0
+      ) {
+        throw new RetrievalEvaluatorError(
+          "INVALID_REPORT",
+          `报告 strategies[${i}]（${strategy.name}）的 forbiddenViolations 必须是非负整数`,
+        );
+      }
+      if (
+        !isRecord(strategy.recallAtK) ||
+        !Object.values(strategy.recallAtK).every(
+          (val) => typeof val === "number" && Number.isFinite(val),
+        )
+      ) {
+        throw new RetrievalEvaluatorError(
+          "INVALID_REPORT",
+          `报告 strategies[${i}]（${strategy.name}）的 recallAtK 必须是数字字典`,
+        );
+      }
+      if (
+        !isRecord(strategy.latencyMs) ||
+        typeof strategy.latencyMs.avg !== "number" ||
+        !Number.isFinite(strategy.latencyMs.avg)
+      ) {
+        throw new RetrievalEvaluatorError(
+          "INVALID_REPORT",
+          `报告 strategies[${i}]（${strategy.name}）的 latencyMs.avg 必须是有限数字`,
+        );
+      }
+    }
+
+    const label = typeof value.label === "string" ? value.label : "unnamed";
+    return {
+      ...(value as unknown as RetrievalEvalReport),
+      label,
+    };
   }
 
   /** 创建离线词法重叠基线策略（仅用于 CLI 独立运行或作为语义检索对照基线）。 */

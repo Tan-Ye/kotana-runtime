@@ -140,3 +140,76 @@ test("compareReports 输出 Recall/MRR/违禁变化", async () => {
   assert.equal(diff.rows[0].mrrDelta, 0.5);
   assert.equal(diff.rows[0].recallDeltaAtK["1"], 1);
 });
+
+test("validateReport 与 compareReports 拒绝残缺策略字段或非法 ks", () => {
+  const evaluator = new RetrievalEvaluator();
+  const valid = {
+    schemaVersion: 1,
+    ks: [1, 3],
+    label: "ok",
+    strategies: [
+      {
+        name: "s1",
+        mrr: 0.5,
+        forbiddenViolations: 0,
+        recallAtK: { "1": 0.5, "3": 1 },
+        latencyMs: { avg: 1.2 },
+      },
+    ],
+  };
+
+  assert.equal(evaluator.validateReport(valid).label, "ok");
+
+  const invalidCases = [
+    { ...valid, ks: [] },
+    { ...valid, ks: [1, -2] },
+    { ...valid, strategies: [{ name: "s1", mrr: "bad" }] },
+    {
+      ...valid,
+      strategies: [
+        {
+          name: "s1",
+          mrr: 0.5,
+          forbiddenViolations: -1,
+          recallAtK: { "1": 0.5 },
+          latencyMs: { avg: 1 },
+        },
+      ],
+    },
+    {
+      ...valid,
+      strategies: [
+        {
+          name: "s1",
+          mrr: 0.5,
+          forbiddenViolations: 0,
+          recallAtK: { "1": "nope" },
+          latencyMs: { avg: 1 },
+        },
+      ],
+    },
+    {
+      ...valid,
+      strategies: [
+        {
+          name: "s1",
+          mrr: 0.5,
+          forbiddenViolations: 0,
+          recallAtK: { "1": 1 },
+          latencyMs: {},
+        },
+      ],
+    },
+  ];
+
+  for (const bad of invalidCases) {
+    assert.throws(
+      () => evaluator.validateReport(bad),
+      (err: unknown) => err instanceof RetrievalEvaluatorError && err.code === "INVALID_REPORT",
+    );
+    assert.throws(
+      () => evaluator.compareReports(valid as never, bad as never),
+      (err: unknown) => err instanceof RetrievalEvaluatorError && err.code === "INVALID_REPORT",
+    );
+  }
+});

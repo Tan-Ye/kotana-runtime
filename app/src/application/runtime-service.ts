@@ -330,14 +330,26 @@ export class RuntimeService {
       succeeded = true;
       return finalized;
     } catch (error) {
+      const cancelled = input.signal?.aborted === true || isAbortLikeError(error);
       const errorText = getErrorMessage(error);
       if (session && userMessageId) {
-        await this.recordTurnOutcome(session.id, userMessageId, {
-          runId,
-          status: "failed",
-          recordedAt: this.now(),
-          error: errorText,
-        });
+        await this.recordTurnOutcome(
+          session.id,
+          userMessageId,
+          cancelled
+            ? {
+                runId,
+                status: "cancelled",
+                reason: input.signal?.aborted ? "signal" : "provider_abort",
+                recordedAt: this.now(),
+              }
+            : {
+                runId,
+                status: "failed",
+                recordedAt: this.now(),
+                error: errorText,
+              },
+        );
       }
       await this.appendLog(runId, {
         eventType: "run.failed",

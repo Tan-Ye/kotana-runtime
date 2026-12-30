@@ -817,6 +817,31 @@ describe("RuntimeService", () => {
     const reloaded = await closingStore.get(seed.id);
     expect(reloaded?.status).toBe("closed");
     expect(reloaded?.messages[0]?.metadata?.turnOutcome).toBeUndefined();
+
+    // 5) 非流式 run() 被 AbortSignal 取消时，回写 cancelled + signal 语义
+    const cancelRunStore = new InMemorySessionStore();
+    const cancelController = new AbortController();
+    const cancelRunService = new RuntimeService({
+      sessionStore: cancelRunStore,
+      provider: {
+        name: "abort-non-stream",
+        complete: async () => {
+          cancelController.abort();
+          throw new Error("request aborted");
+        },
+      },
+      now: () => "2026-11-20T04:00:00.000Z",
+    });
+    await expect(
+      cancelRunService.run({ content: "取消非流式", signal: cancelController.signal }),
+    ).rejects.toThrow("request aborted");
+    const cancelledRunSessions = await cancelRunStore.list();
+    expect(cancelledRunSessions[0]?.messages).toHaveLength(1);
+    expect(cancelledRunSessions[0]?.messages[0]?.metadata?.turnOutcome).toMatchObject({
+      status: "cancelled",
+      reason: "signal",
+      recordedAt: "2026-11-20T04:00:00.000Z",
+    });
   });
 
   it("指定不存在的会话时抛出错误", async () => {

@@ -15,7 +15,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createMemory, type MemoryType } from "persistent-memory";
@@ -717,34 +717,9 @@ function compare(beforePath: string, afterPath: string): void {
   process.stdout.write(result.stdout);
 }
 
-/** 读取并校验结果文件。 */
-function readReport(path: string): RunReport {
-  const parsed = JSON.parse(readFileSync(path, "utf8")) as RunReport;
-  if (!Array.isArray(parsed.results)) {
-    throw new Error(`不是有效的评测结果文件：${path}`);
-  }
-  return parsed;
-}
-
 /** 把结果映射成对比表里的短标签。 */
 export function statusLabel(result: ScenarioResult | undefined): string {
   return classifyScenarioStatus(result);
-}
-
-/** 对比表里的变化列。 */
-function changeLabel(before: string, after: string): string {
-  if (before === after) return "无变化";
-  const rank: Record<string, number> = {
-    ERROR: 0,
-    FAIL: 1,
-    PARTIAL: 2,
-    SKIP: 2,
-    "提示失败": 1,
-    "提示通过": 3,
-    PASS: 3,
-    缺失: 0,
-  };
-  return (rank[after] ?? 0) > (rank[before] ?? 0) ? "变好" : "变差";
 }
 
 /** 多行文本缩进。 */
