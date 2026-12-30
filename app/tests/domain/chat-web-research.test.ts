@@ -4,6 +4,7 @@ import {
   UNTRUSTED_WEB_FENCE_CLOSE,
   UNTRUSTED_WEB_FENCE_OPEN,
   containsSensitiveOutboundText,
+  expandOutboundForOverlapCheck,
   extractHttpUrls,
   hasLocalOnlyMemoryOverlap,
   isDirectChatWebResearchIntent,
@@ -86,6 +87,14 @@ describe("hasLocalOnlyMemoryOverlap", () => {
 
   it("忽略短碎片以避免误拦截", () => {
     expect(hasLocalOnlyMemoryOverlap("今天天气", ["用户", "北京"])).toBe(false);
+  });
+
+  it("百分号编码的非 ASCII URL 经 expandOutboundForOverlapCheck 解码后仍命中 local_only 中文记忆", () => {
+    const encoded = "https://example.com/search?q=%E6%98%9F%E5%B0%98%E8%AE%A1%E5%88%922026";
+    const expanded = expandOutboundForOverlapCheck([encoded]);
+    expect(
+      hasLocalOnlyMemoryOverlap(expanded, ["私人备忘：星尘计划2026 内部评审"]),
+    ).toBe(true);
   });
 });
 
@@ -181,10 +190,27 @@ describe("planChatWebResearch 与 isDirectChatWebResearchIntent", () => {
     });
   });
 
-  it("含敏感凭据的检索词被 blocked_sensitive 拦截", () => {
+  it("含敏感凭据的检索词被 blocked_sensitive 拦截（含超过 160 字的尾部凭据）", () => {
     expect(
       planChatWebResearch("帮我搜一下 sk-1234567890abcdefghijklmnop"),
     ).toMatchObject({ kind: "blocked_sensitive", mode: "search" });
+    expect(
+      planChatWebResearch(
+        `帮我搜一下 ${"公开背景资料".repeat(40)} sk-1234567890abcdefghijklmnop`,
+      ),
+    ).toMatchObject({ kind: "blocked_sensitive", mode: "search" });
+  });
+
+  it("日常闲聊与本地开发查询不误触发公网搜索", () => {
+    expect(planChatWebResearch("今天好累啊，怎么办？")).toEqual({ kind: "none" });
+    expect(planChatWebResearch("今天吃什么？")).toEqual({ kind: "none" });
+    expect(
+      planChatWebResearch("帮我查一下 package.json 里 vitest 版本是什么"),
+    ).toEqual({ kind: "none" });
+    expect(planChatWebResearch("查一下日志报错原因")).toEqual({ kind: "none" });
+    expect(planChatWebResearch("今天北京天气怎么样？")).toMatchObject({
+      kind: "search",
+    });
   });
 
   it("含写文件交付物词时 isDirectChatWebResearchIntent 返回 false", () => {

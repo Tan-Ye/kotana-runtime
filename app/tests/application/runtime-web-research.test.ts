@@ -210,6 +210,47 @@ describe("RuntimeService + createRuntime 日常对话主动查资料", () => {
     expect(researchForTurn).not.toHaveBeenCalled();
   });
 
+  it("RuntimeService 关系读取异常时，person-chat:* 会话仍按外部联系人硬隔离", async () => {
+    const dataDir = await makeTempDir();
+    const researchForTurn = vi.fn();
+    const sessionStore = new FileSessionStore({ dataDir });
+    await sessionStore.create({
+      id: "person-chat:p-42",
+      kind: "companion",
+      status: "active",
+      title: "外部联系人会话",
+      messages: [],
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    const provider = new FakeProvider({
+      responses: [{ content: "你好", toolCalls: [], finishReason: "stop" }],
+    });
+    const runtime = new RuntimeService({
+      sessionStore,
+      provider,
+      promptAssembler: new LocalPromptAssembler(),
+      relationshipObserver: {
+        getPromptContext: async () => {
+          throw new Error("relationship store down");
+        },
+        isExternalContact: async () => {
+          throw new Error("relationship store down");
+        },
+      },
+      webResearchObserver: { researchForTurn },
+      now: () => NOW,
+    });
+
+    await runtime.run({
+      sessionId: "person-chat:p-42",
+      content: "帮我搜一下 Node.js 最新版本",
+      personId: "p-42",
+    });
+
+    expect(researchForTurn).not.toHaveBeenCalled();
+  });
+
   it("createRuntime 全链路：local_only 隔离与 selfCapabilityObserver 准确反映搜索配置", async () => {
     const dataDir = await makeTempDir();
     const webPort = makeFakeWebPort({

@@ -7,12 +7,14 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -358,16 +360,15 @@ for (const toolName of ["agent-scanner", "software-scanner"]) {
 }
 
 // web-explorer 含第三方运行依赖（@mozilla/readability、linkedom），须独立部署生产依赖后暂存至 tools/web-explorer。
-const webExplorerDeployDir = join(
-  outDir,
-  `.deploy-web-explorer-${process.pid}-${Date.now()}`,
+// 临时部署目录创建在系统 tmpdir() 而非 outDir 内，避免部署失败残留隐藏目录污染便携包清单。
+const webExplorerDeployDir = mkdtempSync(
+  join(tmpdir(), "kotana-pack-web-explorer-"),
 );
-rmSync(webExplorerDeployDir, { recursive: true, force: true });
-mkdirSync(webExplorerDeployDir, { recursive: true });
 
 console.log("部署 web-explorer 独立生产依赖……");
+let webExplorerError = null;
 try {
-  run(
+  const deployResult = spawnSync(
     "pnpm",
     [
       "--filter",
@@ -378,8 +379,15 @@ try {
       "--config.node-linker=hoisted",
       webExplorerDeployDir,
     ],
-    repoRoot,
+    {
+      cwd: repoRoot,
+      stdio: "inherit",
+      shell: true,
+    },
   );
+  if (deployResult.status !== 0) {
+    throw new Error("pnpm deploy web-explorer 执行失败");
+  }
   const staged = stageWebExplorerTool({
     deployDir: webExplorerDeployDir,
     outDir,
@@ -387,8 +395,17 @@ try {
   console.log(
     `web-explorer 已暂存：${staged.targetDir}（${staged.fileCount} 个文件）`,
   );
+} catch (error) {
+  webExplorerError = error;
 } finally {
   rmSync(webExplorerDeployDir, { recursive: true, force: true });
+}
+if (webExplorerError !== null) {
+  fail(
+    webExplorerError instanceof Error
+      ? webExplorerError.message
+      : String(webExplorerError),
+  );
 }
 
 mkdirSync(join(outDir, "pet"), { recursive: true });

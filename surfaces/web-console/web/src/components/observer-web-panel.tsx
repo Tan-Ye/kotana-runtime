@@ -44,12 +44,14 @@ export function WebExploreTab({
   setError,
   setNotice,
   actions,
+  onReload,
 }: {
   readonly busy: boolean;
   readonly setBusy: (v: boolean) => void;
   readonly setError: (v: string | null) => void;
   readonly setNotice: (v: string | null) => void;
   readonly actions: ObserverWebActions;
+  readonly onReload?: () => Promise<void>;
 }) {
   const [status, setStatus] = useState<WebExplorerStatusView | null>(null);
   const [webExploreEnabled, setWebExploreEnabled] = useState(false);
@@ -68,14 +70,32 @@ export function WebExploreTab({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [nextStatus, nextLife] = await Promise.all([
+      const [statusResult, lifeResult] = await Promise.allSettled([
         actions.getWebStatus(),
         actions.getLife(),
       ]);
-      setStatus(nextStatus);
-      applyLifeSettings(nextLife.settings);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      const errors: string[] = [];
+      if (statusResult.status === "fulfilled") {
+        setStatus(statusResult.value);
+      } else {
+        errors.push(
+          statusResult.reason instanceof Error
+            ? statusResult.reason.message
+            : String(statusResult.reason),
+        );
+      }
+      if (lifeResult.status === "fulfilled") {
+        applyLifeSettings(lifeResult.value.settings);
+      } else {
+        errors.push(
+          lifeResult.reason instanceof Error
+            ? lifeResult.reason.message
+            : String(lifeResult.reason),
+        );
+      }
+      if (errors.length > 0) {
+        setError(errors.join("；"));
+      }
     } finally {
       setLoading(false);
     }
@@ -124,18 +144,56 @@ export function WebExploreTab({
   }
 
   async function saveConfig(): Promise<void> {
+    let nextFeeds = feedUrls;
+    let nextBookmarks = bookmarkUrls;
+    const pendingFeed = feedDraft.trim();
+    const pendingBookmark = bookmarkDraft.trim();
+
+    if (pendingFeed) {
+      const verdict = validateWebExploreUrl(pendingFeed);
+      if (!verdict.ok) {
+        setError(`订阅源草稿无效：${verdict.error}`);
+        return;
+      }
+      if (!nextFeeds.includes(verdict.url)) {
+        if (nextFeeds.length >= MAX_WEB_FEED_URLS) {
+          setError(`订阅源最多配置 ${MAX_WEB_FEED_URLS} 个。`);
+          return;
+        }
+        nextFeeds = [...nextFeeds, verdict.url];
+      }
+    }
+
+    if (pendingBookmark) {
+      const verdict = validateWebExploreUrl(pendingBookmark);
+      if (!verdict.ok) {
+        setError(`待读网页草稿无效：${verdict.error}`);
+        return;
+      }
+      if (!nextBookmarks.includes(verdict.url)) {
+        if (nextBookmarks.length >= MAX_WEB_BOOKMARK_URLS) {
+          setError(`待读网页最多配置 ${MAX_WEB_BOOKMARK_URLS} 个。`);
+          return;
+        }
+        nextBookmarks = [...nextBookmarks, verdict.url];
+      }
+    }
+
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const saved = await actions.updateLifeSettings({
         webExploreEnabled,
-        webFeedUrls: feedUrls,
-        webBookmarkUrls: bookmarkUrls,
+        webFeedUrls: nextFeeds,
+        webBookmarkUrls: nextBookmarks,
       });
       applyLifeSettings(saved);
-      const refreshedStatus = await actions.getWebStatus();
-      setStatus(refreshedStatus);
+      if (pendingFeed) setFeedDraft("");
+      if (pendingBookmark) setBookmarkDraft("");
+      const refreshedStatus = await actions.getWebStatus().catch(() => null);
+      if (refreshedStatus) setStatus(refreshedStatus);
+      await onReload?.().catch(() => undefined);
       setNotice("自主网页探索与订阅配置已保存。");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -327,6 +385,7 @@ export function WebExploreTab({
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
+                    if (busy) return;
                     addFeed();
                   }
                 }}
@@ -392,6 +451,7 @@ export function WebExploreTab({
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
+                    if (busy) return;
                     addBookmark();
                   }
                 }}

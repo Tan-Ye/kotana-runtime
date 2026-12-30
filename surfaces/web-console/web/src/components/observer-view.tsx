@@ -466,6 +466,7 @@ export function ObserverView({
           setError={setError}
           setNotice={setNotice}
           actions={actions}
+          onReload={() => loadAll(true)}
         />
       ) : (
         <GrowthTab

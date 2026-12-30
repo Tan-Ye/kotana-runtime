@@ -4,6 +4,7 @@ import {
   appendMessage,
   createSession,
   isCompanionSession,
+  isExternalContactSessionId,
   withSessionSummary,
   type Session,
   type SessionSummary,
@@ -653,6 +654,7 @@ export class RuntimeService {
             .catch(() => undefined)
         : undefined;
     const isExternalContact =
+      isExternalContactSessionId(session.id) ||
       relationship?.role === "contact" ||
       (relationship === undefined &&
         Boolean(

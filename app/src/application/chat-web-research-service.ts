@@ -14,6 +14,7 @@ import { ExecutionPausedError } from "../domain/execution-control.js";
 import {
   MAX_CHAT_READ_URLS,
   containsSensitiveOutboundText,
+  expandOutboundForOverlapCheck,
   hasLocalOnlyMemoryOverlap,
   planChatWebResearch,
   sanitizeUntrustedWebText,
@@ -147,7 +148,7 @@ export class ChatWebResearchService {
     fetchedAt: string,
   ): Promise<ChatWebResearchOutcome> {
     const blockedByLocalOnly = await this.checkLocalOnlyOverlap(
-      targetUrls.join("\n"),
+      expandOutboundForOverlapCheck([input.userText, ...targetUrls]),
     );
     if (blockedByLocalOnly) {
       return buildOutcome({
@@ -206,7 +207,7 @@ export class ChatWebResearchService {
             mode: "read_page",
             targetUrls,
             notice,
-            sources,
+            sources: [],
             fetchedAt,
             errorCode,
           });
@@ -377,7 +378,7 @@ export class ChatWebResearchService {
               mode: "search",
               query,
               notice: formatGateBlockedNotice(error),
-              sources,
+              sources: [],
               fetchedAt,
               errorCode:
                 error instanceof ExecutionPausedError

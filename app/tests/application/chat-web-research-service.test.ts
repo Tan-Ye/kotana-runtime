@@ -327,4 +327,63 @@ describe("ChatWebResearchService", () => {
       }),
     ).rejects.toMatchObject({ name: "AbortError" });
   });
+
+  it("中文 URL 经百分号编码后仍被 local_only 记忆拦截且零调用 readPage", async () => {
+    const readPage = vi.fn();
+    const service = new ChatWebResearchService({
+      webExplorerService: { readPage, search: vi.fn(), getStatus: vi.fn() },
+      listLocalOnlyMemories: async () => [
+        createMemory({
+          id: "loc-zh-1",
+          type: "note",
+          content: "私密代号：星尘计划2026 不外发",
+          createdAt: NOW,
+        }),
+      ],
+      now: () => NOW,
+    });
+
+    const outcome = await service.researchForTurn({
+      userText: "总结 https://example.com/doc/%E6%98%9F%E5%B0%98%E8%AE%A1%E5%88%922026",
+    });
+
+    expect(readPage).not.toHaveBeenCalled();
+    expect(outcome?.status).toBe("blocked");
+    expect(outcome?.errorCode).toBe("LOCAL_ONLY_BLOCKED");
+    expect(outcome?.context.sources).toEqual([]);
+  });
+
+  it("中途触发急停时返回 blocked 并清空已抓取 sources", async () => {
+    const readPage = vi
+      .fn()
+      .mockResolvedValueOnce(makePageResult("https://example.com/first", "第一页正文"))
+      .mockRejectedValueOnce(new ExecutionPausedError("已急停"));
+
+    const service = new ChatWebResearchService({
+      webExplorerService: { readPage, search: vi.fn(), getStatus: vi.fn() },
+      now: () => NOW,
+    });
+
+    const readOutcome = await service.researchForTurn({
+      userText: "总结 https://example.com/first 和 https://example.com/second",
+    });
+    expect(readOutcome?.status).toBe("blocked");
+    expect(readOutcome?.errorCode).toBe("EXECUTION_PAUSED");
+    expect(readOutcome?.context.sources).toEqual([]);
+
+    const searchService = new ChatWebResearchService({
+      webExplorerService: {
+        search: vi.fn(async (q: string) => makeSearchResult(q)),
+        readPage: vi.fn().mockRejectedValue(new ExecutionPausedError("已急停")),
+        getStatus: vi.fn(),
+      },
+      now: () => NOW,
+    });
+    const searchOutcome = await searchService.researchForTurn({
+      userText: "网上查一下 最新科技新闻",
+    });
+    expect(searchOutcome?.status).toBe("blocked");
+    expect(searchOutcome?.errorCode).toBe("EXECUTION_PAUSED");
+    expect(searchOutcome?.context.sources).toEqual([]);
+  });
 });

@@ -72,14 +72,23 @@ export function stageWebExplorerTool({ deployDir, outDir }) {
   rmSync(targetDir, { recursive: true, force: true });
   mkdirSync(targetDir, { recursive: true });
 
+  const sourceBinDir = join(nodeModulesDir, ".bin");
   copyFileSync(pkgPath, join(targetDir, "package.json"));
   cpSync(srcDir, join(targetDir, "src"), { recursive: true, dereference: true });
   cpSync(nodeModulesDir, join(targetDir, "node_modules"), {
     recursive: true,
     dereference: true,
+    // 复制阶段即跳过顶层 .bin，防止悬空符号链接导致 dereference 提前抛 ENOENT。
+    filter: (sourcePath) => {
+      const resolvedSource = resolve(sourcePath);
+      return (
+        resolvedSource !== sourceBinDir &&
+        !resolvedSource.startsWith(`${sourceBinDir}${sep}`)
+      );
+    },
   });
 
-  // 移除 npm/pnpm .bin shim（Windows 上可能包含符号链接或无用包装脚本）。
+  // 兜底移除可能残留的顶层 .bin 目录。
   const binDir = join(targetDir, "node_modules", ".bin");
   if (existsSync(binDir)) {
     rmSync(binDir, { recursive: true, force: true });

@@ -157,3 +157,24 @@ test("stageWebExplorerTool 移除 .bin、通过便携包清单校验并支持从
     assert.equal(typeof explorer.search, "function");
   });
 });
+
+test("stageWebExplorerTool 在复制阶段直接跳过 .bin 目录内容", async () => {
+  await withTempRoot(async (root) => {
+    const deploy = join(root, "deploy");
+    const out = join(root, "out");
+    await mkdir(join(deploy, "src"), { recursive: true });
+    await mkdir(join(deploy, "node_modules", ".bin", "nested"), { recursive: true });
+    await mkdir(join(deploy, "node_modules", "sample-pkg"), { recursive: true });
+    await writeFile(join(deploy, "package.json"), '{"name":"web-explorer","type":"module"}\n');
+    await writeFile(join(deploy, "src", "index.ts"), "export const ok = true;\n");
+    await writeFile(join(deploy, "node_modules", ".bin", "nested", "shim.cmd"), "@echo off\n");
+    await writeFile(join(deploy, "node_modules", "sample-pkg", "index.js"), "export default 1;\n");
+
+    const staged = stageWebExplorerTool({ deployDir: deploy, outDir: out });
+    assert.equal(existsSync(join(staged.targetDir, "node_modules", ".bin")), false);
+    assert.equal(
+      existsSync(join(staged.targetDir, "node_modules", "sample-pkg", "index.js")),
+      true,
+    );
+  });
+});

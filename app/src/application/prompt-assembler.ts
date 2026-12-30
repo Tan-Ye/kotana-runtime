@@ -730,14 +730,17 @@ export class LocalPromptAssembler implements PromptAssembler {
     for (let index = 0; index < webResearch.sources.length; index += 1) {
       const source = webResearch.sources[index]!;
       const kindLabel = source.kind === "page" ? "网页正文" : "检索摘要";
-      const safeTitle = sanitizeUntrustedWebText(source.title || source.url, 120);
-      const safeUrl = sanitizeUntrustedWebText(source.url, 320);
+      const safeTitle = sanitizeSingleLineUntrusted(
+        source.title || source.url,
+        120,
+      );
+      const safeUrl = sanitizeSingleLineUntrusted(source.url, 320);
       const metaParts = [kindLabel];
       if (source.siteName?.trim()) {
-        metaParts.push(sanitizeUntrustedWebText(source.siteName, 40));
+        metaParts.push(sanitizeSingleLineUntrusted(source.siteName, 40));
       }
       if (source.publishedAt?.trim()) {
-        metaParts.push(sanitizeUntrustedWebText(source.publishedAt, 40));
+        metaParts.push(sanitizeSingleLineUntrusted(source.publishedAt, 40));
       }
       if (source.truncated) {
         metaParts.push("正文已截断");
@@ -748,12 +751,18 @@ export class LocalPromptAssembler implements PromptAssembler {
         estimateTokens(itemHeader) +
         estimateTokens(UNTRUSTED_WEB_FENCE_OPEN) +
         estimateTokens(UNTRUSTED_WEB_FENCE_CLOSE) +
-        8;
+        10;
 
       if (remaining <= fenceOverhead + 12) {
         if (renderedSources.length === 0) {
-          // 即使预算紧张，仍保留首条来源标题与 URL，避免模型失去可引用地址。
-          renderedSources.push(itemHeader);
+          // 即使预算紧张，标题与 URL 也必须整体留在围栏内，避免外部可控字段逃逸。
+          renderedSources.push(
+            [
+              UNTRUSTED_WEB_FENCE_OPEN,
+              itemHeader,
+              UNTRUSTED_WEB_FENCE_CLOSE,
+            ].join("\n"),
+          );
         }
         break;
       }
@@ -767,9 +776,9 @@ export class LocalPromptAssembler implements PromptAssembler {
         sanitizeUntrustedWebText(source.excerpt, bodyMaxChars) ||
         "未提供可读正文。";
       const block = [
-        itemHeader,
         UNTRUSTED_WEB_FENCE_OPEN,
-        safeExcerpt,
+        itemHeader,
+        `内容：${safeExcerpt}`,
         UNTRUSTED_WEB_FENCE_CLOSE,
       ].join("\n");
       renderedSources.push(block);
@@ -829,6 +838,12 @@ function clipSectionToBudget(text: string, budgetTokens: number): string {
 /** 记忆正文里的换行与连续空白压成单个空格。 */
 function normalizeWhitespace(text: string): string {
   return text.trim().replace(/\s+/gu, " ");
+}
+
+/** 清洗不可信单行元信息（标题/站点名/时间/URL），压平换行并防围栏逃逸。 */
+function sanitizeSingleLineUntrusted(text: string, maxChars: number): string {
+  const flattened = text.replace(/\s+/gu, " ").trim();
+  return sanitizeUntrustedWebText(flattened, maxChars);
 }
 
 /** 短 ID：取 UUID 前 8 位，便于模型引用，也便于命令层按前缀定位。 */

@@ -112,9 +112,9 @@ const DIRECT_RESEARCH_EXCLUDE_PATTERN =
 const POLITE_PREFIX_PATTERN =
   /^(?:(?:请|麻烦|能不能|可不可以|可以|帮我|给我|帮忙|我想|先)\s*)+/u;
 
-/** 本机状态、个人数据与内部运行对象查询（绝不误发公网搜索）。 */
+/** 本机状态、个人数据、本地开发查询与日常闲聊（绝不误发公网搜索）。 */
 const LOCAL_OR_PERSONAL_PATTERN =
-  /(?:本机|本地电脑|电脑上|记忆|日记|笔记|情绪|心境|精力|预算|费用|用量|工单|会话|软件|已安装|装没装|有没有装|在干嘛|干了什么|做了什么|忙什么|桌宠|人际|联系人)/u;
+  /(?:本机|本地|电脑上|文件|目录|项目|代码|日志|报错|异常|配置|端口|进程|磁盘|内存|环境变量|脚本|测试|用例|package\.json|tsconfig|readme|记忆|日记|笔记|情绪|心境|精力|预算|费用|用量|工单|会话|软件|已安装|装没装|有没有装|在干嘛|干了什么|做了什么|忙什么|桌宠|人际|联系人|吃什么|喝什么|穿什么|去哪玩|好累|困了|睡不着|几点了|星期几|几号)/iu;
 
 /** 以自身/用户视角起头的个人回忆与状态提问。 */
 const PERSONAL_SUBJECT_PREFIX =
@@ -124,9 +124,9 @@ const PERSONAL_SUBJECT_PREFIX =
 const EXPLICIT_SEARCH_TRIGGER_PATTERN =
   /(?:网上查一下|网上查查|网上查|网上搜一下|网上搜|联网查一下|联网查|联网搜一下|联网搜|搜索一下|搜索下|搜一下|搜一搜|搜下|查一下|查一查|查查|查下|查资料|帮查|检索一下|检索)/u;
 
-/** 实时或外部事实信号词。 */
+/** 实时或外部事实信号词（移除孤立的通用时间词以免日常闲聊误触发）。 */
 const REALTIME_SIGNAL_PATTERN =
-  /(?:最新|今天|今日|昨天|本周|近期|今年|实时|新闻|热点|热搜|行情|股价|汇率|天气|比分|发布日期|什么时候发布|出了吗|发布了吗|更新了什么|新特性|多少钱|价格多少)/u;
+  /(?:最新|实时|新闻|热点|热搜|快讯|行情|股价|汇率|天气|比分|赛果|发布日期|什么时候发布|出了吗|发布了吗|更新了什么|新特性|多少钱|价格多少|公告|财报|榜单|排名)/u;
 
 /** 疑问或求知词（需与实时外部信号配合使用）。 */
 const QUESTION_SIGNAL_PATTERN =
@@ -208,6 +208,30 @@ export function extractHttpUrls(text: string): ExtractedHttpUrls {
 export function containsSensitiveOutboundText(text: string): boolean {
   if (!text) return false;
   return SENSITIVE_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+/**
+ * 将待外发文本与安全 URL 解码后的文本合并，供 `local_only` 重叠检查使用。
+ *
+ * 防止中文/非 ASCII 私密词在 `new URL().toString()` 百分号编码后绕过匹配。
+ */
+export function expandOutboundForOverlapCheck(
+  values: readonly string[],
+): string {
+  const parts: string[] = [];
+  for (const raw of values) {
+    if (!raw) continue;
+    parts.push(raw);
+    try {
+      const decoded = decodeURIComponent(raw);
+      if (decoded !== raw) {
+        parts.push(decoded);
+      }
+    } catch {
+      // 非法百分号序列保留原串即可。
+    }
+  }
+  return parts.join("\n");
 }
 
 /**
@@ -375,7 +399,10 @@ export function planChatWebResearch(text: string): ChatWebResearchPlan {
     return { kind: "none" };
   }
 
-  if (containsSensitiveOutboundText(query)) {
+  if (
+    containsSensitiveOutboundText(trimmed) ||
+    containsSensitiveOutboundText(query)
+  ) {
     return {
       kind: "blocked_sensitive",
       mode: "search",
