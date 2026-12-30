@@ -7,7 +7,7 @@ import type { TauriInvoke } from "./tauri-transport";
  *
  * 只负责把请求转给 Tauri 壳的 `launcher_request`，由壳读取
  * `<dataDir>/launcher/control.json` 再访问启动器的本机控制 API。
- * 值班台不直接读写 config.json 或 Windows 凭据。
+ * 主界面不直接读写 config.json 或 Windows 凭据。
  */
 
 /** 启动器看到的 Runtime 状态。 */
@@ -184,7 +184,7 @@ export class LauncherTransport {
     return this.request("POST", "/runtime/restart");
   }
 
-  /** 确保 Runtime 运行并打开值班台。 */
+  /** 确保 Runtime 运行并打开主界面。 */
   openConsole(): Promise<LauncherStatus> {
     return this.request("POST", "/web/start");
   }

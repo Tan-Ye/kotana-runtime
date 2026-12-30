@@ -1,4 +1,3 @@
-import { DEFAULT_PERSONA } from "companion-presence";
 import type { ActionableError } from "../domain/actionable-error.js";
 import { agentNotInstalledError } from "./error-catalog.js";
 import type {
@@ -242,12 +241,16 @@ export function buildWorkOrder(
 ): string {
   const role = readContextText(task.context, "agentRole");
   const toolCatalog = readContextText(task.context, "toolCatalog");
+  const identityName = readContextText(task.context, "identityName") ?? "Kotana";
+  const identitySummary =
+    readContextText(task.context, "identitySummary") ??
+    "本地运行、模型解耦的独立数字个体（工作协作模式）";
 
   return [
-    "你是我的执行助手。我是 Kotana，负责派活和验收；你负责执行，做完向我汇报。",
+    `你是我的执行助手。我是 ${identityName}，负责派活和验收；你负责执行，做完向我汇报。`,
     "",
-    "## 人格",
-    `${DEFAULT_PERSONA.name}：${DEFAULT_PERSONA.summary}`,
+    "## 协作身份",
+    `${identityName}：${identitySummary}`,
     "",
     ...(role === undefined ? [] : ["## 你的岗位", role, ""]),
     ...(contract === undefined

@@ -1,6 +1,7 @@
 import { StrictMode, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app";
+import { ErrorBoundary } from "./components/error-boundary";
 import { MissingIpc } from "./components/missing-ipc";
 import { hasTauriIpc } from "./lib/ipc";
 import { createRuntimeBridge } from "./lib/runtime";
@@ -75,15 +76,19 @@ if (hasTauriIpc()) {
   const store = new KotanaStore(createRuntimeBridge());
   root.render(
     <StrictMode>
-      <StoreContext.Provider value={store}>
-        <App />
-      </StoreContext.Provider>
+      <ErrorBoundary>
+        <StoreContext.Provider value={store}>
+          <App />
+        </StoreContext.Provider>
+      </ErrorBoundary>
     </StrictMode>,
   );
 } else {
   root.render(
     <StrictMode>
-      <BrowserRoot />
+      <ErrorBoundary>
+        <BrowserRoot />
+      </ErrorBoundary>
     </StrictMode>,
   );
 }

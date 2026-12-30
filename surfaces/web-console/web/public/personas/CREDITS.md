@@ -8,7 +8,7 @@
 - 文件：`kotana-chibi-512.jpg`（512×512）、`kotana-chibi-192.jpg`（192×192）
 - 来源：本项目独立生成的 Q 版蓝鲸管家近景头像（非上游 `codex-deepseek-pet` 立绘衍生文件，亦非 DeepSeek 官方发行素材）。
 - 许可：随本项目自有资产采用 **MIT** 许可；页面加载失败时自动回退到 `whale-avatar.tsx` 自绘矢量图。
-- 用户在值班台上传并保存的自定义头像仅持久化在本机 WebView 本地存储（`<dataDir>/web-console/webview`）中，不随仓库分发。
+- 用户在主界面上传并保存的自定义头像仅持久化在本机 WebView 本地存储（`<dataDir>/web-console/webview`）中，不随仓库分发。
 
 ## 大肥鱼（鲸鱼娘）· DeepSeek（历史立绘存档）
 

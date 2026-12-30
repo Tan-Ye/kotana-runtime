@@ -151,7 +151,7 @@ export function Rail({
 
   return (
     <aside
-      aria-label="管家侧栏"
+      aria-label="主导航侧栏"
       className="flex w-full shrink-0 flex-col justify-between px-3 py-2.5 lg:w-[232px]"
       style={{ background: "var(--k-rail-bg)" }}
     >
@@ -355,7 +355,7 @@ export function Rail({
                   session.id === "kotana-companion";
                 const title =
                   session.title?.trim() ||
-                  (isCompanion ? "长期陪伴会话" : session.id);
+                  (isCompanion ? "长期主对话" : session.id);
 
                 return (
                   <button
@@ -391,7 +391,7 @@ export function Rail({
                       )}
                     </div>
                     <span className="truncate text-[11px] text-desk-muted">
-                      {isCompanion ? "QQ · CLI · 值班台共享" : "普通会话"} ·{" "}
+                      {isCompanion ? "QQ · CLI · 主界面共享" : "普通会话"} ·{" "}
                       {session.messages.length} 条
                     </span>
                   </button>
@@ -435,7 +435,7 @@ export function Rail({
             type="button"
             onClick={onResume}
             disabled={controlBusy}
-            title="已急停：正在跑和排队的活都停了，也不再接新活。点击恢复"
+            title="已急停：已暂停派活、自主生活活动与受控操作。点击恢复"
             className="flex w-full items-center justify-center gap-2 rounded-xl border border-desk-amber/40 bg-desk-amber-soft px-3 py-2 text-[12px] font-semibold text-desk-amber transition hover:opacity-90 disabled:opacity-50"
           >
             <Play className="size-3.5" aria-hidden="true" />
@@ -446,11 +446,11 @@ export function Rail({
             type="button"
             onClick={onEmergencyStop}
             disabled={controlBusy}
-            title="急停：停下所有正在跑和排队的活，并不再接新活"
+            title="急停：暂停派活、自主生活活动、活跃计时与受控电脑操作"
             className="flex w-full items-center justify-center gap-2 rounded-xl border border-desk-red/25 bg-desk-red-soft px-3 py-2 text-[12px] font-semibold text-desk-red transition hover:opacity-90 disabled:opacity-50"
           >
             <Square className="size-3.5" aria-hidden="true" />
-            <span>一键急停派活</span>
+            <span>一键急停</span>
           </button>
         )}
       </div>

@@ -59,7 +59,7 @@ function parseArgs(argv) {
   --out <目录>             输出目录，默认 dist-portable
   --skip-build             跳过 pnpm build
   --launcher-exe <路径>    指定启动器 exe
-  --web-console-exe <路径> 指定值班台 exe
+  --web-console-exe <路径> 指定主界面 exe
   --pet-dir <路径>         指定桌宠目录（包含 kotana-pet.exe 与 skins/）`);
         process.exit(0);
         break;
@@ -193,7 +193,7 @@ if (!options.skipBuild) {
   run("pnpm", ["build"], repoRoot);
 }
 
-// 2. 定位并校验启动器、值班台与桌宠产物。
+// 2. 定位并校验启动器、主界面与桌宠产物。
 const launcherExe = options.launcherExe
   ? resolve(repoRoot, options.launcherExe)
   : firstFile([
@@ -232,7 +232,7 @@ const webConsoleExe = options.webConsoleExe
 
 if (!webConsoleExe || !existsSync(webConsoleExe)) {
   fail(
-    "没有找到值班台 exe。请先执行 `pnpm console:build` 或 `pnpm console:build:debug`，或通过 --web-console-exe 指定。",
+    "没有找到主界面 exe。请先执行 `pnpm console:build` 或 `pnpm console:build:debug`，或通过 --web-console-exe 指定。",
   );
 }
 
@@ -376,6 +376,9 @@ for (const name of ["LICENSE", "NOTICE.md"]) {
 for (const name of ["install-portable.mjs", "install-kotana.cmd", "portable-manifest.mjs"]) {
   copyFileSync(join(launcherDir, "scripts", name), join(outDir, name));
 }
+// 生成清单前清理根目录残留的运行时 debug.log，避免把本机历史日志打入固定清单。
+rmSync(join(outDir, "debug.log"), { force: true });
+
 // 5. 输出并立即回读校验清单。data/ 不纳入清单，因为它是运行时可变目录。
 try {
   const result = createAndWritePortableManifest(outDir, {

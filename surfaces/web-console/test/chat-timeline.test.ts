@@ -58,11 +58,11 @@ test("记忆分类、步骤类型、执行者状态与审批来源的所有领�
   const origins: readonly ApprovalOrigin[] = ["cli", "qq", "web"];
   assert.deepEqual(
     origins.map((origin) => approvalOriginLabel(origin)),
-    ["CLI", "QQ 私聊", "值班台"],
+    ["CLI", "QQ 私聊", "主界面"],
   );
   assert.equal(messageOriginLabel({ origin: "qq" }), "来自 QQ 私聊");
   assert.equal(messageOriginLabel({ origin: "cli" }), "来自 CLI");
-  assert.equal(messageOriginLabel({ origin: "web" }), "来自 值班台");
+  assert.equal(messageOriginLabel({ origin: "web" }), "来自 主界面");
 });
 
 test("buildChatTimeline 与 syncDispatchEvents 精确生成五种时间线项并同步最新派活状态", () => {

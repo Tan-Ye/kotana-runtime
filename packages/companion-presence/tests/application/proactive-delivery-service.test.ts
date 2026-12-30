@@ -47,7 +47,7 @@ function makeChannel(
 }
 
 describe("ProactiveDeliveryService", () => {
-  it("按 QQ → 桌宠 → 值班台 → 系统通知兜底，只投递一次", async () => {
+  it("按 QQ → 桌宠 → 主界面 → 系统通知兜底，只投递一次", async () => {
     const sent: ProactiveChannelId[] = [];
     const service = new ProactiveDeliveryService({
       channels: (["qq", "pet", "web", "system"] as const).map((id) =>
@@ -104,7 +104,7 @@ describe("ProactiveDeliveryService", () => {
     ]);
   });
 
-  it("QQ、桌宠、值班台都不可用时走系统通知", async () => {
+  it("QQ、桌宠、主界面都不可用时走系统通知", async () => {
     const sent: ProactiveChannelId[] = [];
     const service = new ProactiveDeliveryService({
       channels: [
@@ -132,7 +132,7 @@ describe("ProactiveDeliveryService", () => {
       channels: [
         makeChannel("qq", { sent, fail: "未绑定" }),
         makeChannel("pet", { sent, fail: "桌宠未启动" }),
-        makeChannel("web", { sent, fail: "值班台未运行" }),
+        makeChannel("web", { sent, fail: "主界面未运行" }),
         makeChannel("system", { sent, fail: "通知被拒绝" }),
       ],
     });
@@ -143,7 +143,7 @@ describe("ProactiveDeliveryService", () => {
         attempts: [
           { channel: "qq", status: "failed", error: "未绑定" },
           { channel: "pet", status: "failed", error: "桌宠未启动" },
-          { channel: "web", status: "failed", error: "值班台未运行" },
+          { channel: "web", status: "failed", error: "主界面未运行" },
           { channel: "system", status: "failed", error: "通知被拒绝" },
         ],
       },

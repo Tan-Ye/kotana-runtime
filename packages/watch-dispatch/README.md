@@ -26,7 +26,7 @@
 
 - `app/` 通过 workspace 依赖引用本包，只负责装配：传入 `dataDir`、文件系统实现、
   派活适配器（走 `DispatchService.run`）与投递通知通道。
-- 值班台通过 Kotana 的 `watch.get` / `watch.update` / `watch.records` 读写设置与
+- 主界面通过 Kotana 的 `watch.get` / `watch.update` / `watch.records` 读写设置与
   时间线，不直接访问文件。
 
 ## 目录结构

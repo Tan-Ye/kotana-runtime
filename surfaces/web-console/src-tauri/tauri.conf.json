@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Kotana 值班台",
+        "title": "Kotana 主界面",
         "width": 1440,
         "height": 900,
         "minWidth": 980,

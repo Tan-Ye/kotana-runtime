@@ -64,7 +64,7 @@ export class DispatchJournalError extends Error {
  * `<dataDir>/steward/dispatch-events.jsonl` 是状态事实来源；
  * `<dataDir>/steward/dispatch-steps.jsonl` 保存中间步骤；
  * `<dataDir>/steward/dispatches.jsonl` 保存完成后的验收报告，
- * 保持值班台既有的读取格式。
+ * 保持主界面既有的读取格式。
  */
 export class FileDispatchRecordStore implements DispatchRecordStore {
   private readonly stewardDir: string;

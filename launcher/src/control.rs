@@ -45,7 +45,7 @@ pub struct RuntimeStatus {
     /// QQ 状态。
     #[serde(default)]
     pub qq: Option<RuntimeQq>,
-    /// 值班台状态。
+    /// 主界面状态。
     #[serde(default)]
     pub web: Option<RuntimeWeb>,
     /// 桌宠状态。
@@ -85,7 +85,7 @@ pub struct RuntimeQq {
     pub state: String,
 }
 
-/// 值班台状态。
+/// 主界面状态。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeWeb {
@@ -108,7 +108,7 @@ impl RuntimeStatus {
             .unwrap_or("idle")
     }
 
-    /// 值班台是否运行中。
+    /// 主界面是否运行中。
     pub fn web_running(&self) -> bool {
         self.web.as_ref().map(|web| web.running).unwrap_or(false)
     }
@@ -219,7 +219,7 @@ impl ControlClient {
         serde_json::from_value(data).map_err(|error| format!("解析 Runtime 状态失败：{error}"))
     }
 
-    /// 启动值班台。
+    /// 启动主界面。
     pub fn web_start(&self) -> Result<(), String> {
         self.request("POST", "/web/start").map(|_| ())
     }

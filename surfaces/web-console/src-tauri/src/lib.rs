@@ -1,4 +1,4 @@
-//! Kotana 值班台：展示壳。
+//! Kotana 主界面：展示壳。
 //!
 //! 这个进程只做三件事：显示窗口与托盘、把 WebView 的查询转给父进程 Kotana、
 //! 在父进程退出或主动停止时结束自己。它不读数据文件，不启动 Node，
@@ -223,9 +223,9 @@ fn is_allowed_method(method: &str) -> bool {
     ALLOWED_METHODS.contains(&method)
 }
 
-/// 启动器控制面允许值班台调用的方法与路径。
+/// 启动器控制面允许主界面调用的方法与路径。
 ///
-/// 与启动器 `launcher_server.rs` 的端点保持一致；值班台只是转发，
+/// 与启动器 `launcher_server.rs` 的端点保持一致；主界面只是转发，
 /// 不直接读写 `config.json` 或 Windows 凭据。
 const LAUNCHER_ENDPOINTS: &[(&str, &str)] = &[
     ("GET", "/status"),
@@ -305,7 +305,7 @@ enum LaunchMode {
 /// 解析后的启动参数。
 #[derive(Debug)]
 struct LaunchOptions {
-    /// Kotana 显式传入的数据目录；值班台只在其下的 `web-console/` 写自有状态。
+    /// Kotana 显式传入的数据目录；主界面只在其下的 `web-console/` 写自有状态。
     data_dir: PathBuf,
     /// 本次启动要执行的动作。
     mode: LaunchMode,
@@ -529,7 +529,7 @@ fn focus_main_window(app: &tauri::AppHandle) {
 /// 接管主窗口的关闭行为。
 ///
 /// 应用有托盘常驻，关窗口只是收起来：主窗口隐藏、进程继续跑。
-/// 真正退出只能走托盘菜单里的「退出值班台」或 Kotana 停止。
+/// 真正退出只能走托盘菜单里的「退出主界面」或 Kotana 停止。
 ///
 /// 托盘没建好时不拦截关闭：窗口一藏起来就没有任何入口能把它叫回来，
 /// 这种状态下宁可直接退出。
@@ -577,12 +577,12 @@ fn append_log(path: &Path, message: &str) {
 /// 没有它，后台进程只能靠任务管理器结束。
 fn create_tray(app: &tauri::AppHandle, data_dir: &Path) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "打开主界面", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出值班台", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出主界面", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&show, &separator, &quit])?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("Kotana 值班台")
+        .tooltip("Kotana 主界面")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -632,12 +632,12 @@ fn create_tray(app: &tauri::AppHandle, data_dir: &Path) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 启动值班台。
+/// 启动主界面。
 pub fn run() {
     let options = match parse_launch_args(env::args().skip(1)) {
         Ok(options) => options,
         Err(error) => {
-            eprintln!("Kotana 值班台启动失败：{error}");
+            eprintln!("Kotana 主界面启动失败：{error}");
             process::exit(2);
         }
     };
@@ -659,7 +659,7 @@ pub fn run() {
 
     if let Err(error) = std::fs::create_dir_all(&instance_dir) {
         eprintln!(
-            "无法创建值班台数据目录（{}）：{error}",
+            "无法创建主界面数据目录（{}）：{error}",
             instance_dir.display()
         );
         process::exit(1);
@@ -715,10 +715,10 @@ pub fn run() {
                     }
                 }
             };
-            // 启动器管理的值班台即使没有托盘，关闭窗口也只隐藏。
+            // 启动器管理的主界面即使没有托盘，关闭窗口也只隐藏。
             track_main_window_close(app.handle(), tray_ready || no_tray);
             // 主窗口在 tauri.conf.json 里默认隐藏（避免首帧白屏），拉起后必须主动显示；
-            // 否则 Runtime/启动器启动的值班台只在进程里存在，用户看不到窗口。
+            // 否则 Runtime/启动器启动的主界面只在进程里存在，用户看不到窗口。
             focus_main_window(app.handle());
             Ok(())
         })
@@ -728,7 +728,7 @@ pub fn run() {
             kotana_app_exit,
         ])
         .run(context)
-        .expect("启动 Kotana 值班台失败");
+        .expect("启动 Kotana 主界面失败");
 }
 
 /// 输出运行状态；不创建窗口，也不影响已有实例。
@@ -764,7 +764,7 @@ fn quit_instance(lock_path: &Path) {
     }
 }
 
-/// 退出整个值班台；悬浮窗的右键菜单与页面按钮用它做真正的退出。
+/// 退出整个主界面；悬浮窗的右键菜单与页面按钮用它做真正的退出。
 #[tauri::command]
 fn kotana_app_exit(app: tauri::AppHandle) {
     app.exit(0);
@@ -778,12 +778,12 @@ async fn kotana_request(
     payload: Value,
 ) -> Result<Value, String> {
     if !is_allowed_method(&method) {
-        return Err(format!("值班台不支持请求：{method}"));
+        return Err(format!("主界面不支持请求：{method}"));
     }
     let bridge = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || request(&bridge, &method, payload))
         .await
-        .map_err(|error| format!("值班台请求调度失败：{error}"))?
+        .map_err(|error| format!("主界面请求调度失败：{error}"))?
 }
 
 /// 转发一条启动器控制请求；仅设置中心使用，路径由白名单限定。
@@ -1049,7 +1049,7 @@ fn start_stdin_reader(app: tauri::AppHandle, bridge: BridgeState) {
             });
         }
 
-        // 父进程关闭 stdin 表示 Kotana 已退出；值班台跟随退出。
+        // 父进程关闭 stdin 表示 Kotana 已退出；主界面跟随退出。
         if let Ok(mut connected) = bridge.connected.lock() {
             *connected = false;
         }

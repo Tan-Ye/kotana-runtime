@@ -1,7 +1,7 @@
 //! 启动器本机控制 API。
 //!
 //! 只监听 `127.0.0.1` 的随机端口，要求 Bearer 令牌；端口和令牌写入
-//! `<dataDir>/launcher/control.json`，供值班台的 `launcher_request` 读取。
+//! `<dataDir>/launcher/control.json`，供主界面的 `launcher_request` 读取。
 //! 这里同时承载设置、Runtime 生命周期和 QQ 绑定的业务逻辑。
 
 use crate::autostart;
@@ -37,7 +37,7 @@ pub fn read_control_file(data_dir: &Path) -> Result<Option<ControlFile>, String>
     control::read_file(&control_path(data_dir))
 }
 
-/// 值班台可见的 Runtime 状态。
+/// 主界面可见的 Runtime 状态。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeView {
@@ -49,7 +49,7 @@ pub struct RuntimeView {
     pub provider: Option<String>,
     /// Runtime 使用的模型。
     pub model: Option<String>,
-    /// 值班台是否运行中。
+    /// 主界面是否运行中。
     pub web_running: bool,
     /// QQ 是否已绑定。
     pub qq_bound: bool,
@@ -226,7 +226,7 @@ impl Launcher {
     ///
     /// Provider 配置只在 Runtime 启动时读取，无法热加载。保存后停在
     /// 「需要重启」的半程状态会打断首次使用引导，因此这里在保存完成后
-    /// 直接重启；值班台会由重启流程重新拉起并回到未完成的引导。
+    /// 直接重启；主界面会由重启流程重新拉起并回到未完成的引导。
     pub fn save_settings(&self, input: &SaveSettingsInput) -> Result<StatusResponse, String> {
         self.run_op(|| {
             let saved = settings::save(&self.layout.data_dir, input)?;
@@ -366,7 +366,7 @@ impl Launcher {
         })
     }
 
-    /// 重启 Runtime：先停止，再按当前设置启动；原来打开的值班台会重新拉起。
+    /// 重启 Runtime：先停止，再按当前设置启动；原来打开的主界面会重新拉起。
     pub fn restart_runtime(&self) -> Result<StatusResponse, String> {
         self.run_op(|| {
             let _guard = self
@@ -388,7 +388,7 @@ impl Launcher {
         self.start_runtime_locked()?;
 
         if web_was_running {
-            // 值班台原本由 Runtime 拉起；重启后尽力恢复，失败不改变重启结论。
+            // 主界面原本由 Runtime 拉起；重启后尽力恢复，失败不改变重启结论。
             if let Ok(client) = self.require_client() {
                 let _ = client.web_start();
             }
@@ -397,7 +397,7 @@ impl Launcher {
         Ok(())
     }
 
-    /// 确保 Runtime 运行并拉起值班台；已隐藏的值班台会被重新唤起。
+    /// 确保 Runtime 运行并拉起主界面；已隐藏的主界面会被重新唤起。
     pub fn web_start(&self) -> Result<StatusResponse, String> {
         self.run_op(|| {
             let _guard = self
@@ -413,8 +413,8 @@ impl Launcher {
             let status = client.status()?;
 
             if status.web_running() {
-                // 值班台以 --no-tray 运行，关闭窗口只是隐藏；再启动一次会通过
-                // 值班台自己的单实例通道把已有窗口带到前台。
+                // 主界面以 --no-tray 运行，关闭窗口只是隐藏；再启动一次会通过
+                // 主界面自己的单实例通道把已有窗口带到前台。
                 self.focus_web_console();
             } else {
                 client.web_start()?;
@@ -424,7 +424,7 @@ impl Launcher {
         })
     }
 
-    /// 启动一个短暂的第二个值班台进程，用来聚焦已有窗口。
+    /// 启动一个短暂的第二个主界面进程，用来聚焦已有窗口。
     fn focus_web_console(&self) {
         let Some(exe) = &self.layout.web_console_exe else {
             return;

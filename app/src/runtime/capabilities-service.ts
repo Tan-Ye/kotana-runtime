@@ -7,7 +7,7 @@
  * - 岗位来自 `AgentRoleStore`；
  * - 可启动软件示例来自 `SoftwareScanner`，只展示当前真的能启动的条目。
  *
- * 输出同时给值班台的对话空状态、输入框提示和 Agents 页使用，避免三处各写一份
+ * 输出同时给主界面的对话空状态、输入框提示和 Agents 页使用，避免三处各写一份
  * 会与实现漂移的静态清单。
  */
 import type { SoftwareScanItem, SoftwareScanResult } from "../adapters/software/software-scanner.js";
@@ -96,7 +96,7 @@ export interface CapabilityExampleView {
  * 新手第一次成功用的默认场景。
  *
  * 与 examples 不同：这里只放当前真的可以执行的能力，不携带不可用状态与修复
- * 入口。值班台据此生成「点击就能跑」的场景，不再让用户自己想话术。
+ * 入口。主界面据此生成「点击就能跑」的场景，不再让用户自己想话术。
  */
 export interface CapabilityScenarioView {
   readonly id: string;
@@ -112,7 +112,7 @@ export interface CapabilityScenarioView {
   readonly recommended: boolean;
 }
 
-/** 值班台能力分工的完整视图。 */
+/** 主界面能力分工的完整视图。 */
 export interface CapabilitiesView {
   readonly schemaVersion: 1;
   readonly scannedAt: string;
@@ -184,7 +184,7 @@ const SCENARIO_ETA: Partial<Record<CapabilityId, string>> = {
 const CHAT_SCENARIO: CapabilityScenarioView = {
   id: "chat.intro",
   title: "先聊一句，确认链路通了",
-  prompt: "你好，第一次见面，介绍一下你能帮我做什么",
+  prompt: "你好，初次见面，先打个招呼吧",
   capability: "chat",
   capabilityLabel: "聊天",
   executorId: "kotana",

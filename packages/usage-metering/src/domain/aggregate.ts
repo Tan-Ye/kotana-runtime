@@ -92,7 +92,7 @@ export interface UsageWindow {
   readonly cost: UsageCostView;
 }
 
-/** 值班台展示用的完整摘要。 */
+/** 主界面展示用的完整摘要。 */
 export interface UsageSummary {
   readonly schemaVersion: 1;
   readonly generatedAt: string;

@@ -22,7 +22,7 @@
 
 与其他子项目：
 
-- 由 `app/` 以 workspace 依赖调用，为 `/tools`、值班台软件页与 `/task` 提供清单；
+- 由 `app/` 以 workspace 依赖调用，为 `/tools`、主界面软件页与 `/task` 提供清单；
 - `app/` 的 `resolveAppLaunch` 用它确认具名软件当前是否真的可启动；
 - `SoftwareScanner` 是零副作用库入口（`"."`），`./entry`（`src/main.ts`）是独立进程入口。
 

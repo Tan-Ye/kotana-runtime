@@ -3,7 +3,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * 开发环境启动 Tauri 值班台（联调模式）。
+ * 开发环境启动 Tauri 主界面（联调模式）。
  *
  * `tauri dev` 本身不会传 `--data-dir`，这里显式读取 `KOTANA_DATA_DIR`
  * 或仓库根目录 `.kotana-dev`（与启动器及 Kotana 开发环境约定一致）。

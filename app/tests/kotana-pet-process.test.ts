@@ -91,7 +91,7 @@ describe("KotanaPetProcess 与 PetSettingsStore", () => {
     proc.showBubble({ text: "你好 Kotana" });
     proc.setState("busy");
     proc.setMenuItems([
-      { id: "toggle-console", label: "打开值班台", event: "console.toggle" },
+      { id: "toggle-console", label: "打开主界面", event: "console.toggle" },
     ]);
 
     child.stdout.write(

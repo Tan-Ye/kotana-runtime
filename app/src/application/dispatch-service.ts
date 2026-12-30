@@ -70,7 +70,7 @@ export type AppLaunchResolution =
   | { readonly ok: true; readonly target: AppLaunchTarget }
   | { readonly ok: false; readonly reason: string };
 
-/** 派活记录/步骤/报告变更事件（供值班台事件推送合并刷新）。 */
+/** 派活记录/步骤/报告变更事件（供主界面事件推送合并刷新）。 */
 export interface DispatchChangeEvent {
   readonly dispatchId?: string;
 }

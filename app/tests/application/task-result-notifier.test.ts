@@ -1,4 +1,4 @@
-﻿import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { ProactiveDeliveryService } from "companion-presence";
 import type { ProactiveChannel } from "companion-presence";
 import {
@@ -78,7 +78,7 @@ describe("TaskResultNotifier", () => {
       error: "端口被占用",
     });
 
-    // 值班台是最近活跃渠道：站内消息收到，QQ 与桌宠不重复收。
+    // 主界面是最近活跃渠道：站内消息收到，QQ 与桌宠不重复收。
     expect(web.sent).toEqual(["【工单失败】部署测试环境：端口被占用"]);
     expect(qq.sent).toEqual([]);
     expect(pet.sent).toEqual([]);

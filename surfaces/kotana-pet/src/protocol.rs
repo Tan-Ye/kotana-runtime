@@ -236,7 +236,7 @@ mod tests {
             "items": [
               {
                 "id": "toggle-console",
-                "label": "打开值班台",
+                "label": "打开主界面",
                 "event": "console.toggle",
                 "payload": { "source": "pet-menu" }
               },

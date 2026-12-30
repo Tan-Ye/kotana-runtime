@@ -1,12 +1,12 @@
 /**
- * 值班台独立检视 / 自检共享桩宿主（零外部依赖）。
+ * 主界面独立检视 / 自检共享桩宿主（零外部依赖）。
  *
  * 同时服务于两种独立启动模式：
  * 1. 浏览器秒开检视（`pnpm console:preview` 或无 IPC 说明页点击进入）；
  * 2. Tauri 真窗口独立宿主（`scripts/standalone.mjs` 通过 stdio JSONL + 本地 HTTP 桩喂数）。
  *
  * 注意：此模块仅在显式开启独立检视或运行 `standalone.mjs` 时激活；
- * 生产环境由 Kotana 主程序拉起值班台时绝不触发，不掩盖真实连接错误。
+ * 生产环境由 Kotana 主程序拉起主界面时绝不触发，不掩盖真实连接错误。
  */
 import type {
   ApprovalRequest,
@@ -98,9 +98,9 @@ export function createStandaloneMockResponder(
   };
 
   let persona: Persona = {
-    name: "大肥鱼",
-    summary: "负责接话、记事、验收汇报；复杂代码与文档自动分给本机执行者处理。",
-    description: "本地优先、温和利落的个人管家。",
+    name: "Kotana",
+    summary: "本地运行、模型解耦的独立数字个体",
+    description: "本地优先、持续存在、可自主生活与长期成长的独立数字个体。",
     updatedAt: iso(-3_600_000),
   };
 
@@ -361,14 +361,14 @@ export function createStandaloneMockResponder(
       detail: "type_text (186 字)",
       taskText: "把今天的单测验收结论填进飞书周报草稿窗口，不点发送",
       toolName: "type_text",
-      argsPreview: 'window="飞书 - 研发周报草稿" text="本周完成值班台 chat 界面重构…"',
+      argsPreview: 'window="飞书 - 研发周报草稿" text="本周完成主界面 chat 界面重构…"',
       preview: {
         kind: "desktop",
         action: "输入文本",
         target: "Feishu",
         window: "飞书 - 研发周报草稿",
         element: "正文编辑区",
-        content: "本周完成值班台 chat 界面重构与独立自检模式（共 186 字）",
+        content: "本周完成主界面 chat 界面重构与独立自检模式（共 186 字）",
         summary: "向飞书周报草稿编辑框填入汇总段落，不触发发送动作",
         detail: "示例历史桌面审批记录",
       },
@@ -828,7 +828,7 @@ export function createStandaloneMockResponder(
       id: "control-audit",
       label: "控制面审计日志",
       relativePath: "control/audit.jsonl",
-      description: "记录值班台与控制接口的写操作、限流与拒绝事实。",
+      description: "记录主界面与控制接口的写操作、限流与拒绝事实。",
       exists: true,
       bytes: 12_288,
       lines: 36,
@@ -2949,9 +2949,9 @@ export function createStandaloneMockResponder(
         return persona;
       case "persona.reset":
         persona = {
-          name: "大肥鱼",
-          summary: "负责接话、记事、验收汇报；复杂代码与文档自动分给本机执行者处理。",
-          description: "本地优先、温和利落的个人管家。",
+          name: "Kotana",
+          summary: "本地运行、模型解耦的独立数字个体",
+          description: "本地优先、持续存在、可自主生活与长期成长的独立数字个体。",
           updatedAt: new Date().toISOString(),
         };
         return persona;
@@ -3321,7 +3321,7 @@ export function createStandaloneMockResponder(
       case "chat.send":
         return handleChatSend(String(args["text"] ?? ""));
       default:
-        throw new Error(`值班台不支持请求：${method}`);
+        throw new Error(`主界面不支持请求：${method}`);
     }
   }
 

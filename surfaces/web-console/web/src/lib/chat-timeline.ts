@@ -175,7 +175,7 @@ export function messageOriginLabel(metadata: Message["metadata"]): string {
   const origin = metadata?.["origin"];
   if (origin === "cli") return "来自 CLI";
   if (origin === "qq") return "来自 QQ 私聊";
-  if (origin === "web") return "来自 值班台";
+  if (origin === "web") return "来自 主界面";
   return "历史消息";
 }
 
@@ -183,7 +183,7 @@ export function messageOriginLabel(metadata: Message["metadata"]): string {
 export function approvalOriginLabel(origin: ApprovalOrigin): string {
   if (origin === "cli") return "CLI";
   if (origin === "qq") return "QQ 私聊";
-  return "值班台";
+  return "主界面";
 }
 
 /** 合并持久化会话消息与本地事件，按时间正序生成判别时间线。 */

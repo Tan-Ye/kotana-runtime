@@ -360,7 +360,7 @@ export function AgentsView({
       )}
 
       <p className="mt-4 text-[11.5px] leading-5 text-desk-muted">
-        登录只提供文字指引，不在值班台内做二维码轮询。装完会自动探测一次版本，
+        登录只提供文字指引，不在主界面内做二维码轮询。装完会自动探测一次版本，
         并真实调用一次来确认可用，结果保留在卡片详情上。
       </p>
     </section>

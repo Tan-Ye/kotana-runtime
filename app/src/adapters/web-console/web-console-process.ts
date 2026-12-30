@@ -4,17 +4,17 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { redactControlText } from "../../control-plane/redaction.js";
 
-/** 值班台请求的处理函数；由 Kotana 的 WebConsoleService 提供。 */
+/** 主界面请求的处理函数；由 Kotana 的 WebConsoleService 提供。 */
 export type WebConsoleRequestHandler = (
   method: string,
   payload: unknown,
   source?: string,
 ) => Promise<unknown>;
 
-/** 值班台日志级别。 */
+/** 主界面日志级别。 */
 export type WebConsoleLogLevel = "info" | "warn" | "error";
 
-/** 值班台日志输出。 */
+/** 主界面日志输出。 */
 export type WebConsoleLog = (
   level: WebConsoleLogLevel,
   message: string,
@@ -39,11 +39,11 @@ export type WebConsoleRun = (
   timeoutMs: number,
 ) => Promise<{ stdout: string; stderr: string }>;
 
-/** 值班台适配器配置。 */
+/** 主界面适配器配置。 */
 export interface WebConsoleProcessOptions {
-  /** Kotana 数据目录；值班台缓存与锁文件都在其下的 `web-console/`。 */
+  /** Kotana 数据目录；主界面缓存与锁文件都在其下的 `web-console/`。 */
   readonly dataDir: string;
-  /** 显式指定值班台 exe；优先于 `KOTANA_WEB_CONSOLE_EXE` 和默认部署路径。 */
+  /** 显式指定主界面 exe；优先于 `KOTANA_WEB_CONSOLE_EXE` 和默认部署路径。 */
   readonly exePath?: string;
   /** 只读请求处理函数。 */
   readonly handler: WebConsoleRequestHandler;
@@ -55,7 +55,7 @@ export interface WebConsoleProcessOptions {
   readonly run?: WebConsoleRun;
 }
 
-/** 值班台主动推送事件主题白名单（与 Tauri 壳及前端保持一致）。 */
+/** 主界面主动推送事件主题白名单（与 Tauri 壳及前端保持一致）。 */
 export type WebConsoleEventTopic =
   | "approvals.changed"
   | "execution-control.changed"
@@ -86,11 +86,11 @@ interface ConsoleRequestLine {
 }
 
 /**
- * 值班台进程适配器。
+ * 主界面进程适配器。
  *
- * Kotana 拉起 Tauri 值班台时使用管道：子进程 stdout 里的请求转发给
+ * Kotana 拉起 Tauri 主界面时使用管道：子进程 stdout 里的请求转发给
  * `WebConsoleService`，响应与主动推送事件写回 stdin。Kotana 退出时关闭
- * 自己拉起的进程，值班台读到 stdin EOF 后自动退出。
+ * 自己拉起的进程，主界面读到 stdin EOF 后自动退出。
  */
 export class WebConsoleProcess {
   /** 规范化后的数据目录。 */
@@ -105,15 +105,15 @@ export class WebConsoleProcess {
   private readonly spawn: WebConsoleSpawn;
   /** 一次性命令执行函数。 */
   private readonly run: WebConsoleRun;
-  /** 当前由本进程拉起的值班台。 */
+  /** 当前由本进程拉起的主界面。 */
   private child: ChildProcess | null = null;
   /** 主动推送事件递增序号。 */
   private nextEventSeq = 0;
 
-  /** 创建值班台适配器；构造阶段不检查 exe，避免影响其它 CLI 命令。 */
+  /** 创建主界面适配器；构造阶段不检查 exe，避免影响其它 CLI 命令。 */
   constructor(options: WebConsoleProcessOptions) {
     if (!isAbsolute(options.dataDir)) {
-      throw new Error(`值班台 dataDir 必须是绝对路径：${options.dataDir}`);
+      throw new Error(`主界面 dataDir 必须是绝对路径：${options.dataDir}`);
     }
 
     this.dataDir = resolve(options.dataDir);
@@ -124,7 +124,7 @@ export class WebConsoleProcess {
     this.run = options.run ?? defaultRun;
   }
 
-  /** 值班台 exe 路径：显式 > 环境变量 > `<dataDir>/tools/web-console/`。 */
+  /** 主界面 exe 路径：显式 > 环境变量 > `<dataDir>/tools/web-console/`。 */
   resolveExePath(): string {
     const explicit =
       this.explicitExePath ?? process.env.KOTANA_WEB_CONSOLE_EXE?.trim();
@@ -133,22 +133,22 @@ export class WebConsoleProcess {
       : resolve(this.dataDir, "tools", "web-console", "kotana-web-console.exe");
   }
 
-  /** 拉起值班台并等待进程创建完成。 */
+  /** 拉起主界面并等待进程创建完成。 */
   async start(): Promise<WebConsoleStatus> {
     const current = await this.status();
     if (current.running) {
-      throw new Error("值班台已在运行，请先 /web stop");
+      throw new Error("主界面已在运行，请先 /web stop");
     }
 
     const exePath = this.resolveExePath();
     if (!existsSync(exePath)) {
       throw new Error(
-        `值班台未安装：${exePath}（可设置 KOTANA_WEB_CONSOLE_EXE 指向 kotana-web-console.exe）`,
+        `主界面未安装：${exePath}（可设置 KOTANA_WEB_CONSOLE_EXE 指向 kotana-web-console.exe）`,
       );
     }
 
     const args = ["--data-dir", this.dataDir];
-    // 启动器管理值班台时不创建托盘，避免出现第二个托盘图标。
+    // 启动器管理主界面时不创建托盘，避免出现第二个托盘图标。
     if (isEnabledFlag(process.env.KOTANA_WEB_CONSOLE_NO_TRAY)) {
       args.push("--no-tray");
     }
@@ -167,7 +167,7 @@ export class WebConsoleProcess {
       `${JSON.stringify({ kind: "hello", schemaVersion: 1 })}\n`,
     );
 
-    this.log("info", `值班台已启动：${exePath}`);
+    this.log("info", `主界面已启动：${exePath}`);
     return {
       schemaVersion: 1,
       running: true,
@@ -213,7 +213,7 @@ export class WebConsoleProcess {
         };
       }
     } catch (error) {
-      this.log("info", `值班台状态查询失败：${formatError(error)}`);
+      this.log("info", `主界面状态查询失败：${formatError(error)}`);
     }
 
     return {
@@ -224,7 +224,7 @@ export class WebConsoleProcess {
     };
   }
 
-  /** 显式停止值班台；本进程没有子进程时用 `--quit` 停止其它实例。 */
+  /** 显式停止主界面；本进程没有子进程时用 `--quit` 停止其它实例。 */
   async stop(): Promise<void> {
     if (this.child !== null) {
       await this.closeChild(3000);
@@ -242,13 +242,13 @@ export class WebConsoleProcess {
         ["--quit", "--data-dir", this.dataDir],
         10_000,
       );
-      this.log("info", "已停止值班台。");
+      this.log("info", "已停止主界面。");
     } catch (error) {
-      this.log("warn", `停止值班台失败：${formatError(error)}`);
+      this.log("warn", `停止主界面失败：${formatError(error)}`);
     }
   }
 
-  /** Kotana 退出时只关闭自己拉起的实例，不影响其它 Kotana 的值班台。 */
+  /** Kotana 退出时只关闭自己拉起的实例，不影响其它 Kotana 的主界面。 */
   async dispose(): Promise<void> {
     if (this.child === null) {
       return;
@@ -257,9 +257,9 @@ export class WebConsoleProcess {
   }
 
   /**
-   * 向已连接的值班台子进程主动推送一条事件帧。
+   * 向已连接的主界面子进程主动推送一条事件帧。
    *
-   * 值班台未运行或管道不可写时静默返回 `false`，避免在无值班台模式下刷警告。
+   * 主界面未运行或管道不可写时静默返回 `false`，避免在无主界面模式下刷警告。
    */
   publishEvent(topic: WebConsoleEventTopic, payload?: unknown): boolean {
     const stdin = this.child?.stdin;
@@ -283,7 +283,7 @@ export class WebConsoleProcess {
     } catch (error) {
       this.log(
         "warn",
-        `序列化值班台推送事件失败（${topic}）：${redactControlText(formatError(error))}`,
+        `序列化主界面推送事件失败（${topic}）：${redactControlText(formatError(error))}`,
       );
       return false;
     }
@@ -292,7 +292,7 @@ export class WebConsoleProcess {
     if (byteLength > MAX_LINE_BYTES) {
       this.log(
         "warn",
-        `忽略超过 ${MAX_LINE_BYTES} 字节的值班台推送事件（${topic}，${byteLength} 字节）`,
+        `忽略超过 ${MAX_LINE_BYTES} 字节的主界面推送事件（${topic}，${byteLength} 字节）`,
       );
       return false;
     }
@@ -303,7 +303,7 @@ export class WebConsoleProcess {
     } catch (error) {
       this.log(
         "warn",
-        `发送值班台推送事件失败（${topic}）：${redactControlText(formatError(error))}`,
+        `发送主界面推送事件失败（${topic}）：${redactControlText(formatError(error))}`,
       );
       return false;
     }
@@ -312,7 +312,7 @@ export class WebConsoleProcess {
   /** 配置子进程的输入输出转发（带单行最大字节上限防 OOM，并捕获 stdin EPIPE）。 */
   private pipeChild(child: ChildProcess): void {
     child.stdin?.on("error", (error) => {
-      this.log("warn", `值班台 stdin 写入异常：${redactControlText(formatError(error))}`);
+      this.log("warn", `主界面 stdin 写入异常：${redactControlText(formatError(error))}`);
     });
 
     if (child.stdout !== null) {
@@ -336,7 +336,7 @@ export class WebConsoleProcess {
             }
             const partBytes = Buffer.byteLength(part, "utf8");
             if (pendingBytes + partBytes > maxLineBytes) {
-              this.log("warn", `忽略超过 ${maxLineBytes} 字节的异常值班台消息行`);
+              this.log("warn", `忽略超过 ${maxLineBytes} 字节的异常主界面消息行`);
               pending = "";
               pendingBytes = 0;
               continue;
@@ -351,7 +351,7 @@ export class WebConsoleProcess {
           if (!skippingOversized) {
             const restBytes = Buffer.byteLength(rest, "utf8");
             if (pendingBytes + restBytes > maxLineBytes) {
-              this.log("warn", `忽略超过 ${maxLineBytes} 字节的异常值班台消息行`);
+              this.log("warn", `忽略超过 ${maxLineBytes} 字节的异常主界面消息行`);
               pending = "";
               pendingBytes = 0;
               skippingOversized = true;
@@ -371,7 +371,7 @@ export class WebConsoleProcess {
       });
       errors.on("line", (line) => {
         if (line.trim()) {
-          this.log("warn", `[值班台] ${truncateForLog(redactControlText(line))}`);
+          this.log("warn", `[主界面] ${truncateForLog(redactControlText(line))}`);
         }
       });
     }
@@ -382,7 +382,7 @@ export class WebConsoleProcess {
       }
       this.log(
         code === 0 ? "info" : "warn",
-        `值班台已退出（code=${String(code)} signal=${String(signal)}）`,
+        `主界面已退出（code=${String(code)} signal=${String(signal)}）`,
       );
     });
   }
@@ -394,7 +394,7 @@ export class WebConsoleProcess {
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        reject(new Error("值班台启动超时"));
+        reject(new Error("主界面启动超时"));
       }, 5000);
 
       child.once("spawn", () => {
@@ -430,7 +430,7 @@ export class WebConsoleProcess {
       // 畸形请求可能夹带密钥或正文；日志只保留脱敏后的短片段。
       this.log(
         "warn",
-        `无法解析值班台消息：${truncateForLog(redactControlText(trimmed))}`,
+        `无法解析主界面消息：${truncateForLog(redactControlText(trimmed))}`,
       );
       return;
     }
@@ -465,13 +465,13 @@ export class WebConsoleProcess {
   private write(message: unknown): void {
     const stdin = this.child?.stdin;
     if (stdin === null || stdin === undefined || !stdin.writable) {
-      this.log("warn", "值班台已断开，响应未发送");
+      this.log("warn", "主界面已断开，响应未发送");
       return;
     }
     try {
       stdin.write(`${JSON.stringify(message)}\n`);
     } catch (error) {
-      this.log("warn", `发送值班台响应失败：${redactControlText(formatError(error))}`);
+      this.log("warn", `发送主界面响应失败：${redactControlText(formatError(error))}`);
     }
   }
 

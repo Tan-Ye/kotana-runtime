@@ -122,7 +122,7 @@ export interface LifeTickResult {
 /** 默认给模型看的近期活动窗口（72 小时）。 */
 const PROMPT_ACTIVITY_WINDOW_MS = 72 * 3_600_000;
 
-/** 个人空间单文件只读预览结果（供值班台 `life.home.read` 使用）。 */
+/** 个人空间单文件只读预览结果（供主界面 `life.home.read` 使用）。 */
 export interface HomeFileReadResult {
   readonly relativePath: string;
   readonly subdir: HomeSubdirectory;

@@ -3,7 +3,7 @@
  *
  * 把 Runtime 内部的普通 Error、派活拒绝、Provider 配置问题等映射成稳定的
  * `ActionableError`，并集中维护「错误码 → 下一步动作」的文案。这样 CLI / QQ /
- * 值班台不需要各自判断错误类型，也不会出现三套不一致的解释。
+ * 主界面不需要各自判断错误类型，也不会出现三套不一致的解释。
  */
 import {
   isActionableError,

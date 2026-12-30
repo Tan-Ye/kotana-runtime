@@ -24,6 +24,17 @@ const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u;
 const MAX_FILES = 100_000;
 const MAX_PATH_LENGTH = 4_096;
 
+/** 运行时由 WebView2/Chromium 或输入法 DLL 动态追加的固定日志文件白名单。 */
+const IGNORED_RUNTIME_LOG_FILES = new Set([
+  "debug.log",
+  "web-console/debug.log",
+  "pet/debug.log",
+]);
+
+function isIgnoredRuntimeLog(relativePath) {
+  return IGNORED_RUNTIME_LOG_FILES.has(relativePath.toLowerCase());
+}
+
 /** 便携包清单错误，code 是稳定的机器可识别分类。 */
 export class PortableManifestError extends Error {
   constructor(code, message) {
@@ -78,6 +89,9 @@ function resolveManifestPath(root, manifestPath) {
 
   if (manifestPath === PORTABLE_MANIFEST_FILE) {
     fail("INVALID_PATH", "清单不能把自己列入 files");
+  }
+  if (isIgnoredRuntimeLog(manifestPath)) {
+    fail("INVALID_PATH", `运行时动态日志文件不能列入 files：${manifestPath}`);
   }
 
   const candidate = resolve(root, ...segments);
@@ -207,6 +221,9 @@ function collectFiles(root, current = root, result = []) {
     if (entry.isDirectory()) {
       collectFiles(root, fullPath, result);
     } else if (entry.isFile()) {
+      if (isIgnoredRuntimeLog(relativePath)) {
+        continue;
+      }
       result.push({
         path: relativePath,
         size: statSync(fullPath).size,
@@ -247,6 +264,9 @@ function collectFilePaths(root, current = root, result = []) {
     if (entry.isDirectory()) {
       collectFilePaths(root, fullPath, result);
     } else if (entry.isFile()) {
+      if (isIgnoredRuntimeLog(relativePath)) {
+        continue;
+      }
       result.push(relativePath);
     } else {
       fail(

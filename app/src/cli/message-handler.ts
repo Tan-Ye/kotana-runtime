@@ -106,13 +106,13 @@ export interface HandleMessageOptions {
   /** 输出出口：CLI 写终端，QQ 写缓冲。 */
   readonly write: (text: string) => void;
   /**
-   * 本轮产生了派活时回调，用于值班台把派活记录带回对话流。
+   * 本轮产生了派活时回调，用于主界面把派活记录带回对话流。
    *
    * 普通聊天不会触发。
    */
   readonly onDispatch?: (outcome: DispatchRunOutcome) => void;
   /**
-   * 本轮出现可操作错误时回调；值班台据此渲染错误卡片。
+   * 本轮出现可操作错误时回调；主界面据此渲染错误卡片。
    *
    * CLI / QQ 仍使用同一份文本输出，不依赖这个回调。
    */
@@ -341,7 +341,7 @@ async function dispatchMessage(
 
   if (line === "/proactive" || line.startsWith("/proactive ")) {
     if (options.origin !== "cli" && options.origin !== undefined) {
-      write("主动关心设置请在 Kotana CLI 或值班台设置里调整。\n");
+      write("主动关心设置请在 Kotana CLI 或主界面设置里调整。\n");
       return sessionId;
     }
 
@@ -2225,10 +2225,10 @@ function cliOnlyHint(line: string): string {
     return "QQ 绑定与连接状态请在 Kotana CLI 里用 /qq 管理。\n";
   }
 
-  return "值班台请在 Kotana CLI 里用 /web 管理。\n";
+  return "主界面请在 Kotana CLI 里用 /web 管理。\n";
 }
 
-/** 渠道消息处理函数；额外提供本轮派活结果，供值班台展示。 */
+/** 渠道消息处理函数；额外提供本轮派活结果，供主界面展示。 */
 export interface ChannelMessageHandler {
   (text: string, context?: ChannelMessageContext): Promise<string>;
   /** 读取并清空最近一次处理产生的派活结果；普通聊天返回 null。 */
@@ -2238,12 +2238,12 @@ export interface ChannelMessageHandler {
 }
 
 /**
- * 创建渠道（QQ / 值班台）专用的消息处理。
+ * 创建渠道（QQ / 主界面）专用的消息处理。
  *
  * 每条消息先读取共享的活动会话，处理完把结果会话写回指针；
  * 因此任一入口切换会话后，其他入口下一条消息都会进入同一会话。
  * 输出先写缓冲，处理完一次性返回，由渠道路由统一分片发送。
- * 渠道提供审批能力时，桌面写操作与该渠道的对话能力一致；值班台没有
+ * 渠道提供审批能力时，桌面写操作与该渠道的对话能力一致；主界面没有
  * 「下一条消息」式的交互，因此由统一审批服务登记 pending，等 Web 收件箱答复。
  */
 /** 流式文本推送事件。 */
@@ -2399,14 +2399,14 @@ export function createChannelMessageHandler(
   return handler;
 }
 
-/** 本轮写入长期记忆的轻提示；值班台据此告诉用户「Kotana 记住了什么」。 */
+/** 本轮写入长期记忆的轻提示；主界面据此告诉用户「Kotana 记住了什么」。 */
 export interface WebChatMemoryHint {
   readonly id: string;
   readonly type: "fact" | "preference" | "instruction" | "event" | "note";
   readonly content: string;
 }
 
-/** 值班台一轮对话的完整结果。 */
+/** 主界面一轮对话的完整结果。 */
 export interface WebChatTurnResult {
   readonly text: string;
   readonly dispatch: DispatchRecord | null;
@@ -2415,9 +2415,9 @@ export interface WebChatTurnResult {
 }
 
 /**
- * 创建值班台专用的对话处理。
+ * 创建主界面专用的对话处理。
  *
- * 复用与 CLI / QQ 完全相同的消息处理，只在外面补两件值班台需要的事实：
+ * 复用与 CLI / QQ 完全相同的消息处理，只在外面补两件主界面需要的事实：
  * 本轮派活记录，以及本轮真正写入（新增或覆盖）的长期记忆。
  * 记忆写入由共享链路完成，这里只做前后快照比较，不另写一套抽取逻辑。
  */
@@ -2480,7 +2480,7 @@ async function isOwnerQqSender(
   return !ownerHasQq;
 }
 
-/** 只返回本轮新增或覆盖、且来源是值班台的记忆，避免把并发写入算进来。 */
+/** 只返回本轮新增或覆盖、且来源是主界面的记忆，避免把并发写入算进来。 */
 async function newMemories(
   runtime: MessageHandlerRuntime,
   before: ReadonlyMap<string, string>,

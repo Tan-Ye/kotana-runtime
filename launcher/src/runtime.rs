@@ -25,7 +25,7 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Runtime 退出兜底。
 ///
-/// Runtime 会拉起桌宠、值班台等子进程。启动器退出时只靠
+/// Runtime 会拉起桌宠、主界面等子进程。启动器退出时只靠
 /// 一次 HTTP 退出请求并不可靠：Runtime 可能正忙、清理可能超时，Electron
 /// 子进程还可能先换过主进程。把 Runtime 放进一个「句柄关闭即结束」的作业
 /// 对象后，无论启动器是托盘退出、崩溃还是被任务管理器结束，作业里的整棵
@@ -158,7 +158,7 @@ pub fn start(layout: &Layout, options: &StartOptions<'_>) -> Result<RuntimeStatu
         .env("KOTANA_INSTALL_DIR", &layout.root)
         .env("KOTANA_DATA_DIR", &layout.data_dir)
         .env("KOTANA_PROVIDER", options.provider)
-        // 值班台由启动器经 Runtime 拉起，自己不再创建第二个托盘图标。
+        // 主界面由启动器经 Runtime 拉起，自己不再创建第二个托盘图标。
         .env("KOTANA_WEB_CONSOLE_NO_TRAY", "1");
 
     if !options.model.trim().is_empty() {
@@ -194,7 +194,7 @@ pub fn start(layout: &Layout, options: &StartOptions<'_>) -> Result<RuntimeStatu
     let mut child = command
         .spawn()
         .map_err(|error| format!("启动 Runtime 失败：{error}"))?;
-    // 先绑进启动器退出作业，再等待就绪；此后 Runtime 拉起的桌宠和值班台
+    // 先绑进启动器退出作业，再等待就绪；此后 Runtime 拉起的桌宠和主界面
     // 都会继承同一作业，启动器退出时一起结束。
     job::assign(&child);
 
@@ -329,7 +329,7 @@ fn wait_until_ready(
 /// 等待 Runtime 进程真正退出。
 ///
 /// 只等 `control.json` 被删除是不够的：Runtime 会先关闭控制接口，再清理
-/// 桌宠和值班台。启动器必须等到进程本身结束，否则提前退出
+/// 桌宠和主界面。启动器必须等到进程本身结束，否则提前退出
 /// 会把仍在清理的子进程留在后台。
 fn wait_for_process_exit(pid: u32, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;

@@ -1,7 +1,7 @@
 import { createDomainId } from "./identity.js";
 import { normalizeIsoTimestamp } from "./time.js";
 
-/** Kotana 第一阶段支持的运行模式。 */
+/** Kotana 支持的运行模式。 */
 export type Mode = "leisure" | "work";
 
 /** 创建模式状态时允许传入的字段。 */

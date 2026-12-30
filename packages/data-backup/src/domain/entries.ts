@@ -10,7 +10,7 @@ export type DataEntryKind = "file" | "directory";
 /** 一条数据条目的定义。 */
 export interface DataEntryDefinition {
   readonly id: string;
-  /** 中文名称，供 CLI 与值班台展示。 */
+  /** 中文名称，供 CLI 与主界面展示。 */
   readonly label: string;
   /** 相对数据目录的 POSIX 路径。 */
   readonly path: string;
@@ -334,13 +334,13 @@ export const DATA_ENTRIES: readonly DataEntryDefinition[] = [
   },
   {
     id: "web-console",
-    label: "值班台缓存",
+    label: "主界面缓存",
     path: "web-console",
     kind: "directory",
     backup: false,
     clear: false,
     credential: false,
-    reason: "值班台窗口与构建缓存，不进入归档。",
+    reason: "主界面窗口与构建缓存，不进入归档。",
   },
   {
     id: "backups",

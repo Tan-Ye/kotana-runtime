@@ -10,8 +10,8 @@ import { shouldRenderApprovalInbox } from "@/lib/view-helpers";
 /**
  * 统一审批收件箱。
  *
- * 任意渠道（CLI / QQ / 值班台）发起的桌面写操作都会出现在这里；
- * 值班台答复后，发起渠道的等待 Promise 会收敛到同一结果，不会重复执行。
+ * 任意渠道（CLI / QQ / 主界面）发起的桌面写操作都会出现在这里；
+ * 主界面答复后，发起渠道的等待 Promise 会收敛到同一结果，不会重复执行。
  */
 export function ApprovalInbox({
   approvals,
@@ -264,7 +264,7 @@ export function ApprovalInbox({
 function originLabel(origin: ApprovalOrigin): string {
   if (origin === "cli") return "CLI";
   if (origin === "qq") return "QQ";
-  return "值班台";
+  return "主界面";
 }
 
 /** 预览里的一行字段；没有值时整行省略。 */

@@ -1,14 +1,14 @@
 import { createMessage } from "../../domain/message.js";
 import type { SessionService } from "../../application/session-service.js";
 
-/** 值班台站内消息发布所需的最小依赖。 */
+/** 主界面站内消息发布所需的最小依赖。 */
 export interface WebProactiveInboxTarget {
   /** 读取当前活动会话并按会话串行追加消息。 */
   readonly sessionService: Pick<SessionService, "getActive" | "appendMessage">;
 }
 
 /**
- * 把主动问候追加到当前活动会话，让值班台对话流直接显示为站内消息。
+ * 把主动问候追加到当前活动会话，让主界面对话流直接显示为站内消息。
  *
  * 通过 `sessionService.appendMessage` 在串行临界区内重读最新快照再写入，
  * 避免与并发对话相互覆盖；若期间当前会话恰好被关闭，则重新读取活动会话

@@ -17,7 +17,7 @@ export const WhaleAvatar = memo(function WhaleAvatar({
       className={className}
       viewBox="0 0 200 170"
       role="img"
-      aria-label="大肥鱼"
+      aria-label="Kotana"
     >
       {/* 整体放大一点，别让小鲸鱼缩在画布中间 */}
       <g transform="translate(100 96) scale(1.16) translate(-100 -96)">

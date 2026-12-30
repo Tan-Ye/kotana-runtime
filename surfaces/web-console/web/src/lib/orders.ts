@@ -12,7 +12,7 @@ import type {
 } from "./types";
 import { formatDuration, isToday, readStringField } from "./format.ts";
 
-/** 值班台使用的状态色调。 */
+/** 主界面使用的状态色调。 */
 export type OrderTone = "running" | "approval" | "done" | "failed" | "idle";
 
 /** 一条工单：来自 Kotana 任务、管家结论或派活记录。 */

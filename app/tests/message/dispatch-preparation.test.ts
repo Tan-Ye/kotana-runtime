@@ -133,7 +133,7 @@ describe("prepareDispatch", () => {
   it("发消息任务直接阻断，不进入桌面任务或审批", async () => {
     await expect(
       prepareDispatch(runtime(), "在QQ里给张三发送消息"),
-    ).rejects.toThrow(/不会代做：向他人发送消息/u);
+    ).rejects.toThrow(/不会代做：代替你向他人发送消息/u);
   });
 
   it("文档任务没有可调用执行者时明确拒绝并说明豆包未检测到", async () => {

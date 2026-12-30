@@ -1,7 +1,7 @@
 import { createDomainId } from "./identity.js";
 import { normalizeIsoTimestamp } from "./time.js";
 
-/** 第一阶段任务支持的生命周期状态。 */
+/** 任务支持的生命周期状态。 */
 export type TaskStatus =
   | "pending"
   | "running"
@@ -54,7 +54,7 @@ export interface Task {
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
-/** 第一阶段允许的任务状态转移。 */
+/** 允许的任务状态转移。 */
 const ALLOWED_TRANSITIONS: Readonly<
   Record<TaskStatus, readonly TaskStatus[]>
 > = {

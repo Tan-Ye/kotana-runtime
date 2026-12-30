@@ -19,14 +19,14 @@ import { isHomeSubdirectory } from "../domain/life.js";
 import type { PersonalWorkStatus, ReflectionPeriod } from "../domain/growth.js";
 import type { ControlledBodyAction } from "../domain/multimodal.js";
 
-/** 处理一条值班台请求；source 由传输层给出，用于来源限流与审计。 */
+/** 处理一条主界面请求；source 由传输层给出，用于来源限流与审计。 */
 export type WebConsoleRequestHandler = (
   method: string,
   payload: unknown,
   source?: string,
 ) => Promise<unknown>;
 
-/** 值班台接口。 */
+/** 主界面接口。 */
 export interface WebConsoleService {
   /** 分发一条请求；白名单外的方法直接抛错。 */
   readonly handle: WebConsoleRequestHandler;
@@ -39,37 +39,37 @@ export interface WebConsoleMemoryHint {
   readonly content: string;
 }
 
-/** 一次值班台对话发送的结果。 */
+/** 一次主界面对话发送的结果。 */
 export interface WebConsoleChatResult {
   /** 本轮处理输出，可能包含聊天回复或执行日志。 */
   readonly text: string;
   /**
    * 本轮产生的派活记录；普通聊天或桌面任务为 null。
    *
-   * 值班台据此在对话流里渲染任务状态卡片，而不是把日志堆到输入框上方。
+   * 主界面据此在对话流里渲染任务状态卡片，而不是把日志堆到输入框上方。
    */
   readonly dispatch?: DispatchRecord | null;
-  /** 本轮出现的可操作错误；值班台据此渲染错误卡片。 */
+  /** 本轮出现的可操作错误；主界面据此渲染错误卡片。 */
   readonly error?: ActionableError | null;
-  /** 本轮实际写入的记忆；值班台展示「Kotana 记住了什么」。 */
+  /** 本轮实际写入的记忆；主界面展示「Kotana 记住了什么」。 */
   readonly memoryWritten?: readonly WebConsoleMemoryHint[];
 }
 
-/** 值班台接口的附加能力。 */
+/** 主界面接口的附加能力。 */
 export interface WebConsoleServiceOptions {
   /**
    * 发送一条消息；由调用方注入 CLI / QQ 共用的消息处理入口。
    *
-   * 未提供时拒绝 chat.send，避免值班台悄悄走另一条聊天链路。
+   * 未提供时拒绝 chat.send，避免主界面悄悄走另一条聊天链路。
    */
   readonly handleMessage?: (
     text: string,
   ) => Promise<WebConsoleChatResult | string>;
-  /** 可选注入当前桌宠运行时，供值班台读写形象与偏好设置。 */
+  /** 可选注入当前桌宠运行时，供主界面读写形象与偏好设置。 */
   readonly getPetRuntime?: () => PetRuntime | undefined;
 }
 
-/** 创建值班台接口层；软件扫描结果只在本次 Kotana 进程内缓存。 */
+/** 创建主界面接口层；软件扫描结果只在本次 Kotana 进程内缓存。 */
 export function createWebConsoleService(
   runtime: RuntimeComponents,
   options: WebConsoleServiceOptions = {},
@@ -83,7 +83,7 @@ export function createWebConsoleService(
     switch (method) {
       case "chat.send": {
         if (options.handleMessage === undefined) {
-          throw new Error("值班台未接入消息处理");
+          throw new Error("主界面未接入消息处理");
         }
 
         const result = await options.handleMessage(
@@ -401,7 +401,7 @@ export function createWebConsoleService(
         }
         return runtime.individualService.setName(
           rawName,
-          typeof object.reason === "string" ? object.reason : "值班台命名",
+          typeof object.reason === "string" ? object.reason : "主界面命名",
         );
       }
       case "individual.style.update": {
@@ -475,7 +475,7 @@ export function createWebConsoleService(
           reason:
             typeof object.reason === "string"
               ? object.reason
-              : "值班台确认回滚人格变更",
+              : "主界面确认回滚人格变更",
         });
       }
       case "proactive.get":
@@ -1038,7 +1038,7 @@ export function createWebConsoleService(
         return runtime.executionControlService.status();
       case "control.pause": {
         const status = await runtime.executionControlService.pause(
-          readOptionalString(payload, "reason") ?? "值班台急停",
+          readOptionalString(payload, "reason") ?? "主界面急停",
         );
         await runtime.individualService.onRuntimePause().catch(() => undefined);
         return status;
@@ -1230,7 +1230,7 @@ export function createWebConsoleService(
     const policy = runtime.controlPlane.policyFor(method);
 
     if (policy === undefined) {
-      throw new Error(`值班台不支持请求：${method}`);
+      throw new Error(`主界面不支持请求：${method}`);
     }
 
     return runtime.controlPlane.execute(
@@ -1349,7 +1349,7 @@ function readSoftwareOptions(value: unknown): SoftwareScanOptions {
   };
 }
 
-/** 派发记录落盘路径：`<dataDir>/steward/dispatches.jsonl`（由 CLI 写入，值班台只读）。 */
+/** 派发记录落盘路径：`<dataDir>/steward/dispatches.jsonl`（由 CLI 写入，主界面只读）。 */
 function stewardRecordPath(dataDir: string): string {
   return join(dataDir, "steward", "dispatches.jsonl");
 }

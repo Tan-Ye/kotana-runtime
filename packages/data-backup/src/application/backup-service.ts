@@ -462,7 +462,7 @@ export class BackupService {
   /**
    * 预览清除范围。
    *
-   * 只统计，不删除；CLI / 值班台据此在第一次确认前说明会删掉什么。
+   * 只统计，不删除；CLI / 主界面据此在第一次确认前说明会删掉什么。
    */
   async previewClear(): Promise<ClearPreview> {
     const entries: ClearEntryPreview[] = [];

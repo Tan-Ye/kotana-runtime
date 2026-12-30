@@ -1,4 +1,4 @@
-# 模块 2 任务（修订）：轻量启动器 + 值班台设置中心 + 便携包
+# 模块 2 任务（修订）：轻量启动器 + 主界面设置中心 + 便携包
 
 > 规格见 [spec.md](./spec.md)。方案已确认并实现。
 
@@ -38,9 +38,9 @@
 
 ## T5. 单实例与托盘
 
-- [x] `instance.rs`：第二个实例打开/聚焦值班台后退出。
-- [x] `tray.rs`：隐藏消息窗口、Shell_NotifyIcon、右键菜单、左键打开值班台。
-- [x] 菜单：状态、打开值班台、设置中心、启停、重启、退出。
+- [x] `instance.rs`：第二个实例打开/聚焦主界面后退出。
+- [x] `tray.rs`：隐藏消息窗口、Shell_NotifyIcon、右键菜单、左键打开主界面。
+- [x] 菜单：状态、打开主界面、设置中心、启停、重启、退出。
 - [x] 3 秒刷新 tooltip/状态；退出时停止 Runtime。
 - [x] `main.rs`：无参数常驻；`--stop`；`--status`。
 
@@ -51,14 +51,14 @@
 - [x] 更新 Provider 测试；新增「可构造、调用时报错」用例。
 - [x] `WebConsoleProcess` 支持 `KOTANA_WEB_CONSOLE_NO_TRAY` → `--no-tray`。
 
-## T7. 值班台 Rust 壳
+## T7. 主界面 Rust 壳
 
 - [x] 新增 `launcher_request` IPC：读 `launcher/control.json`，3 秒超时，路径白名单。
 - [x] 保持 `kotana_request` 只读白名单不变。
 - [x] 支持 `--no-tray`：跳过托盘；关闭窗口只隐藏。
 - [x] 单元测试：白名单拒绝、启动器未运行、信封解包。
 
-## T8. 值班台设置中心（React）
+## T8. 主界面设置中心（React）
 
 - [x] `views.ts` 增加 `settings`；左侧导航增加入口。
 - [x] `lib/launcher-transport.ts` 封装 `launcher_request`。
@@ -88,7 +88,7 @@
 - [ ] 自动更新、签名与信任链、覆盖升级与失败回滚另行拆模块；便携包全新目录安装见 T9.2。
 ## T10. 文档
 
-- [x] `AGENTS.md`：结构、命令、便携包、凭据位置；更新值班台只读规则。
+- [x] `AGENTS.md`：结构、命令、便携包、凭据位置；更新主界面只读规则。
 - [x] `README.md`：首次运行、设置中心、托盘、`--stop`。
 
 ## T11. 验证
@@ -118,9 +118,9 @@
 - [x] `launcher/scripts/dev.mjs`：把 debug 启动器复制到临时目录再启动，
       避免受限 IDE 终端把工作区 exe 固定为 Low 完整性（Low IL 无法向 Explorer
       发送托盘消息，`Shell_NotifyIcon` 返回错误 5）；退出后清理副本。
-- [x] 托盘菜单复核：状态行、打开值班台、设置中心、启动/停止、重启、退出。
-- [x] 单实例与生命周期复核：托盘退出与 `--stop` 停止 Runtime/值班台/桌宠；
-      第二启动器只聚焦值班台并退出。
+- [x] 托盘菜单复核：状态行、打开主界面、设置中心、启动/停止、重启、退出。
+- [x] 单实例与生命周期复核：托盘退出与 `--stop` 停止 Runtime/主界面/桌宠；
+      第二启动器只聚焦主界面并退出。
 - [x] `app/scripts/pet.mjs`：新增 `KOTANA_RUNTIME_STATE` 补丁，应用入口写
       `standalone-runtime.json`（端口、令牌、设置页地址），退出时释放。
 - [x] `app/src/runtime/pet-launcher.ts`：读取令牌并挂到 `RunningPet`。
@@ -130,10 +130,10 @@
 - [x] `app/tests/pet-menu-client.test.ts`：断言令牌请求头。
 - [x] `web-console/src-tauri/src/lib.rs`：`setup` 末尾显示并聚焦主窗口。
 - [x] `pnpm pet:build`：确认 `<dataDir>/pet/home/dsh-pet/standalone-runtime.json` 生成。
-- [x] 验证：`pnpm typecheck`、`pnpm test`、`launcher:test`、值班台 cargo build。
+- [x] 验证：`pnpm typecheck`、`pnpm test`、`launcher:test`、主界面 cargo build。
 - [x] 手工冒烟：`pnpm launcher:dev` 的临时副本以 Medium 完整性运行，
-      `tray.log` 记录「托盘图标已添加」；值班台窗口立即显示；桌宠一级菜单注册成功，
-      模拟点击可开关值班台，日志无 403。
+      `tray.log` 记录「托盘图标已添加」；主界面窗口立即显示；桌宠一级菜单注册成功，
+      模拟点击可开关主界面，日志无 403。
 - [x] 明确不做（下一轮）：Runtime `pet` 状态字段、无 Key 跳过桌宠、生命周期策略调整。
 
 ## T9.2 便携包安装基础能力

@@ -54,7 +54,7 @@ type HeadlessLog = (level: HeadlessLogLevel, message: string) => void;
  * 启动无头常驻 Runtime。
  *
  * 与交互式 CLI 的区别：不创建 readline，不接受终端输入；桌宠、QQ、
- * 值班台和控制接口负责对外表达。进程退出由信号或控制接口 `POST /shutdown`
+ * 主界面和控制接口负责对外表达。进程退出由信号或控制接口 `POST /shutdown`
  * 触发，退出码由调用方通过返回状态或顶层入口设置。
  */
 export async function runHeadless(
@@ -119,7 +119,7 @@ export async function runHeadless(
     throw error;
   }
   // 启动自检必须在拉起桌宠、QQ 与控制接口之前完成：阻塞项失败直接退出，
-  // 非阻塞项失败只记录多行可操作报告，Runtime 继续运行以便值班台展示。
+  // 非阻塞项失败只记录多行可操作报告，Runtime 继续运行以便主界面展示。
   const selfCheck = await runtime.selfCheckService.run().catch((error: unknown) => {
     log(
       "warn",
@@ -202,20 +202,20 @@ export async function runHeadless(
 
   let webMenuBusy = false;
 
-  /** 把当前值班台状态同步到桌宠菜单文案。 */
+  /** 把当前主界面状态同步到桌宠菜单文案。 */
   const syncWebMenu = async (): Promise<void> => {
     if (petRuntime === undefined || webConsole === undefined) return;
     const status = await webConsole.status();
     petRuntime.setMenuItems([
       {
         id: "toggle-console",
-        label: status.running ? "关闭值班台" : "打开值班台",
+        label: status.running ? "关闭主界面" : "打开主界面",
         event: "console.toggle",
       },
     ]);
   };
 
-  /** 桌宠菜单点击：按真实状态切换值班台。 */
+  /** 桌宠菜单点击：按真实状态切换主界面。 */
   const handleWebMenuClick = async (): Promise<void> => {
     if (webMenuBusy || webConsole === undefined) return;
     webMenuBusy = true;
@@ -225,13 +225,13 @@ export async function runHeadless(
       const status = await webConsole.status();
       if (status.running) {
         await webConsole.stop();
-        log("info", "值班台已关闭。");
+        log("info", "主界面已关闭。");
       } else {
         const started = await webConsole.start();
-        log("info", `值班台已启动：${started.exePath}`);
+        log("info", `主界面已启动：${started.exePath}`);
       }
     } catch (error) {
-      log("warn", `值班台切换失败：${formatError(error)}`);
+      log("warn", `主界面切换失败：${formatError(error)}`);
     } finally {
       webMenuBusy = false;
       await syncWebMenu().catch(() => undefined);
@@ -291,7 +291,7 @@ export async function runHeadless(
     }
   };
 
-  /** 把值班台状态收敛成控制接口使用的结构。 */
+  /** 把主界面状态收敛成控制接口使用的结构。 */
   const normalizeWeb = (status: WebConsoleStatus): WebControlStatus => ({
     running: status.running,
     ...(status.dataDir === undefined ? {} : { dataDir: status.dataDir }),
@@ -493,8 +493,8 @@ export async function runHeadless(
         }
       },
     });
-    // 值班台接口层：数据统一从当前 Runtime 组件取；对话发送复用与 QQ 相同的消息处理。
-    // 派活结果随响应带回，值班台在对话流里展示任务卡片，并写入派活记录。
+    // 主界面接口层：数据统一从当前 Runtime 组件取；对话发送复用与 QQ 相同的消息处理。
+    // 派活结果随响应带回，主界面在对话流里展示任务卡片，并写入派活记录。
     const webMessageHandler = createWebChatHandler(runtime, {
       approvals: runtime.approvalService,
       onStream: (event) => {
@@ -510,7 +510,7 @@ export async function runHeadless(
       handler: (method, payload) => webConsoleService.handle(method, payload),
       log: (level, message) => {
         if (level !== "info") {
-          log(level, `值班台：${message}`);
+          log(level, `主界面：${message}`);
         }
       },
     });
@@ -666,7 +666,7 @@ export async function runHeadless(
       );
     }
 
-    // 事实日志容量阈值巡检：启动异步巡检一次，之后按周期提醒用户前往值班台清理。
+    // 事实日志容量阈值巡检：启动异步巡检一次，之后按周期提醒用户前往主界面清理。
     runtime.storageHealthService.start();
 
     control = await startControlServer({
@@ -676,14 +676,14 @@ export async function runHeadless(
         status: buildStatus,
         webStart: async () => {
           if (webConsole === undefined) {
-            throw new Error("值班台尚未初始化");
+            throw new Error("主界面尚未初始化");
           }
           const current = await webConsole.status();
           return current.running ? normalizeWeb(current) : normalizeWeb(await webConsole.start());
         },
         webStop: async () => {
           if (webConsole === undefined) {
-            throw new Error("值班台尚未初始化");
+            throw new Error("主界面尚未初始化");
           }
           await webConsole.stop();
           return normalizeWeb(await webConsole.status());

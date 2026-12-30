@@ -10,7 +10,7 @@ export interface TauriIpcScope {
 
 /** 缺少 Tauri IPC 时展示给用户的说明。 */
 export const MISSING_TAURI_IPC_HINT =
-  "这个页面要在值班台里打开（pnpm console:dev）；浏览器里没有 IPC，连不上 Kotana 主程序。";
+  "这个页面要在主界面里打开（pnpm console:dev）；浏览器里没有 IPC，连不上 Kotana 主程序。";
 
 /**
  * 判断当前页面是否运行在 Tauri WebView 里。

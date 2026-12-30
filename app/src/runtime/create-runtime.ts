@@ -278,7 +278,7 @@ export interface CreateRuntimeOptions {
   /**
    * 主动问候的投递渠道。
    *
-   * 宿主按 QQ、桌宠、值班台、系统通知的顺序注入；未提供时只装配系统通知，
+   * 宿主按 QQ、桌宠、主界面、系统通知的顺序注入；未提供时只装配系统通知，
    * 保证无头/ SDK 场景仍有一个可用的兜底渠道。
    */
   readonly proactiveChannels?: readonly ProactiveChannel[];
@@ -484,8 +484,8 @@ export function createRuntime(
   const toolPaths = resolveToolPaths(config);
 
   // 1. 控制面、状态、会话、日志与 Provider 计量底座。
-  // 控制面审计与判定独立于具体传输；值班台与控制接口都复用它。
-  // 值班台会按秒轮询多个只读接口，因此共享控制面放宽到 600/分钟；
+  // 控制面审计与判定独立于具体传输；主界面与控制接口都复用它。
+  // 主界面会按秒轮询多个只读接口，因此共享控制面放宽到 600/分钟；
   // HTTP 控制接口仍由自己的 120/分钟限流器单独约束。
   const controlAudit = new FileControlAudit({
     dataDir: config.dataDir,
@@ -688,7 +688,7 @@ export function createRuntime(
     now,
   });
 
-  // 急停与恢复联动：任意入口（CLI / QQ / 值班台）急停都会冻结个体活跃计时并中止在途自主活动。
+  // 急停与恢复联动：任意入口（CLI / QQ / 主界面）急停都会冻结个体活跃计时并中止在途自主活动。
   executionControlService.registerStopHandler((reason) =>
     companion.lifeEngine.onRuntimePause(reason),
   );
@@ -1573,7 +1573,7 @@ function assembleOperationsServices(input: {
   } = input;
 
   // 首次使用引导只保存「跳过/关闭」偏好；Provider、QQ 与第一句都由真实状态判断。
-  // agent 步骤不在 Runtime 首屏扫描：由值班台复用 Agents 页的扫描结果。
+  // agent 步骤不在 Runtime 首屏扫描：由主界面复用 Agents 页的扫描结果。
   const onboardingService =
     options.onboardingService ??
     new OnboardingService({
@@ -1852,7 +1852,7 @@ async function resolveAppLaunch(
 /**
  * 把派活结果收敛成自动派单记录需要的状态。
  *
- * 阻断与「没有可用执行者」必须保留可读原因，供值班台时间线与通知展示。
+ * 阻断与「没有可用执行者」必须保留可读原因，供主界面时间线与通知展示。
  */
 function toWatchResult(outcome: DispatchRunOutcome): WatchDispatchResult {
   const preparation = outcome.preparation;

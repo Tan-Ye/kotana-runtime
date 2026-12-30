@@ -53,7 +53,7 @@ import {
   type ViewTab,
 } from "@/lib/views";
 
-/** 值班台外壳：一体式管家侧栏 + 悬浮圆角主画布（默认聚焦 chat 主界面）。 */
+/** 主界面外壳：一体式管家侧栏 + 悬浮圆角主画布（默认聚焦 chat 主界面）。 */
 export function App({
   standalonePreview = false,
   onExitStandalone,
@@ -213,250 +213,7 @@ export function App({
     [snapshot.tasks, snapshot.steward, snapshot.dispatches],
   );
   const stats = useMemo(() => summarizeDay(orders), [orders]);
-  const selectedBase =
-    orders.find((order) => order.id === selectedId) ?? orders[0] ?? null;
-  const selectedDispatchId = selectedBase?.dispatchId ?? null;
-  const selectedDetail =
-    selectedDispatchId === null
-      ? null
-      : snapshot.dispatchDetails[selectedDispatchId] ?? null;
-  const selectedDetailError =
-    selectedDispatchId === null
-      ? null
-      : snapshot.dispatchDetailErrors[selectedDispatchId] ?? null;
-  const selected =
-    selectedBase !== null && selectedDetail !== null
-      ? mergeDispatchOrder(selectedBase, selectedDetail)
-      : selectedBase;
-
-  useEffect(() => {
-    if (orders.length === 0) {
-      if (selectedId !== null) setSelectedId(null);
-      return;
-    }
-
-    if (selectedId !== null && orders.some((order) => order.id === selectedId)) {
-      return;
-    }
-
-    if (selectedId !== orders[0]!.id) {
-      setSelectedId(orders[0]!.id);
-    }
-  }, [orders, selectedId]);
-
-  useEffect(() => {
-    if (selectedDispatchId === null) return;
-    void store.refreshDispatchDetail(selectedDispatchId).catch(() => undefined);
-  }, [selectedDispatchId, snapshot.dispatches, store]);
-
-  // 派活状态、审批队列与全局急停均由主程序推送事件驱动；首屏由 init() 拉取，重连与切回前台时兜底校对。
-
-  useEffect(() => {
-    if (notice === null) return;
-
-    const timer = window.setTimeout(() => setNotice(null), 2_500);
-    return () => window.clearTimeout(timer);
-  }, [notice]);
-
-  // chat 默认作为首屏，按需扫描本机能力分工与执行者状态。
-  useEffect(() => {
-    if (!snapshot.ready) return;
-    if (!showOnboarding && view !== "chat" && view !== "automation") return;
-    if (snapshot.capabilities !== null) return;
-    void store.refreshCapabilities();
-  }, [snapshot.ready, snapshot.capabilities, showOnboarding, view, store]);
-
-  // 审批收件箱与急停状态已由推送事件实时同步。
-
-  if (!snapshot.ready) {
-    return <BootScreen error={snapshot.error} prefs={prefs} />;
-  }
-
-  const doctorActions = {
-    onRun: () => store.runDoctorSelfCheck(),
-    onPreview: (days: number) => store.previewDiagnostics(days),
-    onExport: (days: number) => store.exportDiagnostics(days),
-  };
-
-  if (snapshot.doctor?.overall === "fail" && !doctorDismissed) {
-    return (
-      <DoctorFailureView
-        doctor={snapshot.doctor}
-        actions={doctorActions}
-        onEnter={() => setDoctorDismissed(true)}
-      />
-    );
-  }
-
-  function handleErrorAction(action: ErrorAction): void {
-    void runErrorAction(action, {
-      openView: (target, agentId, orderId) => {
-        navigate(targetForErrorView(target));
-        if (target === "agents") setAgentFocusId(agentId ?? null);
-        if (orderId !== undefined) setSelectedId(orderId);
-      },
-      retry: async (dispatchId) => {
-        const record = await store.retryDispatch(dispatchId);
-        if (record !== null) {
-          setSelectedId(record.id);
-          navigate({ view: "orders" });
-          setNotice(`已创建重试工单：${record.id}`);
-        } else {
-          setNotice("重试没建成新工单，可以再试一次。");
-        }
-      },
-      cancel: async (dispatchId) => {
-        const result = await store.cancelDispatch(dispatchId);
-        setNotice(
-          result.canceled
-            ? "取消请求已提交，正在等执行者停下。"
-            : result.reason ?? "取消没生效，可以稍后再试。",
-        );
-      },
-      notify: (message) => setNotice(message),
-    }).catch((error) => {
-      setNotice(
-        error instanceof Error
-          ? `操作没成功：${error.message}`
-          : "操作没成功，稍后再试。",
-      );
-    });
-  }
-
-  async function handleEmergencyStop(): Promise<void> {
-    if (controlBusy) return;
-    setControlBusy(true);
-
-    try {
-      const control = await store.pauseExecution("值班台急停");
-      setNotice(
-        `已急停：停下 ${control.stopped ?? 0} 个任务，也不再接新活。恢复要手动点。`,
-      );
-    } catch (error) {
-      setNotice(
-        error instanceof Error
-          ? `急停没成功：${error.message}`
-          : "急停没成功，稍后再试。",
-      );
-    } finally {
-      setControlBusy(false);
-    }
-  }
-
-  async function handleResume(): Promise<void> {
-    if (controlBusy) return;
-    setControlBusy(true);
-
-    try {
-      await store.resumeExecution();
-      setNotice("已恢复，可以继续接活。");
-    } catch (error) {
-      setNotice(
-        error instanceof Error
-          ? `恢复没成功：${error.message}`
-          : "恢复没成功，稍后再试。",
-      );
-    } finally {
-      setControlBusy(false);
-    }
-  }
-
-  async function handleSelectSession(sessionId: string): Promise<void> {
-    if (!sessionId || switchingSession) return;
-    setSwitchingSession(true);
-    try {
-      await store.activateSession(sessionId);
-    } catch (error) {
-      setNotice(
-        error instanceof Error
-          ? `切换会话失败：${error.message}`
-          : "切换会话失败，稍后再试。",
-      );
-    } finally {
-      setSwitchingSession(false);
-    }
-  }
-
-  async function openOnboarding(): Promise<void> {
-    try {
-      await store.resetOnboarding();
-    } catch {
-      await store.refreshOnboarding();
-    }
-    setShowOnboarding(true);
-    if (snapshot.capabilities === null) void store.refreshCapabilities();
-  }
-
-  async function dismissOnboarding(): Promise<void> {
-    try {
-      await store.dismissOnboarding();
-    } catch {
-      // 写失败时保持引导可重试，不阻断其它操作。
-    }
-    setShowOnboarding(false);
-    const providerReady =
-      snapshot.onboarding?.detected.provider ||
-      Boolean(snapshot.provider?.hasApiKey);
-    navigate(
-      providerReady ? { view: "chat" } : { view: "system", tab: "settings" },
-    );
-  }
-
-  async function skipOnboardingStep(
-    step: "agent" | "qq",
-    status: "pending" | "skipped",
-  ): Promise<void> {
-    try {
-      await store.markOnboardingStep(step, status);
-    } catch {
-      setNotice("引导进度没保存上，稍后再试。");
-    }
-  }
-
-  function enterChat(): void {
-    setShowOnboarding(false);
-    navigate({ view: "chat" });
-    if (snapshot.capabilities === null) void store.refreshCapabilities();
-  }
-
-  function openAgentsFromOnboarding(agentId?: string): void {
-    setShowOnboarding(false);
-    navigate({ view: "automation", tab: "agents" });
-    setAgentFocusId(agentId ?? null);
-  }
-
-  function handleOnboardingErrorAction(action: ErrorAction): void {
-    if (action.kind === "open-view") {
-      setShowOnboarding(false);
-      if (action.view === "agents") setAgentFocusId(action.agentId ?? null);
-    }
-    handleErrorAction(action);
-  }
-
-  if (showOnboarding) {
-    return (
-      <div
-        data-theme={prefs.theme}
-        className="flex h-full min-h-0 flex-col bg-background text-foreground"
-      >
-        <OnboardingView
-          onboarding={snapshot.onboarding}
-          provider={snapshot.provider}
-          capabilities={snapshot.capabilities}
-          capabilitiesLoading={snapshot.capabilitiesLoading}
-          onRefreshOnboarding={() => store.refreshOnboarding()}
-          onDismiss={dismissOnboarding}
-          onSkipStep={skipOnboardingStep}
-          onOpenAgents={openAgentsFromOnboarding}
-          onOpenChat={enterChat}
-          onSend={(text) => store.sendMessage(text)}
-          onRefreshCapabilities={() => store.refreshCapabilities()}
-          onErrorAction={handleOnboardingErrorAction}
-        />
-      </div>
-    );
-  }
-
+  // 以下两个 useMemo 必须放在任何 early return 之前，保持每次渲染 Hook 数量与顺序恒定。
   const lifeDailyActions = useMemo(
     () => ({
       getIndividual: () => store.getIndividual(),
@@ -608,6 +365,249 @@ export function App({
     }),
     [store],
   );
+  const selectedBase =
+    orders.find((order) => order.id === selectedId) ?? orders[0] ?? null;
+  const selectedDispatchId = selectedBase?.dispatchId ?? null;
+  const selectedDetail =
+    selectedDispatchId === null
+      ? null
+      : snapshot.dispatchDetails[selectedDispatchId] ?? null;
+  const selectedDetailError =
+    selectedDispatchId === null
+      ? null
+      : snapshot.dispatchDetailErrors[selectedDispatchId] ?? null;
+  const selected =
+    selectedBase !== null && selectedDetail !== null
+      ? mergeDispatchOrder(selectedBase, selectedDetail)
+      : selectedBase;
+
+  useEffect(() => {
+    if (orders.length === 0) {
+      if (selectedId !== null) setSelectedId(null);
+      return;
+    }
+
+    if (selectedId !== null && orders.some((order) => order.id === selectedId)) {
+      return;
+    }
+
+    if (selectedId !== orders[0]!.id) {
+      setSelectedId(orders[0]!.id);
+    }
+  }, [orders, selectedId]);
+
+  useEffect(() => {
+    if (selectedDispatchId === null) return;
+    void store.refreshDispatchDetail(selectedDispatchId).catch(() => undefined);
+  }, [selectedDispatchId, snapshot.dispatches, store]);
+
+  // 派活状态、审批队列与全局急停均由主程序推送事件驱动；首屏由 init() 拉取，重连与切回前台时兜底校对。
+
+  useEffect(() => {
+    if (notice === null) return;
+
+    const timer = window.setTimeout(() => setNotice(null), 2_500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  // chat 默认作为首屏，按需扫描本机能力分工与执行者状态。
+  useEffect(() => {
+    if (!snapshot.ready) return;
+    if (!showOnboarding && view !== "chat" && view !== "automation") return;
+    if (snapshot.capabilities !== null) return;
+    void store.refreshCapabilities();
+  }, [snapshot.ready, snapshot.capabilities, showOnboarding, view, store]);
+
+  // 审批收件箱与急停状态已由推送事件实时同步。
+
+  if (!snapshot.ready) {
+    return <BootScreen error={snapshot.error} prefs={prefs} />;
+  }
+
+  const doctorActions = {
+    onRun: () => store.runDoctorSelfCheck(),
+    onPreview: (days: number) => store.previewDiagnostics(days),
+    onExport: (days: number) => store.exportDiagnostics(days),
+  };
+
+  if (snapshot.doctor?.overall === "fail" && !doctorDismissed) {
+    return (
+      <DoctorFailureView
+        doctor={snapshot.doctor}
+        actions={doctorActions}
+        onEnter={() => setDoctorDismissed(true)}
+      />
+    );
+  }
+
+  function handleErrorAction(action: ErrorAction): void {
+    void runErrorAction(action, {
+      openView: (target, agentId, orderId) => {
+        navigate(targetForErrorView(target));
+        if (target === "agents") setAgentFocusId(agentId ?? null);
+        if (orderId !== undefined) setSelectedId(orderId);
+      },
+      retry: async (dispatchId) => {
+        const record = await store.retryDispatch(dispatchId);
+        if (record !== null) {
+          setSelectedId(record.id);
+          navigate({ view: "orders" });
+          setNotice(`已创建重试工单：${record.id}`);
+        } else {
+          setNotice("重试没建成新工单，可以再试一次。");
+        }
+      },
+      cancel: async (dispatchId) => {
+        const result = await store.cancelDispatch(dispatchId);
+        setNotice(
+          result.canceled
+            ? "取消请求已提交，正在等执行者停下。"
+            : result.reason ?? "取消没生效，可以稍后再试。",
+        );
+      },
+      notify: (message) => setNotice(message),
+    }).catch((error) => {
+      setNotice(
+        error instanceof Error
+          ? `操作没成功：${error.message}`
+          : "操作没成功，稍后再试。",
+      );
+    });
+  }
+
+  async function handleEmergencyStop(): Promise<void> {
+    if (controlBusy) return;
+    setControlBusy(true);
+
+    try {
+      const control = await store.pauseExecution("主界面急停");
+      setNotice(
+        `已急停：停下 ${control.stopped ?? 0} 个任务，也不再接新活。恢复要手动点。`,
+      );
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? `急停没成功：${error.message}`
+          : "急停没成功，稍后再试。",
+      );
+    } finally {
+      setControlBusy(false);
+    }
+  }
+
+  async function handleResume(): Promise<void> {
+    if (controlBusy) return;
+    setControlBusy(true);
+
+    try {
+      await store.resumeExecution();
+      setNotice("已恢复，可以继续接活。");
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? `恢复没成功：${error.message}`
+          : "恢复没成功，稍后再试。",
+      );
+    } finally {
+      setControlBusy(false);
+    }
+  }
+
+  async function handleSelectSession(sessionId: string): Promise<void> {
+    if (!sessionId || switchingSession) return;
+    setSwitchingSession(true);
+    try {
+      await store.activateSession(sessionId);
+    } catch (error) {
+      setNotice(
+        error instanceof Error
+          ? `切换会话失败：${error.message}`
+          : "切换会话失败，稍后再试。",
+      );
+    } finally {
+      setSwitchingSession(false);
+    }
+  }
+
+  async function openOnboarding(): Promise<void> {
+    try {
+      await store.resetOnboarding();
+    } catch {
+      await store.refreshOnboarding();
+    }
+    setShowOnboarding(true);
+    if (snapshot.capabilities === null) void store.refreshCapabilities();
+  }
+
+  async function dismissOnboarding(): Promise<void> {
+    try {
+      await store.dismissOnboarding();
+    } catch {
+      // 写失败时保持引导可重试，不阻断其它操作。
+    }
+    setShowOnboarding(false);
+    const providerReady =
+      snapshot.onboarding?.detected.provider ||
+      Boolean(snapshot.provider?.hasApiKey);
+    navigate(
+      providerReady ? { view: "chat" } : { view: "system", tab: "settings" },
+    );
+  }
+
+  async function skipOnboardingStep(
+    step: "agent" | "qq",
+    status: "pending" | "skipped",
+  ): Promise<void> {
+    try {
+      await store.markOnboardingStep(step, status);
+    } catch {
+      setNotice("引导进度没保存上，稍后再试。");
+    }
+  }
+
+  function enterChat(): void {
+    setShowOnboarding(false);
+    navigate({ view: "chat" });
+    if (snapshot.capabilities === null) void store.refreshCapabilities();
+  }
+
+  function openAgentsFromOnboarding(agentId?: string): void {
+    setShowOnboarding(false);
+    navigate({ view: "automation", tab: "agents" });
+    setAgentFocusId(agentId ?? null);
+  }
+
+  function handleOnboardingErrorAction(action: ErrorAction): void {
+    if (action.kind === "open-view") {
+      setShowOnboarding(false);
+      if (action.view === "agents") setAgentFocusId(action.agentId ?? null);
+    }
+    handleErrorAction(action);
+  }
+
+  if (showOnboarding) {
+    return (
+      <div
+        data-theme={prefs.theme}
+        className="flex h-full min-h-0 flex-col bg-background text-foreground"
+      >
+        <OnboardingView
+          onboarding={snapshot.onboarding}
+          provider={snapshot.provider}
+          capabilities={snapshot.capabilities}
+          capabilitiesLoading={snapshot.capabilitiesLoading}
+          onRefreshOnboarding={() => store.refreshOnboarding()}
+          onDismiss={dismissOnboarding}
+          onSkipStep={skipOnboardingStep}
+          onOpenAgents={openAgentsFromOnboarding}
+          onOpenChat={enterChat}
+          onSend={(text) => store.sendMessage(text)}
+          onRefreshCapabilities={() => store.refreshCapabilities()}
+          onErrorAction={handleOnboardingErrorAction}
+        />
+      </div>
+    );
+  }
 
   const counts: RailCounts = {
     overview: null,
@@ -630,7 +630,8 @@ export function App({
     tab === "experience" ||
     tab === "growth" ||
     tab === "relations" ||
-    tab === "environment"
+    tab === "environment" ||
+    tab === "multimodal"
       ? tab
       : "vitals";
   const automationTab: AutomationTab = tab === "agents" ? "agents" : "watch";

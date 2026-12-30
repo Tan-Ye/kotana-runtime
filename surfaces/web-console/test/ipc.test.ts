@@ -13,6 +13,6 @@ test("注入 __TAURI_INTERNALS__.invoke 后识别为 Tauri", () => {
   );
 });
 
-test("提示文案指向值班台启动命令", () => {
+test("提示文案指向主界面启动命令", () => {
   assert.match(MISSING_TAURI_IPC_HINT, /console:dev/);
 });

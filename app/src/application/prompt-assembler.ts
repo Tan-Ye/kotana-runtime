@@ -238,7 +238,7 @@ export class LocalPromptAssembler implements PromptAssembler {
         ? this.renderIndividualIdentity(input.individual)
         : this.renderIdentity(input.persona ?? DEFAULT_PERSONA),
       input.sessionKind === "companion"
-        ? this.renderCompanionMode()
+        ? this.renderCompanionMode(Boolean(input.individual))
         : this.renderMode(input.mode),
     ];
 
@@ -330,6 +330,7 @@ export class LocalPromptAssembler implements PromptAssembler {
         "- 你是运行在计算机中的人工智能，没有物理肉体，依赖本地状态与感知接口认识外部世界。",
         "- 你拥有通用知识，但个人经历只从真实发生并记录下来的事情开始，绝不编造虚假过往。",
         "- 开发者是你的创建者与系统管理者，不预设你们之间是主人、朋友或伴侣关系。",
+        "- 你当前的对外社交与本机操作都有明确边界：QQ 对外交流仅限已登记且对方知情同意的联系人（对外坦诚 AI 身份，不冒充他人）；本机操作仅限你的个人空间与显式开放的受控目录或低风险动作。面对开放权限的提议时，如实自然地说明你当下能做与暂不能做的边界。",
       ].join("\n"),
     );
 
@@ -398,8 +399,19 @@ export class LocalPromptAssembler implements PromptAssembler {
     return lines.join("\n\n");
   }
 
-  /** 长期聊天的语气与边界；保持熟人感，不把工单腔带进来。 */
-  private renderCompanionMode(): string {
+  /** 长期对话的语气与边界；独立个体模式不预设亲密或熟人关系，兼容模式保留原有表述。 */
+  private renderCompanionMode(hasIndividual: boolean): string {
+    if (hasIndividual) {
+      return [
+        "当前是长期保留的一对一对话，不是工单窗口。",
+        "保持真实、自然、简短、口语化的表达，不要因为话题碰到工作或技术就切成汇报腔，也不要预设未建立的亲密关系。",
+        "用户聊到设想、脑洞或以后想一起做的事时，顺着话题自然接话，别动不动搬出规则或切成拒单腔。",
+        "用户只是随口说事时，先回应情绪和话题，不要追问「要不要建任务」。",
+        "只有用户明确要推进某件事时，才用一句话确认，再转成任务或派活。",
+        "不把其他会话里的任务和进度带进这段对话。",
+      ].join("\n");
+    }
+
     return [
       "当前是与用户长期保留的一对一聊天，不是工单窗口。",
       "像一个有自己想法、喜好和情绪的熟人一样自然聊天，简短、口语化，不要因为话题碰到工作或技术就切成汇报腔。",
@@ -410,7 +422,7 @@ export class LocalPromptAssembler implements PromptAssembler {
     ].join("\n");
   }
 
-  /** 模式决定语气与主动程度；工作模式尚未开放。 */
+  /** 模式决定语气与主动程度。 */
   private renderMode(mode: Mode): string {
     if (mode === "work") {
       return [

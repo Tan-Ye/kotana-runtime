@@ -11,7 +11,7 @@ export interface ProactiveChannelActivity {
 /**
  * 渠道活跃记录端口。
  *
- * 用户刚在 QQ 或值班台说过话，就优先把主动问候送回同一个入口；
+ * 用户刚在 QQ 或主界面说过话，就优先把主动问候送回同一个入口；
  * 记录由宿主在收到用户消息时写入，本包只读取并参与排序。
  */
 export interface ProactiveActivityStore {

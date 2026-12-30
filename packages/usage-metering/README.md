@@ -18,13 +18,13 @@
 
 - 不调用模型、不决定派活、不读写 `KOTANA_DATA_DIR`；`dataDir`、时间、单价与记录必须由调用方显式传入。
 - 不依赖 `app/` 或任何兄弟仓库；运行时只用 Node 内置模块（支持通过 `WriteQueue` 端口注入宿主共享写入队列）。
-- 不提供界面；展示由值班台负责，Runtime 只装配并暴露接口。
+- 不提供界面；展示由主界面负责，Runtime 只装配并暴露接口。
 
 与 `app/` 的关系：
 
 - `app/` 通过 workspace 依赖引用本包，把 `Provider` 包装成计量 Provider，并在派活终态记录用量。
 - `app/src/adapters/usage/metered-provider.ts` 只负责读取 Provider 请求元数据与响应 usage，调用本包的 `UsageService`。
-- 值班台通过 `WebConsoleService` 读取 `usage.summary` / `usage.export`，不直接读文件。
+- 主界面通过 `WebConsoleService` 读取 `usage.summary` / `usage.export`，不直接读文件。
 
 ## 目录结构
 

@@ -201,3 +201,31 @@ test("已完成 v2 改造的页面不再包含破坏夜班深色主题的硬编�
 
   assert.deepEqual(violations, []);
 });
+
+test("app.tsx 遵守 Hooks 调用顺序且观测页签路由覆盖 multimodal", () => {
+  const appPath = path.join(componentsDir, "..", "app.tsx");
+  const content = fs.readFileSync(appPath, "utf8");
+  const firstEarlyReturn = content.indexOf("if (!snapshot.ready) {");
+  assert.ok(firstEarlyReturn > 0, "未找到首帧 early return");
+
+  const lifeActionsIndex = content.indexOf("const lifeDailyActions = useMemo(");
+  const observerActionsIndex = content.indexOf("const observerActions = useMemo(");
+  assert.ok(lifeActionsIndex > 0 && lifeActionsIndex < firstEarlyReturn, "lifeDailyActions useMemo 必须在 early return 之前");
+  assert.ok(observerActionsIndex > 0 && observerActionsIndex < firstEarlyReturn, "observerActions useMemo 必须在 early return 之前");
+
+  const observerTabMatch = content.match(/const observerTab: ObserverTab =[\s\S]*?: "vitals";/u);
+  assert.ok(observerTabMatch, "未找到 observerTab 计算分支");
+  for (const expectedTab of [
+    "individual",
+    "experience",
+    "growth",
+    "relations",
+    "environment",
+    "multimodal",
+  ]) {
+    assert.ok(
+      observerTabMatch[0].includes(`tab === "${expectedTab}"`),
+      `observerTab 缺少页签分支：${expectedTab}`,
+    );
+  }
+});

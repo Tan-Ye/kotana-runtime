@@ -405,7 +405,7 @@ describe("createWebConsoleService", () => {
     const service = createWebConsoleService(runtime);
 
     await expect(service.handle("chat.start", null)).rejects.toThrow(
-      "值班台不支持请求：chat.start",
+      "主界面不支持请求：chat.start",
     );
   });
 
@@ -524,7 +524,7 @@ describe("createWebConsoleService", () => {
     expect(handleMessage).toHaveBeenCalledWith("你好");
   });
 
-  it("chat.send 把本轮派活记录带回值班台", async () => {
+  it("chat.send 把本轮派活记录带回主界面", async () => {
     const { runtime } = fakeRuntime(makeDataDir());
     const dispatch = {
       id: "dispatch-1",
@@ -545,7 +545,7 @@ describe("createWebConsoleService", () => {
     });
   });
 
-  it("chat.send 把本轮写入的记忆提示带回值班台", async () => {
+  it("chat.send 把本轮写入的记忆提示带回主界面", async () => {
     const { runtime } = fakeRuntime(makeDataDir());
     const memoryWritten = [
       {
@@ -642,7 +642,7 @@ describe("createWebConsoleService", () => {
     const service = createWebConsoleService(runtime);
 
     await expect(service.handle("chat.send", { text: "你好" })).rejects.toThrow(
-      "值班台未接入消息处理",
+      "主界面未接入消息处理",
     );
   });
 
@@ -883,7 +883,7 @@ describe("createWebConsoleService", () => {
     expect(initial.state.identity.name).toBeNull();
     expect(initial.state.identity.originMode).toBe("fresh_birth");
 
-    await service.handle("individual.name.set", { name: "星川", reason: "值班台命名" });
+    await service.handle("individual.name.set", { name: "星川", reason: "主界面命名" });
     await service.handle("individual.style.update", {
       sentenceLength: "balanced",
       directness: 0.7,

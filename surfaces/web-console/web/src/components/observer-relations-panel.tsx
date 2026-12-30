@@ -244,7 +244,7 @@ export function RelationsTab({
     setNotice(null);
     try {
       await actions.setRelationStopChat(person.id, active, {
-        reason: active ? "值班台手动启用停聊" : "值班台手动解除停聊",
+        reason: active ? "主界面手动启用停聊" : "主界面手动解除停聊",
       });
       setNotice(
         active

@@ -59,7 +59,7 @@ export type QqBindStatus =
   | { readonly state: "connected"; readonly appId?: string }
   | { readonly state: "failed"; readonly error: string };
 
-/** 控制接口里值班台的状态快照。 */
+/** 控制接口里主界面的状态快照。 */
 export interface WebControlStatus {
   /** 是否运行中。 */
   readonly running: boolean;
@@ -90,7 +90,7 @@ export interface ControlStatusPayload {
   };
   /** QQ 状态。 */
   readonly qq: QqControlStatus;
-  /** 值班台状态。 */
+  /** 主界面状态。 */
   readonly web: WebControlStatus;
   /** 桌宠状态。 */
   readonly pet: PetControlStatus;
@@ -100,9 +100,9 @@ export interface ControlStatusPayload {
 export interface ControlServerHandlers {
   /** 读取整体状态。 */
   readonly status: () => Promise<ControlStatusPayload>;
-  /** 启动值班台；已运行时应直接返回当前状态。 */
+  /** 启动主界面；已运行时应直接返回当前状态。 */
   readonly webStart: () => Promise<WebControlStatus>;
-  /** 停止值班台。 */
+  /** 停止主界面。 */
   readonly webStop: () => Promise<WebControlStatus>;
   /** 读取 QQ 状态。 */
   readonly qqStatus: () => Promise<QqControlStatus>;

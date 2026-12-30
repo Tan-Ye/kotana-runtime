@@ -1,7 +1,7 @@
 //! 启动器单实例。
 //!
 //! 第一个启动器在 `<dataDir>/launcher/instance.json` 写入 pid 与一个本机
-//! 焦点端口；第二个启动器连接该端口发送 `focus`，已有实例打开值班台后，
+//! 焦点端口；第二个启动器连接该端口发送 `focus`，已有实例打开主界面后，
 //! 第二个启动器自行退出。
 
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,7 @@ pub fn instance_path(data_dir: &Path) -> PathBuf {
 /// 获取单实例锁。
 ///
 /// 已有实例可达时返回错误；陈旧记录会被清理。`on_focus` 在第二个启动器
-/// 请求聚焦时被调用，由调用方负责打开值班台。
+/// 请求聚焦时被调用，由调用方负责打开主界面。
 pub fn acquire(
     data_dir: &Path,
     on_focus: impl Fn() + Send + 'static,
@@ -57,7 +57,7 @@ pub fn acquire(
 
     if let Some(existing) = read_instance(&path) {
         if request_focus(existing.port) {
-            return Err("Kotana 启动器已在运行。已通知已有实例打开值班台。".to_string());
+            return Err("Kotana 启动器已在运行。已通知已有实例打开主界面。".to_string());
         }
 
         // 端口不可达，说明上次异常退出留下的记录已经失效。

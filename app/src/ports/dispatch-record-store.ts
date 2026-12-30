@@ -162,9 +162,9 @@ export interface DispatchRecordStore {
   /** 批量读取步骤；未命中的派活返回空数组。 */
   listSteps(dispatchIds: readonly string[]): Promise<readonly DispatchStepEvent[]>;
   /**
-   * 追加一条验收报告，供值班台历史使用。
+   * 追加一条验收报告，供主界面历史使用。
    *
-   * 报告行与生命周期事件分开存放，保持值班台既有的 `{ at, report }` 结构。
+   * 报告行与生命周期事件分开存放，保持主界面既有的 `{ at, report }` 结构。
    */
   appendReport(at: string, report: unknown): Promise<void>;
   /** 把上次进程遗留的未完成派活标记为失败；返回处理条数。 */

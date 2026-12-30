@@ -1,8 +1,8 @@
 //! 纯 Win32 托盘。
 //!
 //! 启动器不依赖 Tauri / WebView2：这里创建一个隐藏消息窗口，用
-//! `Shell_NotifyIconW` 挂托盘图标，右键菜单负责打开值班台、启停 Runtime
-//! 和退出；左键直接打开值班台。
+//! `Shell_NotifyIconW` 挂托盘图标，右键菜单负责打开主界面、启停 Kotana 主程序
+//! 和退出；左键直接打开主界面。
 
 use crate::launcher_server::Launcher;
 use std::cell::RefCell;
@@ -68,7 +68,7 @@ thread_local! {
 /// 托盘动作。
 #[derive(Debug, Clone, Copy)]
 enum MenuAction {
-    /// 打开值班台。
+    /// 打开主界面。
     OpenWeb,
     /// 启动 Runtime。
     Start,
@@ -220,7 +220,7 @@ unsafe extern "system" fn window_proc(
 unsafe fn handle_command(hwnd: HWND, id: u32) {
     match id {
         MENU_OPEN_WEB => spawn_from_context(MenuAction::OpenWeb),
-        // 设置中心与值班台是同一个窗口；未配置时前端会自动进入设置页。
+        // 设置中心与主界面是同一个窗口；未配置时前端会自动进入设置页。
         MENU_SETTINGS => spawn_from_context(MenuAction::OpenWeb),
         MENU_TOGGLE => {
             let running = RUNTIME_RUNNING.load(Ordering::Relaxed);
@@ -281,18 +281,18 @@ unsafe fn show_menu(hwnd: HWND) {
 
     let running = RUNTIME_RUNNING.load(Ordering::Relaxed);
     let status = wide(if running {
-        "Runtime：运行中"
+        "Kotana 主程序：运行中"
     } else {
-        "Runtime：已停止"
+        "Kotana 主程序：已停止"
     });
-    let open_web = wide("打开值班台");
+    let open_web = wide("打开主界面");
     let settings = wide("设置中心");
     let toggle = wide(if running {
-        "停止 Runtime"
+        "停止 Kotana 主程序"
     } else {
-        "启动 Runtime"
+        "启动 Kotana 主程序"
     });
-    let restart = wide("重启 Runtime");
+    let restart = wide("重启 Kotana 主程序");
     let quit = wide("退出");
 
     AppendMenuW(
@@ -346,9 +346,9 @@ fn poll_loop(launcher: Arc<Launcher>, hwnd_value: isize) {
         RUNTIME_RUNNING.store(running, Ordering::Relaxed);
 
         let text = if running {
-            "Kotana · Runtime 运行中"
+            "Kotana · 主程序运行中"
         } else {
-            "Kotana · Runtime 已停止"
+            "Kotana · 主程序已停止"
         };
         unsafe {
             update_tooltip(hwnd_value as HWND, text);
@@ -364,7 +364,7 @@ unsafe fn add_icon(hwnd: HWND) -> Result<(), u32> {
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     data.uCallbackMessage = WM_TRAY;
     data.hIcon = icon;
-    copy_text(&mut data.szTip, "Kotana · Runtime 已停止");
+    copy_text(&mut data.szTip, "Kotana · 主程序已停止");
 
     if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
         Err(windows_sys::Win32::Foundation::GetLastError())

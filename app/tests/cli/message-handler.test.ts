@@ -319,7 +319,7 @@ describe("handleMessage", () => {
     expect(result.sessionId).toBe("kotana-companion");
   });
 
-  it("删除类动作在 CLI/QQ/值班台输出同一份阻断文案并记录渠道", async () => {
+  it("删除类动作在 CLI/QQ/主界面输出同一份阻断文案并记录渠道", async () => {
     const decision = assessBlockedAction("删除临时目录");
 
     expect(decision).not.toBeNull();

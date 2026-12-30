@@ -32,7 +32,7 @@ import type {
 const CHANNEL_LABELS: Record<string, string> = {
   cli: "CLI",
   qq: "QQ",
-  web: "值班台",
+  web: "主界面",
   system: "系统内部",
 };
 

@@ -62,7 +62,7 @@ function createRuntimeOnHelp(options: {
 }
 
 describe("createWebChatHandler", () => {
-  it("只把本轮新增且来源为值班台的记忆带回", async () => {
+  it("只把本轮新增且来源为主界面的记忆带回", async () => {
     const { runtime } = createRuntimeOnHelp({
       memoriesAfter: [
         {

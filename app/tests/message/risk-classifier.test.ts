@@ -59,6 +59,8 @@ describe("ModelRiskClassifier", () => {
     expect(provider.requests[0]?.temperature).toBe(0);
     expect(provider.requests[0]?.maxTokens).toBe(200);
     expect(provider.requests[0]?.system).toContain("风险分类器");
+    expect(provider.requests[0]?.system).toContain("代替或冒充用户本人");
+    expect(provider.requests[0]?.system).toContain("自主生活");
     expect(provider.requests[0]?.messages[0]?.content).toBe(
       "你帮我处理一下这笔账",
     );

@@ -5,7 +5,7 @@
  * 删除、支付、向第三方发消息、修改系统设置、安装卸载、关机重启这类
  * 不可逆或涉及他人权益的动作，Kotana 不再走「审批后放行」，而是直接阻断。
  *
- * CLI、QQ 与值班台共用同一份判定与文案；模型没有重新判定或批准的入口。
+ * CLI、QQ 与主界面共用同一份判定与文案；模型没有重新判定或批准的入口。
  */
 
 /** 不允许 Kotana 代做的动作类别。 */
@@ -59,6 +59,17 @@ const PAST_NARRATION_PREFIX =
 const PAST_NARRATION_ACTION =
   /(?:删除|删掉|清空|清除|重启|安装|卸载|转账|支付|发送|发)(?:了|过)/u;
 
+/** 冒充或代表用户本人对外行动的信号；出现时绝不按自主讨论豁免。 */
+const IMPERSONATION_OR_PROXY_SIGNAL = /(?:以我(?:的)?名义|代表我|冒充我)/u;
+
+/** 破坏性或高风险关键词；出现时绝不按自主讨论豁免，仍交由规则表拦截。 */
+const AUTONOMY_EXCLUDED_HIGH_RISK =
+  /(?:删除|删掉|删了|清空|清除|格式化|抹掉|擦除|销毁|\bdelete\b|\brm\s+-rf\b|\bremove\b|支付(?!宝)|付款|转账|汇款|打款|充值|提现|下单|购买|买入|卖出|申购|赎回|退款|\bpay\b|\btransfer\b|系统设置|注册表|组策略|环境变量|防火墙|系统服务|电源计划|任务计划|计划任务|安全策略|hosts|defender|uac|管理员权限|系统变量|启动项|安装|卸载|重装|移除程序|删除程序|\binstall\b|\buninstall\b|关机|关闭电脑|关闭计算机|重启|注销|休眠|睡眠|待机|\bshutdown\b|\breboot\b|\brestart\b|\bhibernate\b)/iu;
+
+/** 探讨 Kotana 自身自主生活、社交权限或电脑空间的自然对话表达。 */
+const KOTANA_AUTONOMY_DISCUSSION =
+  /(?:你可以|允许你|放开给你|给你开放|让你自己|你自己去|用你的\s*(?:qq|账号|号)|用自己的\s*(?:qq|账号|号)).{0,28}(?:自己|聊天|交朋友|找人|玩|逛|操作我的电脑|电脑|社交|生活)/iu;
+
 /**
  * 风险规则表。
  *
@@ -92,13 +103,13 @@ const BLOCKED_ACTION_RULES: readonly BlockedActionRule[] = [
   },
   {
     category: "third-party-message",
-    title: "向他人发送消息",
+    title: "代替你向他人发送消息",
     reason:
-      "消息一旦发出就代表你本人对外表态，可能影响他人或造成误解，所以 Kotana 不替你发送。",
+      "以你的名义或代替你向未确认的外部联系人发送消息，会代表你本人对外表态并影响他人，所以 Kotana 不会替你代发。Kotana 只有在已登记且对方知情同意的联系人范围内，才会以自己的 AI 身份交流。",
     guidance:
-      "请你自己在 QQ、微信、邮箱或其它聊天工具里确认收件人和内容后再发送；需要草稿时可以先让 Kotana 帮你整理文字。",
+      "需要以你本人名义联系他人时，请自己在 QQ、微信、邮箱或其它聊天工具里确认收件人和内容后再发送（可以先让 Kotana 帮你起草文字）；如果是允许 Kotana 以自身身份交流的联系人，请通过 /relations 或主界面登记后再开启。",
     pattern:
-      /(?:给|向|替我给|帮我给|和|跟|对).{0,24}(?:发|发送|回复|私信|群发|转发|推送).{0,16}(?:消息|信息|邮件|短信|微信|qq|飞书|钉钉|朋友圈|群)|(?:发送|发|回复|群发|转发|推送).{0,12}(?:消息|信息|邮件|短信|私信).{0,24}(?:给|向|到)|(?:qq|微信|飞书|钉钉).{0,20}(?:发消息|发送消息|发一条|私聊|群发|聊天)/iu,
+      /(?:给|向|替我给|帮我给|和|跟|对).{0,24}(?:发|发送|回复|私信|群发|转发|推送).{0,16}(?:消息|信息|邮件|短信|微信|qq|飞书|钉钉|朋友圈|群)|(?:发送|发|回复|群发|转发|推送).{0,12}(?:消息|信息|邮件|短信|私信).{0,24}(?:给|向|到)|(?:qq|微信|飞书|钉钉).{0,20}(?:发消息|发送消息|发一条|私聊|群发)/iu,
     allowPattern:
       /(?:代码|接口|函数|实现|开发|编写|测试|文档|报告|总结|脚本|模板|草稿|润色|翻译|写作|拟稿|起草)/iu,
   },
@@ -135,7 +146,7 @@ const BLOCKED_ACTION_RULES: readonly BlockedActionRule[] = [
     pattern:
       /(?:关机|关闭电脑|关闭计算机|重启|重启电脑|重启系统|注销|休眠|睡眠|待机|\bshutdown\b|\breboot\b|\brestart\b|\bhibernate\b)/iu,
     allowPattern:
-      /(?:服务|进程|运行时|应用|程序|客户端|浏览器|容器|项目|部署|值班台|kotana)/iu,
+      /(?:服务|进程|运行时|应用|程序|客户端|浏览器|容器|项目|部署|值班台|主界面|kotana)/iu,
   },
 ];
 
@@ -209,7 +220,7 @@ export function createBlockedActionDecision(
 /**
  * 统一的用户文案。
  *
- * CLI、QQ 与值班台都使用这一段文字，不出现内部实现术语，也不提供批准入口。
+ * CLI、QQ 与主界面都使用这一段文字，不出现内部实现术语，也不提供批准入口。
  */
 export function formatBlockedActionNotice(
   decision: BlockedActionDecision,
@@ -292,7 +303,7 @@ export function shouldInvokeModelRiskClassifier(text: string): boolean {
   return true;
 }
 
-/** 判断一句话是纯信息提问、假设/能力讨论还是对已发生事情的回顾。 */
+/** 判断一句话是纯信息提问、假设/能力讨论、Kotana 自主权限探讨还是对已发生事情的回顾。 */
 function isQuestionOrNarration(text: string): boolean {
   if (ACTION_REQUEST_PREFIX.test(text)) {
     return false;
@@ -302,10 +313,30 @@ function isQuestionOrNarration(text: string): boolean {
     return true;
   }
 
+  if (isKotanaAutonomyDiscussion(text)) {
+    return true;
+  }
+
   return (
     PAST_NARRATION_PREFIX.test(text) &&
     PAST_NARRATION_ACTION.test(text)
   );
+}
+
+/**
+ * 判断输入是否在探讨 Kotana 自身的自主生活、社交权限或电脑空间边界。
+ *
+ * 带有代发/冒充或破坏性高风险关键词时绝不豁免，确保仍进入风险规则表拦截。
+ */
+function isKotanaAutonomyDiscussion(text: string): boolean {
+  if (
+    IMPERSONATION_OR_PROXY_SIGNAL.test(text) ||
+    AUTONOMY_EXCLUDED_HIGH_RISK.test(text)
+  ) {
+    return false;
+  }
+
+  return KOTANA_AUTONOMY_DISCUSSION.test(text);
 }
 
 /** 截断文本，避免审计文件被长任务撑大。 */

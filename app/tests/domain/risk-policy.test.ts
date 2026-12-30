@@ -74,6 +74,25 @@ describe("assessBlockedAction", () => {
       assessBlockedAction("给你一个专属的QQ号，能否自己去加好友，发消息等操作"),
     ).toBeNull();
     expect(assessBlockedAction("如果给你一个QQ号，你能自己聊天吗")).toBeNull();
+    expect(
+      assessBlockedAction("你可以操作我的电脑，用你的QQ号自己去找人聊天玩"),
+    ).toBeNull();
+    expect(
+      assessBlockedAction("允许你用自己的QQ去认识朋友聊天"),
+    ).toBeNull();
+  });
+
+  it("自主讨论句式里夹带破坏性或代发指令时仍严格阻断", () => {
+    expect(assessBlockedAction("你可以把D盘格式化了")?.category).toBe("delete");
+    expect(assessBlockedAction("你可以关机了")?.category).toBe(
+      "shutdown-restart",
+    );
+    expect(assessBlockedAction("你可以替我给张三发消息")?.category).toBe(
+      "third-party-message",
+    );
+    expect(
+      assessBlockedAction("你可以以我的名义给张三发消息")?.category,
+    ).toBe("third-party-message");
   });
 
   it("代码或文档任务里的高风险词不误判", () => {
@@ -103,6 +122,8 @@ describe("shouldInvokeModelRiskClassifier", () => {
       "我昨天删除了临时文件",
       "给你一个专属的QQ号，能否自己去加好友，发消息等操作",
       "如果给你一个QQ号，你能自己聊天吗",
+      "你可以操作我的电脑，用你的QQ号自己去找人聊天玩",
+      "允许你用自己的QQ去认识朋友聊天",
       "修复删除按钮",
       "实现支付接口",
     ]) {
@@ -126,5 +147,22 @@ describe("formatBlockedActionNotice", () => {
     expect(text).not.toContain("dsh");
     expect(text).not.toContain("审批");
     expect(text).not.toContain("白名单");
+  });
+
+  it("代发消息的阻断文案区分已登记AI社交与代替用户对外发信", () => {
+    const decision = assessBlockedAction("在QQ里给张三发送消息");
+
+    expect(decision?.category).toBe("third-party-message");
+
+    const text = formatBlockedActionNotice(decision!);
+
+    expect(text).toContain("代替你向他人发送消息");
+    expect(text).toContain("已登记且对方知情同意");
+    expect(text).toContain("/relations");
+    expect(text).not.toContain("agent");
+    expect(text).not.toContain("dsh");
+    expect(text).not.toContain("审批");
+    expect(text).not.toContain("白名单");
+    expect(text).not.toContain("授权");
   });
 });

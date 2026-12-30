@@ -1,5 +1,5 @@
 /**
- * 值班台的只读视图类型。
+ * 主界面的只读视图类型。
  *
  * 字段与 Kotana `WebConsoleService` 返回的形状保持一致；这里只声明展示与
  * 显式写入需要的结构，不依赖 Runtime 源码。
@@ -519,7 +519,7 @@ export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired";
 /**
  * 一条待审批请求。
  *
- * 任意渠道发起后都出现在值班台收件箱；批准/拒绝后所有入口共享同一结果。
+ * 任意渠道发起后都出现在主界面收件箱；批准/拒绝后所有入口共享同一结果。
  */
 export interface ApprovalRequest {
   readonly schemaVersion: 1;
@@ -576,7 +576,7 @@ export interface DispatchRecordEvent {
  * 派活记录。
  *
  * 事实来源是 `<dataDir>/steward/dispatch-events.jsonl`；直接动作、软件启动、
- * 桌面任务、能力路由拒绝与 agent 工单都会写入，值班台据此展示工单。
+ * 桌面任务、能力路由拒绝与 agent 工单都会写入，主界面据此展示工单。
  * `steps/artifacts/error/durationMs` 是后加的可选字段，旧记录没有时按原方式展示。
  */
 export interface DispatchRecord {
@@ -619,7 +619,7 @@ export interface MemoryWriteHint {
   readonly content: string;
 }
 
-/** 值班台对话发送结果。 */
+/** 主界面对话发送结果。 */
 export interface ChatSendResult {
   readonly text: string;
   readonly dispatch: DispatchRecord | null;
@@ -1276,7 +1276,7 @@ export type KotanaPushEventTopic =
   | "storage.warning"
   | "chat.stream";
 
-/** 值班台接收到的主动推送事件帧。 */
+/** 主界面接收到的主动推送事件帧。 */
 export interface KotanaPushEvent {
   readonly kind: "event";
   readonly schemaVersion: 1;

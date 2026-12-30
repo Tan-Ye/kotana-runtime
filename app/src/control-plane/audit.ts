@@ -23,7 +23,7 @@ export interface ControlAuditEntry {
   readonly schemaVersion: 1;
   /** 发生时间（ISO 字符串）。 */
   readonly at: string;
-  /** 调用者来源：值班台、HTTP 控制接口或具体对端地址。 */
+  /** 调用者来源：主界面、HTTP 控制接口或具体对端地址。 */
   readonly source: string;
   /** 方法名或 `POST /path` 形式的路由。 */
   readonly method: string;

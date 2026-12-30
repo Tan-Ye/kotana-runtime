@@ -58,7 +58,7 @@ fn run() -> Result<(), String> {
     }
     let launcher = Arc::new(Launcher::new(layout, init_error));
 
-    // 单实例：第二个启动器通知已有实例打开值班台后退出。
+    // 单实例：第二个启动器通知已有实例打开主界面后退出。
     let focus_launcher = Arc::clone(&launcher);
     let guard = match instance::acquire(&launcher.layout().data_dir, move || {
         let launcher = Arc::clone(&focus_launcher);

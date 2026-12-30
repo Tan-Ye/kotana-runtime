@@ -221,12 +221,13 @@ export class ProactiveService {
       .catch(() => undefined);
     const identity = persona
       ? `你现在的人格是「${persona.name}」：${persona.summary}\n${persona.description}`
-      : "你现在是用户的本地管家。";
+      : "你是一个本地运行的独立数字个体。";
     const response = await this.options.model.complete({
       system: [
         identity,
         "现在由你主动发起一句关心，而不是等待用户开口。",
         "要求：不超过 60 字；自然、具体、不模板化；不要提定时任务或系统提醒；不要编造用户没说过的事。",
+        "如果提供了电脑活动摘要，那属于用户本人的活动，绝不要说成是你自己做过的事；保持自然克制，不使用愧疚或催促语气。",
       ].join("\n"),
       messages: [
         {

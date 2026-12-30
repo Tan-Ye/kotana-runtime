@@ -322,7 +322,7 @@ export function MemoryView({
         <PageHeader
           group="个人"
           title="人格与主动关心"
-          summary="人格决定大肥鱼怎么说话；主动关心默认关闭，开启后按间隔用当前人格发起一句问候。"
+          summary="兼容表达设定用于调整说话方式（不覆盖先天基线与 14 维后天人格）；主动关心默认关闭，开启后按间隔发起一句问候。"
         />
         <CompanionSettings companion={companion} />
       </section>
@@ -471,7 +471,7 @@ export function MemoryView({
                   results !== null
                     ? "换一个关键词，或在 CLI 里用 /memory 写入新的记忆。"
                     : memories.length === 0
-                      ? "在 CLI 里用 /memory 写入，或在对话里让大肥鱼记住一件事。"
+                      ? "在 CLI 里用 /memory 写入，或在对话里让 Kotana 记住一件事。"
                       : "换一个分类或状态看看。"
                 }
               />
@@ -671,7 +671,7 @@ export function MemoryView({
                 <dt className="text-desk-muted">会话</dt>
                 <dd className="text-desk-ink-2">
                   {selected.sessionKind === "companion"
-                    ? "长期陪伴"
+                    ? "长期对话"
                     : selected.sessionKind === "standard"
                       ? "普通会话"
                       : "未标注"}
@@ -808,7 +808,7 @@ export function MemoryView({
               title="没有可查看的记忆"
               hint={
                 memories.length === 0
-                  ? "先让大肥鱼记住一件事，或在 CLI 用 /memory。"
+                  ? "先让 Kotana 记住一件事，或在 CLI 用 /memory。"
                   : "换一个分类、状态或关键词。"
               }
             />
@@ -953,13 +953,16 @@ function CompanionSettings({ companion }: { companion: CompanionActions }) {
         {/* 左侧：人格设置 */}
         <div className="flex flex-col">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[14px] font-semibold text-desk-ink">人格</h2>
+            <h2 className="text-[14px] font-semibold text-desk-ink">兼容表达设定</h2>
             {persona ? (
               <span className="font-mono text-[11px] text-desk-muted">
                 更新 {formatShortDateTime(persona.updatedAt)}
               </span>
             ) : null}
           </div>
+          <p className="mt-1 text-[11.5px] leading-5 text-desk-muted">
+            这里调整的是旧版兼容文本投影，不会覆写先天基线与 14 维后天人格；如需查看或回滚长期人格演化，请切换到「生命观测 → 个体与人格」。
+          </p>
 
           <div className="mt-3 space-y-2.5">
             <label className="flex flex-col gap-1">
@@ -1168,7 +1171,7 @@ function sourceLabel(source: Memory["source"]): string {
     case "qq":
       return "QQ";
     case "web":
-      return "值班台";
+      return "主界面";
     case "collector":
       return "采集器";
     case "system":

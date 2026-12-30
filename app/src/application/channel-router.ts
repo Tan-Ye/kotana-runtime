@@ -329,7 +329,7 @@ export class ChannelRouter {
     try {
       await this.sendDirect(
         senderId,
-        `${prompt.question}\n回复“是”执行，回复“否”取消；也可在值班台「待审批」里处理。`,
+        `${prompt.question}\n回复“是”执行，回复“否”取消；也可在主界面「待审批」里处理。`,
       );
 
       outcome = await result;

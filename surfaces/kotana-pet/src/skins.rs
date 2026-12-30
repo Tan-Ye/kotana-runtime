@@ -186,7 +186,7 @@ pub struct SkinCatalogItem {
     pub bubble_theme: BubbleTheme,
     /// 按标准槽位索引的动作 ID 列表（`idle` 必定非空）。
     pub slots: BTreeMap<String, Vec<String>>,
-    /// 按分类汇总的动作 ID 列表（便于菜单与值班台分组展示）。
+    /// 按分类汇总的动作 ID 列表（便于菜单与主界面分组展示）。
     pub categories: BTreeMap<String, Vec<String>>,
     /// 该形象下全部可用动作明细（`skin.json` + 目录扫描合并）。
     pub actions: Vec<ActionItem>,

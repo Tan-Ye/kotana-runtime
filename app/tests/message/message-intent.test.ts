@@ -81,6 +81,7 @@ describe("detectExplicitTaskIntent", () => {
     "帮我看下今天有什么安排",
     "写一个函数难吗",
     "我刚才整理了一下房间",
+    "你可以操作我的电脑，用你的QQ号自己去找人聊天玩",
     "你好",
   ])("疑问、回顾或闲聊不直接判为任务：%s", (text) => {
     expect(detectExplicitTaskIntent(text)).toBeNull();
@@ -112,5 +113,7 @@ describe("ModelMessageIntentClassifier", () => {
       "帮我整理今天的会议纪要",
     );
     expect(provider.requests[0]?.temperature).toBe(0);
+    expect(provider.requests[0]?.system).toContain("自主生活");
+    expect(provider.requests[0]?.system).toContain("边界探讨与设想");
   });
 });

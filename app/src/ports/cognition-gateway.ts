@@ -55,7 +55,7 @@ export interface CognitionNetworkErrorView {
   readonly model: string;
 }
 
-/** 网关综合状态快照（供控制面与值班台展示）。 */
+/** 网关综合状态快照（供控制面与主界面展示）。 */
 export interface CognitionGatewayStatus {
   readonly paused: boolean;
   readonly budget: BudgetStatusSnapshot;

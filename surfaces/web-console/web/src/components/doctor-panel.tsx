@@ -401,7 +401,7 @@ export function DoctorFailureView({
           <p className="text-[12.5px] leading-6 text-desk-muted">
             {doctor.blocking
               ? "存在阻塞项失败。请按下面的建议处理后重启 Kotana；也可以先导出诊断包用于排查。"
-              : "部分检查未通过，Kotana 仍可运行，但相关功能可能不可用。请按建议修复，或仍然进入值班台。"}
+              : "部分检查未通过，Kotana 仍可运行，但相关功能可能不可用。请按建议修复，或仍然进入主界面。"}
           </p>
         </header>
         <DoctorPanel doctor={doctor} actions={actions} onEnter={onEnter} compact />

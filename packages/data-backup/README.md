@@ -14,13 +14,13 @@
 不负责：
 
 - 不读取 `KOTANA_DATA_DIR`，不决定数据目录；`dataDir` 与端口必须由调用方显式传入。
-- 不依赖 `app/`、CLI、Tauri 或值班台；运行时只用 Node 内置模块。
+- 不依赖 `app/`、CLI、Tauri 或主界面；运行时只用 Node 内置模块。
 - 不启动 Runtime、不调度任务、不接触模型 Provider。
 
 与 `app/` 的关系：
 
 - `app/` 通过 workspace 依赖引用本包，只负责装配：传入数据目录，构造文件适配器，把服务挂到 `RuntimeComponents`。
-- CLI 的 `/backup`、`/restore`、`/clear` 与值班台「数据与备份」页都调用同一套用例。
+- CLI 的 `/backup`、`/restore`、`/clear` 与主界面「数据与备份」页都调用同一套用例。
 - 归档格式与校验逻辑只在本包实现，`app/` 不复制一份。
 - 本包属于 **Kotana 数据目录治理包**：`src/domain/entries.ts` 维护 `<dataDir>` 下的权威条目清单；后续 Kotana 新增持久化子目录时须同步登记，避免备份或清理遗漏。
 
@@ -143,7 +143,7 @@ application → ports/domain
 
 - `previewClear()` 只统计，不删除；返回每个可清除条目的存在状态、文件数与字节数，以及明确保留的条目和原因。
 - `clearLocalData({ confirmation: "DELETE" })` 必须收到精确的 `DELETE` 才执行。
-- 清除范围包含会话、记忆、审批、派活、用量、引导与设置、日志、截图、QQ 凭据。清理执行权交由用户在值班台触发，宿主层应在 JSONL 日志条数或磁盘占用超过阈值时主动通知用户建议清理。
+- 清除范围包含会话、记忆、审批、派活、用量、引导与设置、日志、截图、QQ 凭据。清理执行权交由用户在主界面触发，宿主层应在 JSONL 日志条数或磁盘占用超过阈值时主动通知用户建议清理。
 - 明确保留：`backups/`、`collector/`、`pet/`、`agent-desktop/`、`web-console/`、`launcher/`；这些由工具自己管理，或需要留给重装后恢复。
 
 ## 公开 API

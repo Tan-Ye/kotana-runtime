@@ -183,7 +183,7 @@ export function OrdersView({
         meta={
           <>
             <span>平均耗时 {formatDuration(stats.avgDoneMs)}</span>
-            <span>从 QQ、CLI 和值班台进来的活按时间倒序排列</span>
+            <span>从 QQ、CLI 和主界面进来的活按时间倒序排列</span>
           </>
         }
       />

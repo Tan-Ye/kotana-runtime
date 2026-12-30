@@ -142,8 +142,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       }
     },
   });
-  // 值班台接口层：数据统一从当前 Runtime 组件取；对话发送复用与 QQ 相同的消息处理。
-  // 派活结果随响应带回，值班台在对话流里展示任务卡片，并写入派活记录。
+  // 主界面接口层：数据统一从当前 Runtime 组件取；对话发送复用与 QQ 相同的消息处理。
+  // 派活结果随响应带回，主界面在对话流里展示任务卡片，并写入派活记录。
   const webMessageHandler = createWebChatHandler(runtime, {
     approvals: runtime.approvalService,
     onStream: (event) => {
@@ -159,7 +159,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     handler: (method, payload) => webConsoleService.handle(method, payload),
     log: (level, message) => {
       if (level !== "info") {
-        output.write(`值班台：${message}\n`);
+        output.write(`主界面：${message}\n`);
       }
     },
   });
@@ -198,7 +198,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     .catch((error: unknown) => {
       output.write(`清理上次遗留审批失败：${getErrorMessage(error)}\n`);
     });
-  // 桌宠右键一级菜单里的值班台开关：通过自定义事件 `console.toggle` 触发。
+  // 桌宠右键一级菜单里的主界面开关：通过自定义事件 `console.toggle` 触发。
   let detachPetMenuListener: (() => void) | undefined;
   const detachPetExpressionSink = runtime.expressionRouter.attachPetSink({
     isAvailable: () => petRuntime.running,
@@ -266,14 +266,14 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   ];
   let webMenuBusy = false;
 
-  /** 把当前值班台状态同步到桌宠菜单文案。 */
+  /** 把当前主界面状态同步到桌宠菜单文案。 */
   const syncWebMenu = async (): Promise<void> => {
     if (!petRuntime.running) return;
     const status = await webConsole.status();
     petRuntime.setMenuItems([
       {
         id: "toggle-console",
-        label: status.running ? "关闭值班台" : "打开值班台",
+        label: status.running ? "关闭主界面" : "打开主界面",
         event: "console.toggle",
       },
     ]);
@@ -289,13 +289,13 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       const status = await webConsole.status();
       if (status.running) {
         await webConsole.stop();
-        output.write("值班台已关闭。\n");
+        output.write("主界面已关闭。\n");
       } else {
         const started = await webConsole.start();
-        output.write(`值班台已启动：${started.exePath}\n`);
+        output.write(`主界面已启动：${started.exePath}\n`);
       }
     } catch (error) {
-      output.write(`值班台：${getErrorMessage(error)}\n`);
+      output.write(`主界面：${getErrorMessage(error)}\n`);
     } finally {
       webMenuBusy = false;
       await syncWebMenu().catch(() => undefined);
@@ -331,7 +331,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   try {
     // 必须在 try/finally 内恢复；日志损坏时也必须释放单实例锁。
     await runtime.dispatchService.recover();
-    // 事实日志容量阈值巡检：启动异步巡检一次，之后按周期提醒用户前往值班台清理。
+    // 事实日志容量阈值巡检：启动异步巡检一次，之后按周期提醒用户前往主界面清理。
     runtime.storageHealthService.start();
     // 按运行模式与偏好决定是否拉起桌宠；desktop / development 默认失败降级继续运行，
     // 仅在显式开启 strictExit 时按旧行为退出。
@@ -366,7 +366,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       (runtime.providerConfig.apiKey?.trim() ?? "") === ""
     ) {
       output.write(
-        "还没配置模型服务，聊天会失败。到值班台设置中心填写 API Key，或设置环境变量 KOTANA_API_KEY。\n",
+        "还没配置模型服务，聊天会失败。到主界面设置中心填写 API Key，或设置环境变量 KOTANA_API_KEY。\n",
       );
     }
 
@@ -441,7 +441,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       // --session 是显式覆盖：会切换全局活动会话，其他入口下一条消息也会跟随。
       const session = await runtime.sessionService.activate(options.sessionId);
       output.write(
-        `已切换全局活动会话：${session.id}（--session 会影响 QQ 与值班台）\n`,
+        `已切换全局活动会话：${session.id}（--session 会影响 QQ 与主界面）\n`,
       );
       sessionId = session.id;
     } else {
@@ -451,7 +451,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     }
 
     while (true) {
-      // 每轮重新读取活动会话，跟随 QQ / 值班台等其他入口的切换。
+      // 每轮重新读取活动会话，跟随 QQ / 主界面等其他入口的切换。
       sessionId = (await runtime.sessionService.getActive()).id;
       let line: string;
 
@@ -572,7 +572,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
 
     await qq.dispose();
 
-    // 值班台跟随 Kotana 启停：只关闭自己拉起的实例。
+    // 主界面跟随 Kotana 启停：只关闭自己拉起的实例。
     await webConsole.dispose();
 
     // 退出前收敛所有等待中的审批，避免调用方永久挂起。
@@ -1006,7 +1006,7 @@ function formatBytes(bytes: number): string {
 /**
  * 处理 /web 子命令。
  *
- * 值班台的生命周期由 Kotana 控制：start 拉起 Tauri 进程，stop 显式关闭，
+ * 主界面的生命周期由 Kotana 控制：start 拉起 Tauri 进程，stop 显式关闭，
  * status 只读探测。数据读取由 WebConsoleService 通过管道提供。
  */
 async function handleWebCommand(
@@ -1019,26 +1019,26 @@ async function handleWebCommand(
     const status = await webConsole.status();
 
     if (!status.running) {
-      output.write(`值班台未运行（入口：${status.exePath}）。\n`);
+      output.write(`主界面未运行（入口：${status.exePath}）。\n`);
       return;
     }
 
     output.write(
-      `值班台运行中（数据目录：${status.dataDir ?? "未知"}，进程：${status.pid ?? "未知"}）。\n`,
+      `主界面运行中（数据目录：${status.dataDir ?? "未知"}，进程：${status.pid ?? "未知"}）。\n`,
     );
     return;
   }
 
   if (subcommand === "start") {
     const status = await webConsole.start();
-    output.write(`值班台已启动：${status.exePath}\n`);
+    output.write(`主界面已启动：${status.exePath}\n`);
     return;
   }
 
   if (subcommand === "stop") {
     const before = await webConsole.status();
     await webConsole.stop();
-    output.write(before.running ? "已停止值班台。\n" : "值班台未运行。\n");
+    output.write(before.running ? "已停止主界面。\n" : "主界面未运行。\n");
     return;
   }
 

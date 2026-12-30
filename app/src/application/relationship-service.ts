@@ -1139,7 +1139,7 @@ export class RelationshipService {
     });
   }
 
-  /** 同步确保绑定人已记为 granted（供 /proactive on 与值班台开启主动关心时调用）。 */
+  /** 同步确保绑定人已记为 granted（供 /proactive on 与主界面开启主动关心时调用）。 */
   async grantOwnerConsentIfDenied(source: ConsentSource = "explicit_user"): Promise<void> {
     const owner = await this.ensureOwnerProfile();
     if (owner.proactiveConsent === "denied") {

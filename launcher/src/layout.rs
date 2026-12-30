@@ -1,7 +1,7 @@
 //! 启动器布局解析。
 //!
 //! 启动器既能在仓库里直接运行（development），也能放在便携包根目录运行
-//! （production）。这里集中处理根目录、数据目录、node、桌宠和值班台 exe
+//! （production）。这里集中处理根目录、数据目录、node、桌宠和主界面 exe
 //! 的定位，避免其它模块各自猜路径。
 
 use std::env;
@@ -41,7 +41,7 @@ pub struct Layout {
     pub runtime_entry: PathBuf,
     /// 桌宠打包目录；开发环境未构建时为 None。
     pub pet_dir: Option<PathBuf>,
-    /// 值班台 exe；未构建时为 None。
+    /// 主界面 exe；未构建时为 None。
     pub web_console_exe: Option<PathBuf>,
 }
 
@@ -156,7 +156,7 @@ fn resolve_pet_dir(
     candidate.is_dir().then_some(candidate)
 }
 
-/// 解析值班台 exe。
+/// 解析主界面 exe。
 fn resolve_web_console(
     lookup: &EnvLookup<'_>,
     root: &Path,

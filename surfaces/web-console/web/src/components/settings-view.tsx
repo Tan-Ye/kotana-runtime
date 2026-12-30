@@ -326,7 +326,7 @@ export function SettingsView({
         meta={
           status ? (
             <>
-              <span>值班台 {status.runtime.webRunning ? "运行中" : "已停止"}</span>
+              <span>主界面 {status.runtime.webRunning ? "运行中" : "已停止"}</span>
               <span>随 Kotana 启动 {status.settings.petEnabled ? "开启" : "关闭"}</span>
               {status.runtime.pid ? <span>PID {status.runtime.pid}</span> : null}
             </>
@@ -409,7 +409,7 @@ export function SettingsView({
                 "Kotana 主程序已重启。",
               )
             }
-            onOpenConsole={() => void run("打开值班台", () => launcher.openConsole())}
+            onOpenConsole={() => void run("打开主界面", () => launcher.openConsole())}
             onRequestQuit={() => setConfirmQuitOpen(true)}
             onCancelQuit={() => setConfirmQuitOpen(false)}
             onConfirmQuit={() => void confirmQuit()}
@@ -533,7 +533,7 @@ function StatusCard({
         : "未配置",
     },
     {
-      label: "值班台",
+      label: "主界面",
       value: status.runtime.webRunning ? "运行中" : "已停止",
     },
     {
@@ -810,7 +810,7 @@ function RuntimeActionsCard({
           onClick={onOpenConsole}
           className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
         >
-          打开值班台
+          打开主界面
         </button>
         <button
           type="button"
@@ -837,7 +837,7 @@ function RuntimeActionsCard({
             <div className="min-w-0 flex-1">
               <p className="font-semibold text-desk-red">确认退出 Kotana？</p>
               <p className="mt-1 text-[11.5px] leading-5 text-desk-ink-2">
-                退出会停止 Kotana 主程序、QQ 通道、桌宠与当前值班台。
+                退出会停止 Kotana 主程序、QQ 通道、桌宠与当前主界面。
               </p>
               <div className="mt-2.5 flex flex-wrap gap-2">
                 <button
@@ -962,7 +962,7 @@ function PetCard({
         <p className="text-[12px] leading-5 text-desk-ink-2">
           <b className="font-semibold text-desk-ink">定位：</b>
           桌宠是 Kotana 的桌面入口和状态指示，不是另一个助手，也不持有会话。
-          对话与任务始终在 Kotana 主程序里，值班台只是查看窗口；关闭桌宠不会中断任务、QQ 或主程序。
+          对话与任务始终在 Kotana 主程序里，主界面只是查看窗口；关闭桌宠不会中断任务、QQ 或主程序。
         </p>
         <p className="text-[11.5px] leading-5 text-desk-muted">
           「本次运行」只影响当前 Kotana 进程里的这个入口；「随 Kotana 启动」决定下次启动是否自动拉起。
@@ -1353,7 +1353,7 @@ function QqCard({
       <div className="flex flex-wrap items-start gap-4 px-4 py-3.5">
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <p className="text-[12px] leading-5 text-desk-muted">
-            扫码绑定后，QQ 私聊由 Kotana 接管。二维码只在本机值班台显示。
+            扫码绑定后，你可以通过 QQ 私聊与 Kotana 对话，也可在人际关系中登记允许交流的联系人。二维码只在本机主界面显示。
           </p>
           <button
             type="button"

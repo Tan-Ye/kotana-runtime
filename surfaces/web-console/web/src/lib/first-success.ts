@@ -18,7 +18,7 @@ import type {
 const CHAT_SCENARIO: CapabilityScenarioView = {
   id: "chat.intro",
   title: "先聊一句，确认链路通了",
-  prompt: "你好，第一次见面，介绍一下你能帮我做什么",
+  prompt: "你好，初次见面，先打个招呼吧",
   capability: "chat",
   capabilityLabel: "聊天",
   executorId: "kotana",

@@ -175,6 +175,13 @@ fn is_valid_version(version: &str) -> bool {
         })
 }
 
+fn is_ignored_runtime_log(relative: &str) -> bool {
+    matches!(
+        relative.to_ascii_lowercase().as_str(),
+        "debug.log" | "web-console/debug.log" | "pet/debug.log"
+    )
+}
+
 fn collect_fixed_files(root: &Path, current: &Path) -> Result<HashSet<String>, String> {
     let mut files = HashSet::new();
     for entry in fs::read_dir(current).map_err(|error| {
@@ -223,6 +230,9 @@ fn collect_fixed_files(root: &Path, current: &Path) -> Result<HashSet<String>, S
         if metadata.is_dir() {
             files.extend(collect_fixed_files(root, &entry_path)?);
         } else if metadata.is_file() {
+            if is_ignored_runtime_log(&relative) {
+                continue;
+            }
             files.insert(relative);
         } else {
             return Err(format!(
@@ -257,6 +267,11 @@ fn validate_manifest_path<'a>(
             "PORTABLE_MANIFEST_INVALID_PATH: 清单不能把 portable-manifest.json 列入 files"
                 .to_string(),
         );
+    }
+    if is_ignored_runtime_log(path) {
+        return Err(format!(
+            "PORTABLE_MANIFEST_INVALID_PATH: 运行时动态日志文件不能列入 files：{path}"
+        ));
     }
 
     let path_object = Path::new(path);
@@ -537,6 +552,40 @@ mod tests {
             let error = validate_manifest(&root, &candidate).unwrap_err();
             assert!(error.starts_with("PORTABLE_MANIFEST_INVALID_PATH:"));
         }
+        remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ignores_runtime_debug_logs_but_rejects_other_unlisted_files() {
+        let root = temp_root("debug-log");
+        create_dir_all(root.join("web-console")).unwrap();
+        let manifest = complete_manifest(&root);
+
+        // 首次运行新建或二次运行追加 debug.log 均不阻断启动校验。
+        write(root.join("debug.log"), b"first line\n").unwrap();
+        write(root.join("web-console").join("debug.log"), b"wv2\n").unwrap();
+        assert!(validate_manifest(&root, &manifest).is_ok());
+
+        write(root.join("debug.log"), b"first line\nsecond line\n").unwrap();
+        assert!(validate_manifest(&root, &manifest).is_ok());
+
+        // 若清单显式列入 debug.log，必须拒绝。
+        let mut bad_manifest = manifest.clone();
+        bad_manifest.files.push(ManifestFile {
+            path: "debug.log".to_string(),
+            size: 10,
+            sha256: "0".repeat(64),
+        });
+        bad_manifest
+            .files
+            .sort_by(|left, right| left.path.cmp(&right.path));
+        let listed_err = validate_manifest(&root, &bad_manifest).unwrap_err();
+        assert!(listed_err.starts_with("PORTABLE_MANIFEST_INVALID_PATH:"));
+
+        // 非白名单的新增文件仍被严格拒绝。
+        write(root.join("unexpected.dll"), b"bad").unwrap();
+        let error = validate_manifest(&root, &manifest).unwrap_err();
+        assert!(error.starts_with("PORTABLE_MANIFEST_UNLISTED_FILE:"));
         remove_dir_all(root).unwrap();
     }
 }

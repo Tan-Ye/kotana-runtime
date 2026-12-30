@@ -59,7 +59,7 @@ export interface ControlPlaneRequest {
   readonly payload?: unknown;
   /** 显式目标对象；不传时从 payload 推断。 */
   readonly target?: string | null;
-  /** 显式策略；用于控制接口不是值班台方法名的场景。 */
+  /** 显式策略；用于控制接口不是主界面方法名的场景。 */
   readonly policy?: ControlMethodPolicy;
 }
 

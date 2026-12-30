@@ -38,7 +38,7 @@ const MAX_SETTLED_ENTRIES = 5_000;
  * 统一审批服务。
  *
  * 桌面写操作先在这里登记 pending，再把提示交给发起渠道；CLI 终端、QQ 下一条
- * 消息与值班台确认卡片最终都调用同一个 `respond`。终态审计必须先落盘，之后
+ * 消息与主界面确认卡片最终都调用同一个 `respond`。终态审计必须先落盘，之后
  * 才 resolve 等待 Promise；这样即使磁盘写失败，也不会发生“动作已经执行但没有
  * 审计事实”的情况。每个审批 ID 通过 transition 链串行化，防止答复和超时竞态。
  *
@@ -202,7 +202,7 @@ export class ApprovalService {
     });
   }
 
-  /** 当前所有 pending，按发起时间正序；供值班台收件箱。 */
+  /** 当前所有 pending，按发起时间正序；供主界面收件箱。 */
   list(): readonly ApprovalRequest[] {
     return [...this.pending.values()]
       .map((item) => item.request)
@@ -405,7 +405,7 @@ export class ApprovalService {
   }
 }
 
-/** 只允许本机值班台/CLI 跨渠道处理；QQ 必须回到同一绑定身份。 */
+/** 只允许本机主界面/CLI 跨渠道处理；QQ 必须回到同一绑定身份。 */
 function isResponderAllowed(
   request: ApprovalRequest,
   responder: ApprovalResponder,

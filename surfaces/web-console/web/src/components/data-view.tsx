@@ -433,7 +433,7 @@ export function DataView({
                         确认清理已选中的 {selectedLogIds.length} 项 JSONL 事实日志？
                       </p>
                       <p className="mt-1 text-[11.5px] leading-5 text-desk-ink-2">
-                        清理后对应历史记录将无法在值班台查看（建议先在下方「导出备份」归档）。会话、长期记忆、设置与 QQ 凭据均不会受影响。
+                        清理后对应历史记录将无法在主界面查看（建议先在下方「导出备份」归档）。会话、长期记忆、设置与 QQ 凭据均不会受影响。
                       </p>
                       <div className="mt-2.5 flex flex-wrap items-center gap-2">
                         <button
@@ -762,7 +762,7 @@ export function DataView({
         <div className="flex flex-col gap-3 p-4">
           <p className="text-[12px] leading-5 text-desk-red">
             会删除会话、记忆、审批、工单、用量、引导与设置、日志、截图与 QQ 凭据；
-            备份归档、采集器数据、桌宠与值班台缓存会保留。
+            备份归档、采集器数据、桌宠与主界面缓存会保留。
           </p>
 
           {preview === null ? (

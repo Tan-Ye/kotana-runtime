@@ -1,4 +1,4 @@
-# 模块 2 规格（修订）：轻量启动器 + 值班台设置中心 + 便携包
+# 模块 2 规格（修订）：轻量启动器 + 主界面设置中心 + 便携包
 
 ## 1. 目标
 
@@ -6,16 +6,16 @@
   - 纯 Win32 托盘。
   - 启停、重启 Runtime。
   - 管理 `config.json` 与 Windows 凭据管理器。
-  - 向值班台提供本机 JSON 控制 API。
+  - 向主界面提供本机 JSON 控制 API。
   - 单实例、隐藏控制台。
-- 现有值班台（Tauri + React）新增「设置中心」：
+- 现有主界面（Tauri + React）新增「设置中心」：
   - Provider / 模型 / BaseUrl / API Key。
   - Runtime 状态与启动、停止、重启。
   - QQ 扫码二维码内嵌展示。
   - 会话、记忆、任务、日志仍然只读。
 - Runtime 调整：
   - 没有 API Key 也能正常启动；调用模型时才返回「未配置 API Key」。
-  - 值班台由启动器管理时传 `--no-tray`，关闭窗口改为隐藏。
+  - 主界面由启动器管理时传 `--no-tray`，关闭窗口改为隐藏。
 - 便携包：
 ode.exe + kotana-launcher.exe + app + pet + web-console + data + portable-manifest.json`。
 
@@ -23,7 +23,7 @@ ode.exe + kotana-launcher.exe + app + pet + web-console + data + portable-manife
 
 - 不提供浏览器管理页。
 - 不做 Runtime 热重载；设置保存后由用户手动重启 Runtime 生效。
-- 值班台不新增派活、建任务、写记忆等业务写入。
+- 主界面不新增派活、建任务、写记忆等业务写入。
 - 不做自动更新、数字签名、信任链、覆盖升级或失败回滚；提供便携包全新目录安装脚本（不含 UI），实现 Windows 当前用户级开机自启（HKCU Run），不做系统级服务。
 
 ## 3. 架构
@@ -32,12 +32,12 @@ ode.exe + kotana-launcher.exe + app + pet + web-console + data + portable-manife
 kotana-launcher.exe（常驻、无控制台）
   ├─ 纯 Win32 托盘
   ├─ 本机控制 API（127.0.0.1 + Bearer 令牌）
-  │    └─ 只给值班台的 launcher_request 调用
+  │    └─ 只给主界面的 launcher_request 调用
   ├─ config.json + Windows 凭据管理器
   ├─ node app/dist/cli/entry.js run（子进程）
-  └─ 需要时调用 Runtime /web/start 拉起值班台
+  └─ 需要时调用 Runtime /web/start 拉起主界面
 
-值班台（现有 Tauri + React）
+主界面（现有 Tauri + React）
   ├─ kotana_request → Runtime（16 个只读方法，保持不变）
   └─ launcher_request → 启动器控制 API（仅设置中心）
        ├─ 设置、启停、重启
@@ -47,7 +47,7 @@ kotana-launcher.exe（常驻、无控制台）
 边界：
 
 - 启动器拥有配置、凭据和 Runtime 生命周期。
-- 值班台不直接读写 `config.json` 或凭据；只通过启动器 API。
+- 主界面不直接读写 `config.json` 或凭据；只通过启动器 API。
 - Runtime 不认识启动器，仍只暴露原有 `control.json` 控制接口。
 
 ## 4. 启动器目录
@@ -64,7 +64,7 @@ launcher/
   icons/icon.ico
   src/
     main.rs                    # 参数、启动流程、退出
-    layout.rs                  # 复用：根目录/node/pet/值班台路径
+    layout.rs                  # 复用：根目录/node/pet/主界面路径
     settings.rs                # 复用：config.json 读写
     secrets.rs                 # 复用：Windows 凭据管理器
     control.rs                 # 复用：Runtime control.json 客户端
@@ -101,7 +101,7 @@ UI_Shell、UI_WindowsAndMessaging、System_LibraryLoader、Graphics_Gdi）；
 | POST | `/runtime/start` | 启动 Runtime |
 | POST | `/runtime/stop` | 停止 Runtime |
 | POST | `/runtime/restart` | 停止后重新启动 |
-| POST | `/web/start` | 确保 Runtime 运行并拉起值班台 |
+| POST | `/web/start` | 确保 Runtime 运行并拉起主界面 |
 | POST | `/qq/bind` | 调 Runtime `/qq/bind` |
 | GET | `/qq/status` | 调 Runtime `/qq/bind` 读取阶段 |
 | POST | `/quit` | 停止 Runtime、退出启动器 |
@@ -148,16 +148,16 @@ UI_Shell、UI_WindowsAndMessaging、System_LibraryLoader、Graphics_Gdi）；
 
 1. `DeepSeekProvider` 构造时不再因为缺少 `apiKey` 抛错；
    在真正发起模型请求前检查，缺失时抛出
-   `DeepSeekProviderError("configuration", "... 缺少 apiKey，请在值班台设置中心配置")`。
+   `DeepSeekProviderError("configuration", "... 缺少 apiKey，请在主界面设置中心配置")`。
    `OpenAICompatibleProvider` 继承同一行为。
 2. 更新对应测试：缺少 Key 可构造；调用 `complete` / `stream` 时报配置错误。
 3. `WebConsoleProcess.start()` 在环境变量 `KOTANA_WEB_CONSOLE_NO_TRAY=1` 时
    追加 `--no-tray`。启动器在拉起 Runtime 时设置该变量。
-4. 值班台 `--no-tray`：跳过托盘创建；关闭主窗口时只隐藏，不退出进程。
+4. 主界面 `--no-tray`：跳过托盘创建；关闭主窗口时只隐藏，不退出进程。
 5. 不改 Runtime 控制接口；启动器复用 `/status`、`/web/start`、`/qq/bind`、
    `/shutdown`。
 
-## 7. 值班台设置中心
+## 7. 主界面设置中心
 
 Rust：
 
@@ -172,7 +172,7 @@ React：
 
 - `views.ts` 增加 `settings`；`rail.tsx` 增加「设置」入口（齿轮图标）。
 - 新增 `settings-view.tsx`：
-  - 状态：Runtime 运行/停止、PID、Provider、值班台、QQ、数据目录。
+  - 状态：Runtime 运行/停止、PID、Provider、主界面、QQ、数据目录。
   - 表单：Provider 下拉（DeepSeek/OpenAI 兼容）、模型、BaseUrl、API Key。
   - `hasApiKey` 时占位「已保存，留空表示不修改」。
   - 无 Key 提示：「Kotana 仍会运行；派活与人格记忆在配置 Key 前不可用」。
@@ -184,26 +184,26 @@ React：
 
 ## 8. 启动器启动流程
 
-1. 解析布局；获取单实例锁；第二个实例打开/聚焦值班台后退出。
+1. 解析布局；获取单实例锁；第二个实例打开/聚焦主界面后退出。
 2. 启动本机控制 API，写 `launcher/control.json`。
 3. 创建 Win32 托盘。
 4. 读取设置；
    - 若 Runtime 已在运行，直接接管状态。
    - 否则启动 Runtime；没有 Key 也启动，仅注入 provider/model/baseUrl。
-5. `configured=false`：调用 Runtime `/web/start` 拉起值班台，前端自动进入设置中心。
-6. `configured=true`：只驻留托盘，不主动打开值班台。
+5. `configured=false`：调用 Runtime `/web/start` 拉起主界面，前端自动进入设置中心。
+6. `configured=true`：只驻留托盘，不主动打开主界面。
 7. 退出（托盘、`/quit`、`--stop`）：停止 Runtime、关闭控制 API、删除记录文件。
 
 托盘菜单：
 
 - Runtime 状态（disabled，显示运行中/已停止）
-- 打开值班台
+- 打开主界面
 - 设置中心
 - 启动/停止 Runtime
 - 重启 Runtime
 - 退出
 
-左键托盘打开值班台；右键显示菜单。3 秒定时刷新 tooltip/状态。
+左键托盘打开主界面；右键显示菜单。3 秒定时刷新 tooltip/状态。
 
 模式参数：
 
@@ -231,7 +231,7 @@ dist-portable/
 `pack.mjs` 调整：
 
 - 启动器 exe：`launcher/target/release/kotana-launcher.exe` > `target/debug` > `--launcher-exe`。
-- 值班台、桌宠、`pnpm deploy` 流程不变。
+- 主界面、桌宠、`pnpm deploy` 流程不变。
 - 保留 `data/`。
 - 缺件时给出对应构建命令。
 
@@ -338,7 +338,7 @@ staging，source、旧安装和已存在目标保持不变。当前模块不提�
 `AGENTS.md`：
 
 - 仓库结构把 `launcher/` 描述为轻量 Rust 启动器，不是 Tauri 应用。
-- 值班台规则改为：「业务数据只读；设置中心可通过启动器控制面修改
+- 主界面规则改为：「业务数据只读；设置中心可通过启动器控制面修改
   Provider/模型/BaseUrl/API Key、启停 Runtime 和 QQ 绑定。」
 - 删除「启动器尚未实现」的约束，补充便携包布局与凭据位置。
 
@@ -353,20 +353,20 @@ staging，source、旧安装和已存在目标保持不变。当前模块不提�
 3. `pnpm typecheck`
 4. `pnpm test`
 5. `pnpm build`
-6. `pnpm web:build`（值班台前端新视图）
+6. `pnpm web:build`（主界面前端新视图）
 7. `pnpm launcher:build:debug`
 8. 临时目录跑 `pack.mjs` 冒烟
 9. 手工冒烟：
-   - 无配置：启动器拉起 Runtime + 值班台设置中心。
+   - 无配置：启动器拉起 Runtime + 主界面设置中心。
    - 无 Key：Runtime 正常运行，模型调用报配置错误，设置中心仍可打开。
    - 保存 Key：提示手动重启；重启后 Provider 生效。
    - QQ 扫码二维码在设置中心显示。
    - 托盘启停、单实例、`--stop`。
-   - 值班台关闭窗口只隐藏，不产生第二个托盘图标。
+   - 主界面关闭窗口只隐藏，不产生第二个托盘图标。
 
 ## 12. 已知限制
 
-- 重启 Runtime 会关闭值班台；启动器随后重新拉起。
+- 重启 Runtime 会关闭主界面；启动器随后重新拉起。
 - 设置不会热重载，保存后必须手动重启。
 - 没有 Key 时 QQ 对话和派活会返回「未配置 API Key」，但 Runtime 不退出。
 - 启动器 exe 未签名，可能出现 SmartScreen 提示。
@@ -380,7 +380,7 @@ staging，source、旧安装和已存在目标保持不变。当前模块不提�
    （32 字节 base64url）。Electron 应用入口 `src/app/main.ts` 只把令牌交给渲染端与
    Helper，没有像 standalone CLI 那样写 `standalone-runtime.json`，Kotana 的
    `PetMenuClient` 取不到令牌，注册被 403。
-2. **值班台窗口不可见**：`tauri.conf.json` 主窗口 `visible: false`，Rust 侧只在托盘
+2. **主界面窗口不可见**：`tauri.conf.json` 主窗口 `visible: false`，Rust 侧只在托盘
    「显示」或第二实例 focus 时调用 `window.show()`；Runtime/启动器拉起后窗口一直隐藏。
 3. **托盘失败无兜底**：受限 IDE 终端会把工作区里的 exe 固定为 Low 完整性；
    Low IL 向 Medium 的 Explorer 发送托盘消息会被 UIPI 拒绝，
@@ -400,7 +400,7 @@ staging，source、旧安装和已存在目标保持不变。当前模块不提�
    pid/port 匹配的 `token`。
 3. `PetMenuClient` 注册、长轮询、注销都带 `x-dsh-pet-token`，通过原有鉴权。
 4. 已有的一级菜单补丁继续生效：`kotana` owner 的项不进入「更多」，点击事件仍由
-   `syncWebMenu()` / `handleWebMenuClick()` 切换值班台。
+   `syncWebMenu()` / `handleWebMenuClick()` 切换主界面。
 
 ### 13.3 本轮改动（只做这些）
 
@@ -411,11 +411,11 @@ staging，source、旧安装和已存在目标保持不变。当前模块不提�
     `%TEMP%/kotana-launcher-dev/` 再启动，避开 IDE 终端对工作区 exe 的 Low 完整性
     标记；继承终端环境与输出，退出后清理副本。正常桌面会话直接运行原 exe 不受影响。
 - **托盘功能**
-  - 现有菜单保持：状态行、打开值班台、设置中心、启动/停止、重启、退出。
+  - 现有菜单保持：状态行、打开主界面、设置中心、启动/停止、重启、退出。
   - 状态仍来自 `Launcher::status()`（内部读取 Runtime `control.json` 的 `/status`）。
   - 单实例与生命周期保持现状：启动器唯一属主，退出或 `--stop` 停止 Runtime；
-    托盘启动失败不阻止 Runtime 与值班台运行。
-- **值班台首屏**
+    托盘启动失败不阻止 Runtime 与主界面运行。
+- **主界面首屏**
   - `web-console/src-tauri/src/lib.rs`：`setup` 末尾
     `focus_main_window(app.handle())`；第二实例在 `InstanceGuard::acquire`
     返回 `None` 时提前退出，不会闪空窗口。
@@ -439,8 +439,8 @@ staging，source、旧安装和已存在目标保持不变。当前模块不提�
   `<dataDir>/pet/home/dsh-pet/standalone-runtime.json` 生成。
 - 手工冒烟：
   - `pnpm launcher:dev` 从受限终端启动时，临时副本以 Medium 完整性运行，
-    `tray.log` 记录「托盘图标已添加」；菜单项可点；值班台窗口立即显示。
-  - 桌宠右键一级出现「打开值班台」，点击可开关值班台；日志无菜单 403。
+    `tray.log` 记录「托盘图标已添加」；菜单项可点；主界面窗口立即显示。
+  - 桌宠右键一级出现「打开主界面」，点击可开关主界面；日志无菜单 403。
   - 托盘退出与 `--stop` 停止整个 Kotana。
 
 ### 13.5 下一轮再补（本轮不做）

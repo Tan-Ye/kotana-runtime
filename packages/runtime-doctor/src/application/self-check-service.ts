@@ -171,7 +171,7 @@ export class SelfCheckService {
     if (environment.provider.configured) {
       return {
         id: "provider",
-        title: "Provider 配置",
+        title: "模型服务配置",
         status: "pass",
         summary: `已配置：${label}。`,
         blocking: false,
@@ -181,17 +181,17 @@ export class SelfCheckService {
 
     return {
       id: "provider",
-      title: "Provider 配置",
+      title: "模型服务配置",
       status: "fail",
-      summary: `Provider ${label} 缺少 API Key，聊天、记忆与派活不可用。`,
+      summary: `模型服务 ${label} 缺少 API Key，聊天、记忆与派活不可用。`,
       remediation:
-        "打开设置中心填写 API Key 并保存，启动器会重启 Runtime 使配置生效。",
+        "打开设置中心填写 API Key 并保存，启动器会重启 Kotana 主程序使配置生效。",
       blocking: false,
       details: { provider, model },
     };
   }
 
-  /** 各 agent 的安装与登录状态。 */
+  /** 各执行者的安装与登录状态。 */
   private checkAgents(environment: SelfCheckEnvironment): SelfCheckCheck {
     const agents = environment.agents;
 
@@ -200,9 +200,9 @@ export class SelfCheckService {
         id: "agents",
         title: "执行者状态",
         status: "warn",
-        summary: "未检测到任何 agent；代码与文档任务暂时无法派发。",
+        summary: "未检测到任何执行者；代码与文档任务暂时无法派活。",
         remediation:
-          "打开 Agents 页安装 dsh、Claude Code、Antigravity 或豆包，并完成登录。",
+          "打开执行者页安装 dsh、Claude Code、Antigravity 或豆包，并完成登录。",
         blocking: false,
         details: { items: [] },
       };
@@ -222,7 +222,7 @@ export class SelfCheckService {
         id: "agents",
         title: "执行者状态",
         status: "pass",
-        summary: `${agents.length} 个 agent 均可用。`,
+        summary: `${agents.length} 个执行者均可用。`,
         blocking: false,
         details: { items },
       };
@@ -239,7 +239,7 @@ export class SelfCheckService {
       status: hasError ? "fail" : "warn",
       summary: detail,
       remediation:
-        "打开 Agents 页查看每个 agent 的状态：未安装的按提示安装，未登录的执行登录命令，探测失败的检查 PATH 或指定已有路径。",
+        "打开执行者页查看每个执行者的状态：未安装的按提示安装，未登录的执行登录命令，探测失败的检查 PATH 或指定已有路径。",
       blocking: false,
       details: { items },
     };

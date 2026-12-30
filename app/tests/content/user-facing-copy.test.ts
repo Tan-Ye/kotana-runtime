@@ -9,7 +9,7 @@
  * - 派活：把任务交给执行者；不用“派单、派发、分发、调度”。
  * - 执行者：接活的一方；不用“agent、智能体、下属、执行器”。
  * - 工单：一次派活的记录；不用“任务单、派活记录”。
- * - 值班台：本界面；不用“控制台、仪表盘、后台、Web 端”。
+ * - 主界面：本界面；不用“值班台、控制台、仪表盘、后台、Web 端”。
  * - 记忆：长期记忆；不用“知识库、记忆库”。
  * - 模型服务：模型接入方；不用“Provider、供应商”。
  * - Kotana 主程序：Kotana 进程；不用“Runtime”。
@@ -73,6 +73,8 @@ const STATIC_FILES = [
   "packages/companion-presence/src/adapters/delivery/pet-bubble-channel.ts",
   "packages/companion-presence/src/adapters/delivery/system-notification-channel.ts",
   "packages/companion-presence/src/adapters/delivery/web-inbox-channel.ts",
+  "packages/runtime-doctor/src/application/self-check-service.ts",
+  "packages/runtime-doctor/src/domain/diagnostics.ts",
   "surfaces/qq-channel/src/server.js",
   "surfaces/qq-channel/src/main.js",
   "surfaces/qq-channel/src/index.js",
@@ -104,6 +106,7 @@ const BANNED: readonly { readonly pattern: RegExp; readonly name: string }[] = [
   { pattern: /BehaviorCollector/iu, name: "BehaviorCollector" },
   { pattern: /(?<![\w-])usage(?![\w-])/iu, name: "usage" },
   { pattern: /智能体/u, name: "智能体" },
+  { pattern: /值班台/u, name: "值班台（统一叫主界面）" },
   { pattern: /控制台/u, name: "控制台" },
   { pattern: /请稍候/u, name: "请稍候" },
   { pattern: /为您/u, name: "为您" },

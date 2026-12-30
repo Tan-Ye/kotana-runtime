@@ -2,7 +2,7 @@ import type { ErrorView } from "./types";
 import type { ConsoleLayer } from "./ui-preferences";
 
 /**
- * 值班台一级导航。
+ * 主界面一级导航。
  *
  * 按双层视图组织：
  * - 日常交流层（`daily`）：`chat`、`life`（生活与近况）、`orders`、`memory`、`system`（设置）；

@@ -148,9 +148,31 @@ describe("StewardService", () => {
 
     const order = buildWorkOrder(task);
 
-    expect(order).toContain("## 人格");
+    expect(order).toContain("## 协作身份");
+    expect(order).toContain("Kotana：");
+    expect(order).not.toContain("大肥鱼");
     expect(order).toContain("查一下昨天下午在干嘛");
     expect(order).toContain("完成：<一句话结论>");
+  });
+
+  it("工单支持通过 context 注入自定义协作身份名称与简介", () => {
+    const task = {
+      id: "task-6b",
+      source: "user" as const,
+      text: "整理一下日志",
+      context: {
+        identityName: "阿青",
+        identitySummary: "本地独立个体",
+      },
+      priority: 0,
+      createdAt: "2026-11-27T13:00:00.000Z",
+    };
+
+    const order = buildWorkOrder(task);
+
+    expect(order).toContain("我是 阿青");
+    expect(order).toContain("阿青：本地独立个体");
+    expect(order).not.toContain("大肥鱼");
   });
 
   it("工单带上岗位与本机工具清单", () => {

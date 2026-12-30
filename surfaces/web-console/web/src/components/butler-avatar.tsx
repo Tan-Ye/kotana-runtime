@@ -22,7 +22,7 @@ import { WhaleAvatar } from "./whale-avatar";
 export function ButlerAvatar({
   prefs,
   hd = false,
-  alt = "大肥鱼头像",
+  alt = "Kotana 头像",
   className = "size-10 rounded-2xl",
   onClick,
   editableHint = false,
@@ -66,8 +66,8 @@ export function ButlerAvatar({
     <button
       type="button"
       onClick={onClick}
-      title="点击更换或管理管家头像"
-      aria-label="更换或管理管家头像"
+      title="点击更换或管理头像"
+      aria-label="更换或管理头像"
       className={`group relative inline-block shrink-0 overflow-hidden bg-desk-surface ring-1 ring-desk-line transition hover:ring-desk-teal ${className}`}
     >
       {content}

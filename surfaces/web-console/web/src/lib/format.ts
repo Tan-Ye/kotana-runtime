@@ -1,4 +1,4 @@
-/** 值班台的展示格式化工具。 */
+/** 主界面的展示格式化工具。 */
 
 /** 把 ISO 时间格式化成 HH:mm:ss；无效时间返回 “—”。 */
 export function formatTime(iso: string | undefined | null): string {

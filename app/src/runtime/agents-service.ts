@@ -312,7 +312,7 @@ export class AgentsService {
   /**
    * 启动时或按需刷新一次健康巡检。
    *
-   * 与 `list()` 使用同一条链路，保证值班台刷新与启动检查看到的是同一份数据。
+   * 与 `list()` 使用同一条链路，保证主界面刷新与启动检查看到的是同一份数据。
    */
   async checkHealth(): Promise<AgentsStatusView> {
     return this.list();

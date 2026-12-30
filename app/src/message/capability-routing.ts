@@ -210,7 +210,7 @@ export function detectDesktopCapability(
       raw,
     ) ||
     /(?:发送|发|回复).{0,10}(?:消息|信息|私信|QQ|微信|飞书|钉钉)/iu.test(raw) ||
-    /(?:QQ|微信|飞书|钉钉).{0,20}(?:聊天|消息|群|联系人)/iu.test(raw)
+    /(?:QQ|微信|飞书|钉钉).{0,20}(?:发消息|发送消息|发一条|私聊|群发|消息|群|联系人)/iu.test(raw)
   ) {
     return "im.send";
   }
@@ -612,7 +612,7 @@ export function formatCapabilityTable(
   const lines = [
     "## 能力分工",
     "路由规则：简单确定动作由 Kotana 自己做；代码开发交给 dsh；文档处理交给豆包；",
-    "删除、支付、向他人发消息等动作直接阻断；没有执行者具备能力时明确拒绝，不会强行改派给其它执行者。",
+    "删除、支付、代替你向他人发消息等动作直接阻断；没有执行者具备能力时明确拒绝，不会强行改派给其它执行者。",
   ];
 
   for (const declaration of EXECUTOR_CAPABILITIES) {

@@ -50,9 +50,9 @@ export interface StorageHealthServiceOptions {
 /**
  * JSONL 事实日志容量阈值巡检与选择性清理服务。
  *
- * - 只主动通知建议前往值班台清理，绝不自动静默删数据；
+ * - 只主动通知建议前往主界面清理，绝不自动静默删数据；
  * - 清理接口只操作 `FACT_LOG_SPECS` 白名单内的 JSONL 文件；
- * - 状态变化时通知订阅者（供值班台推送刷新）。
+ * - 状态变化时通知订阅者（供主界面推送刷新）。
  */
 export class StorageHealthService {
   private readonly probe: FactLogProbe;

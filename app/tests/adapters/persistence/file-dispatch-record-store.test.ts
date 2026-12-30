@@ -200,7 +200,7 @@ describe("FileDispatchRecordStore", () => {
     expect(await store.recoverInterrupted()).toBe(0);
   });
 
-  it("验收报告单独写入值班台使用的 JSONL", async () => {
+  it("验收报告单独写入主界面使用的 JSONL", async () => {
     const { dataDir, store } = await createStore();
 
     await store.appendReport("2026-12-03T00:00:00.000Z", {

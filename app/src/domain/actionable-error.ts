@@ -2,7 +2,7 @@
  * 可操作错误。
  *
  * 失败不只是「一段说明」，而是稳定错误码、人话解释、下一步动作与直达入口。
- * CLI / QQ 用纯文本渲染，值班台用按钮渲染；错误码在三个入口保持一致，
+ * CLI / QQ 用纯文本渲染，主界面用按钮渲染；错误码在三个入口保持一致，
  * 细分原因放在 `detail`，避免为每句文案建一个 code。
  *
  * 这里只放类型，不依赖 UI、文件系统或具体执行器。
@@ -32,7 +32,7 @@ export type KotanaErrorCode =
   | "QQ_NOT_BOUND"
   | "SESSION_NOT_FOUND";
 
-/** 值班台一级视图名称；与前端 `ViewName` 保持一致。 */
+/** 主界面一级视图名称；与前端 `ViewName` 保持一致。 */
 export type ErrorView =
   | "settings"
   | "agents"

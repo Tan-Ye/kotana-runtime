@@ -326,7 +326,7 @@ export class DeepSeekProvider implements Provider {
     if (!this.config.apiKey) {
       throw new DeepSeekProviderError(
         "configuration",
-        `${this.displayName} Provider 缺少 apiKey，请在值班台设置中心配置；保存后 Runtime 会自动重启并生效`,
+        `${this.displayName} Provider 缺少 apiKey，请在主界面设置中心配置；保存后 Runtime 会自动重启并生效`,
       );
     }
   }

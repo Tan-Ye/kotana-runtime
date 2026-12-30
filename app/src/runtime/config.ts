@@ -7,7 +7,7 @@ export type RuntimeEnvironment = "development" | "production";
 /**
  * Kotana 运行模式：
  * - `desktop`：默认拉起桌宠；桌宠启动失败或异常退出时默认降级运行，不杀死核心；
- * - `headless`：不拉起桌宠，仅运行核心、控制接口与可选 QQ / 值班台；
+ * - `headless`：不拉起桌宠，仅运行核心、控制接口与可选 QQ / 主界面；
  * - `development`：开发与调试模式，按需挂载渠道。
  */
 export type RuntimeMode = "desktop" | "headless" | "development";

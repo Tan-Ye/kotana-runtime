@@ -104,7 +104,7 @@ import type {
 } from "./types";
 import type { RuntimeBridge } from "./runtime.ts";
 
-/** 值班台一次加载的全部只读数据。 */
+/** 主界面一次加载的全部只读数据。 */
 export interface KotanaSnapshot {
   /** 首轮加载是否完成。 */
   readonly ready: boolean;
@@ -1163,7 +1163,7 @@ export class KotanaStore {
     }
   }
 
-  /** 只刷新全局急停状态；值班台顶部按钮与横幅按秒同步。 */
+  /** 只刷新全局急停状态；主界面顶部按钮与横幅按秒同步。 */
   async refreshExecutionControl(): Promise<void> {
     try {
       this.set({ executionControl: await this.bridge.getExecutionControl() });
@@ -1173,7 +1173,7 @@ export class KotanaStore {
   }
 
   /** 一键急停：立即刷新派活记录，展示被停止任务的终态。 */
-  async pauseExecution(reason = "值班台急停"): Promise<ExecutionControlView> {
+  async pauseExecution(reason = "主界面急停"): Promise<ExecutionControlView> {
     const control = await this.bridge.pauseExecution(reason);
     this.set({ executionControl: control });
     await this.refreshDispatches();
@@ -1364,7 +1364,7 @@ export class KotanaStore {
     return this.refreshDispatchDetail(id);
   }
 
-  /** 刷新会话列表；主动问候追加到活动会话后，值班台靠这里显示为站内消息。 */
+  /** 刷新会话列表；主动问候追加到活动会话后，主界面靠这里显示为站内消息。 */
   async refreshSessions(): Promise<void> {
     const sessions = await this.bridge.listSessions();
     this.set({ sessions });

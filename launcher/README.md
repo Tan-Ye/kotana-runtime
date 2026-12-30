@@ -2,28 +2,28 @@
 
 ## 项目定位
 
-Kotana 的轻量启动器：纯 Win32 托盘常驻进程，不使用 Tauri / WebView2；负责 Runtime 启停、设置与凭据管理，并向值班台提供本机控制 API。
+Kotana 的轻量启动器：纯 Win32 托盘常驻进程，不使用 Tauri / WebView2；负责 Runtime 启停、设置与凭据管理，并向主界面提供本机控制 API。
 
 ### 负责
 
-- 单实例托盘：启动、停止、重启 Runtime，打开值班台；
+- 单实例托盘：启动、停止、重启 Runtime，打开主界面；
 - 读写 `<dataDir>/config.json` 的非敏感设置；
 - 把 Provider API Key 写入 Windows 凭据管理器，并在启动 Runtime 时注入；
-- 向值班台设置中心提供本机 JSON 控制 API；
+- 向主界面设置中心提供本机 JSON 控制 API；
 - 与打包脚本配合组装便携包；
 - 在 production 便携包中管理当前 Windows 用户的开机自启（开发环境不写入 Run 键）。
 
 ### 不负责
 
 - 不实现 Runtime 业务逻辑、会话、记忆、派活或任务路由；Runtime 仍是独立进程；
-- 不做值班台页面渲染，由 `surfaces/web-console/` 负责；
+- 不做主界面页面渲染，由 `surfaces/web-console/` 负责；
 - 不热重载 Runtime；Provider 设置保存后由启动器自动重启 Runtime 使配置生效；
 - 不提供图形安装向导、系统级服务、自动更新、覆盖升级或失败回滚（仅提供全新目录命令行安装脚本，开机自启仅为当前用户 Run 项）；
 - 不直接调用兄弟工具。
 
 ### 与其他子项目
 
-- 拉起 `app/` 的 `kotana run` 无头 Runtime，并通过 `control.json` 控制值班台；
+- 拉起 `app/` 的 `kotana run` 无头 Runtime，并通过 `control.json` 控制主界面；
 - `surfaces/web-console/` 的设置中心通过 `launcher_request` 访问本启动器，不直接读写配置或凭据；
 - 规格见 [spec.md](spec.md)。
 
@@ -31,7 +31,7 @@ Kotana 的轻量启动器：纯 Win32 托盘常驻进程，不使用 Tauri / Web
 
 `pnpm pack:portable` 在复制完固定运行文件后生成根目录 `portable-manifest.json`，并在脚本退出前重新读取、校验一次。清单 schema 为 `1`，包含 `product`、`version`、`platform`、`createdAt` 和按 POSIX 相对路径升序排列的 `files`；每个文件记录大小和小写 SHA-256。`data/` 不进入清单，因其包含日志、配置、控制文件等运行时可变数据。
 
-生产环境启动器在拉起 Runtime 前会拒绝以下情况：清单缺失或 JSON 损坏、未知 schema、版本/平台不匹配、路径绝对化或逃逸、符号链接/Windows reparse point、文件缺失、大小变化、SHA-256 不一致或存在未列入清单的固定文件。失败会阻止 Runtime 启动，并把稳定错误码写入启动器最近错误，便于值班台和日志定位。
+生产环境启动器在拉起 Runtime 前会拒绝以下情况：清单缺失或 JSON 损坏、未知 schema、版本/平台不匹配、路径绝对化或逃逸、符号链接/Windows reparse point、文件缺失、大小变化、SHA-256 不一致或存在未列入清单的固定文件。失败会阻止 Runtime 启动，并把稳定错误码写入启动器最近错误，便于主界面和日志定位。
 
 开发环境没有清单也可以启动；这只适用于检测到 `pnpm-workspace.yaml` 的源码树，不能用于绕过生产便携包校验。清单是防误发布、误损坏的完整性门禁，不替代后续的代码签名、自动更新和升级回滚机制。
 
@@ -43,7 +43,7 @@ kotana-launcher.exe --verify
 
 ## Windows 用户级开机自启
 
-启动器使用 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Kotana` 值，不需要管理员权限。设置中心通过启动器控制面管理；命令行也可以排障或在无值班台时操作：
+启动器使用 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Kotana` 值，不需要管理员权限。设置中心通过启动器控制面管理；命令行也可以排障或在无主界面时操作：
 
 ```powershell
 kotana-launcher.exe --autostart status

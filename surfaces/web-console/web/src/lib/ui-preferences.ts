@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from "react";
 
-/** 值班台内置的三套视觉主题。 */
+/** 主界面内置的三套视觉主题。 */
 export type ConsoleTheme = "porcelain" | "abyss" | "sage";
 
-/** 值班台双层视角：日常交流层 / 开发者观测层。 */
+/** 主界面双层视角：日常交流层 / 开发者观测层。 */
 export type ConsoleLayer = "daily" | "developer";
 
 /** 主题选项元数据，供顶栏主题切换器渲染。 */
@@ -188,7 +188,7 @@ function parsePersistedPreferences(raw: string | null): UiPreferencesSnapshot {
   };
 }
 
-/** 值班台外观与头像历史管理器。 */
+/** 主界面外观与头像历史管理器。 */
 export class UiPreferencesStore {
   private snapshot: UiPreferencesSnapshot;
   private readonly listeners = new Set<() => void>();

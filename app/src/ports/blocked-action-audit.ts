@@ -10,6 +10,6 @@ import type { BlockedActionAuditEvent } from "../domain/risk-policy.js";
 export interface BlockedActionAudit {
   /** 追加一条阻断事实。 */
   append(event: BlockedActionAuditEvent): Promise<void>;
-  /** 读取全部阻断事实；供排查与值班台暴露使用。 */
+  /** 读取全部阻断事实；供排查与主界面暴露使用。 */
   readAll(): Promise<readonly BlockedActionAuditEvent[]>;
 }

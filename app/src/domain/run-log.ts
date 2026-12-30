@@ -4,7 +4,7 @@ import { normalizeIsoTimestamp } from "./time.js";
 /** 运行日志的严重级别。 */
 export type RunLogLevel = "debug" | "info" | "warn" | "error";
 
-/** 第一阶段支持的运行日志事件类型。 */
+/** 运行日志事件类型。 */
 export type RunLogEventType =
   | "run.started"
   | "run.completed"

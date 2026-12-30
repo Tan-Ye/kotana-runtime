@@ -56,7 +56,7 @@ export const FACT_LOG_SPECS: readonly FactLogSpec[] = [
     id: "control-audit",
     label: "控制面审计日志",
     relativePath: "control/audit.jsonl",
-    description: "记录值班台与控制接口的写操作、限流与拒绝事实。",
+    description: "记录主界面与控制接口的写操作、限流与拒绝事实。",
   },
   {
     id: "blocked-actions",
@@ -305,7 +305,7 @@ export function formatStorageHealthNotification(
   }
 
   lines.push(
-    "建议前往「值班台 → 系统 → 数据与备份」查看明细并按需清理；清理前可先导出备份。",
+    "建议前往「主界面 → 系统 → 数据与备份」查看明细并按需清理；清理前可先导出备份。",
   );
 
   return lines.join("\n");
@@ -343,7 +343,7 @@ function buildSummary(input: {
     `当前总计 ${formatBytes(input.totalBytes)} / ${input.totalLines.toLocaleString("zh-CN")} 条`,
   );
 
-  return `${parts.join("；")}，建议前往值班台清理。`;
+  return `${parts.join("；")}，建议前往主界面清理。`;
 }
 
 /** 计算占阈值比例，避免除零。 */

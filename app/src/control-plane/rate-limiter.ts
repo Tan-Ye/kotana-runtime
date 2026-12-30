@@ -9,9 +9,9 @@
 export const DEFAULT_CONTROL_RATE_LIMIT_MAX_REQUESTS = 120;
 
 /**
- * 值班台 IPC 的默认限流上限。
+ * 主界面 IPC 的默认限流上限。
  *
- * 值班台会按秒轮询审批、急停和派活状态，读请求明显多于控制接口；
+ * 主界面会按秒轮询审批、急停和派活状态，读请求明显多于控制接口；
  * 600/分钟 仍能阻止滥用，同时不会误伤正常轮询。
  */
 export const DEFAULT_WEB_CONSOLE_RATE_LIMIT_MAX_REQUESTS = 600;

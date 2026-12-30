@@ -179,7 +179,7 @@ export class QqBotChannel {
    * 主动推送给绑定人。
    *
    * 不带 msgId 就是 QQ 的主动消息（没有回复窗口可依附，走平台额度）；
-   * 第一版只服务单人，所以直接拿扫码时记下的 openid 当目标。
+   * 支持绑定人 openid 及运行时通过 setAllowedOpenids 登记的联系人白名单。
    *
    * @param {string} text
    */

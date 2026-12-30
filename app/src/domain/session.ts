@@ -5,7 +5,7 @@ import { normalizeIsoTimestamp } from "./time.js";
 /** 会话当前是否仍然接受新的消息。 */
 export type SessionStatus = "active" | "closed";
 
-/** 会话用途；普通会话用于工作内容，伴侣会话用于长期保留的一对一聊天。 */
+/** 会话用途；普通会话用于工作内容，companion 会话用于长期保留的一对一主对话。 */
 export type SessionKind = "standard" | "companion";
 
 /** 早前对话的摘要；用于避免每轮把整段历史发给 Provider。 */
@@ -18,13 +18,13 @@ export interface SessionSummary {
   readonly updatedAt: string;
 }
 
-/** 长期保留的伴侣聊天会话使用的稳定 ID。 */
+/** 长期保留的一对一主对话会话使用的稳定 ID（沿用旧 ID 保持兼容）。 */
 export const COMPANION_SESSION_ID = "kotana-companion" as const;
 
-/** 长期保留的伴侣聊天会话标题。 */
+/** 长期保留的一对一主对话会话标题。 */
 export const COMPANION_SESSION_TITLE = "聊天" as const;
 
-/** 外部联系人隔离会话 ID 前缀（不计入主伴侣会话唯一性约束）。 */
+/** 外部联系人隔离会话 ID 前缀（不计入主对话会话唯一性约束）。 */
 export const EXTERNAL_CONTACT_SESSION_PREFIX = "person-chat:" as const;
 
 /** 创建会话时允许传入的字段。 */

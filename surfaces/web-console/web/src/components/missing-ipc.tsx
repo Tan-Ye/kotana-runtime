@@ -18,7 +18,7 @@ export function MissingIpc({
         <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
           <Fish className="size-4 text-primary" />
           <span className="font-mono font-semibold">KOTANA</span>
-          <span>值班台</span>
+          <span>主界面</span>
         </div>
         <h1 className="mt-4 text-2xl font-semibold tracking-tight">
           页面打开了，但当前未连接 Tauri IPC

@@ -200,3 +200,53 @@ test("清单缺失有稳定错误码", async () => {
     );
   });
 });
+
+test("豁免白名单内的运行时 debug.log 不进入清单且追加后校验仍通过", async () => {
+  await withRoot(async (root) => {
+    await makePackage(root);
+    await mkdir(join(root, "web-console"), { recursive: true });
+    await writeFile(join(root, "debug.log"), "old log\n", "utf8");
+    await writeFile(join(root, "web-console", "debug.log"), "webview log\n", "utf8");
+
+    const { manifest } = createAndWritePortableManifest(root, {
+      version: "0.1.0",
+    });
+    assert.ok(!manifest.files.some((file) => file.path === "debug.log"));
+    assert.ok(!manifest.files.some((file) => file.path === "web-console/debug.log"));
+
+    // 运行期追加 debug.log 与新增 pet/debug.log 均不阻断校验。
+    await writeFile(join(root, "debug.log"), "old log\nnew appended line\n", "utf8");
+    await mkdir(join(root, "pet"), { recursive: true });
+    await writeFile(join(root, "pet", "debug.log"), "pet log\n", "utf8");
+    assert.equal(
+      readAndValidatePortableManifest(root, { version: "0.1.0" }).version,
+      "0.1.0",
+    );
+
+    // 清单显式列入 debug.log 应报 INVALID_PATH。
+    const badManifest = {
+      ...manifest,
+      files: [
+        ...manifest.files,
+        { path: "debug.log", size: 8, sha256: "0".repeat(64) },
+      ].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
+    };
+    assert.throws(
+      () => validatePortableManifest(root, badManifest, { version: "0.1.0" }),
+      (error) => {
+        assertCode(error, "INVALID_PATH");
+        return true;
+      },
+    );
+
+    // 非白名单新增文件仍被严格拒绝。
+    await writeFile(join(root, "unexpected.dll"), "not-listed", "utf8");
+    assert.throws(
+      () => readAndValidatePortableManifest(root, { version: "0.1.0" }),
+      (error) => {
+        assertCode(error, "UNLISTED_FILE");
+        return true;
+      },
+    );
+  });
+});

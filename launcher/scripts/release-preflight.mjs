@@ -10,10 +10,10 @@ export const RELEASE_VERSION_FILES = Object.freeze([
   { path: "package.json", kind: "json", role: "根工作区（权威源）" },
   { path: "app/package.json", kind: "json", role: "核心运行时" },
   { path: "launcher/package.json", kind: "json", role: "启动器包清单" },
-  { path: "surfaces/web-console/package.json", kind: "json", role: "值班台前端包清单" },
-  { path: "surfaces/web-console/src-tauri/tauri.conf.json", kind: "json", role: "值班台 Tauri 配置" },
+  { path: "surfaces/web-console/package.json", kind: "json", role: "主界面前端包清单" },
+  { path: "surfaces/web-console/src-tauri/tauri.conf.json", kind: "json", role: "主界面 Tauri 配置" },
   { path: "launcher/Cargo.toml", kind: "cargo", role: "启动器原生工程" },
-  { path: "surfaces/web-console/src-tauri/Cargo.toml", kind: "cargo", role: "值班台 Tauri 原生工程" },
+  { path: "surfaces/web-console/src-tauri/Cargo.toml", kind: "cargo", role: "主界面 Tauri 原生工程" },
   { path: "surfaces/kotana-pet/Cargo.toml", kind: "cargo", role: "原生桌宠工程" },
 ]);
 
@@ -316,7 +316,7 @@ export function checkReleasePreflight(repoRoot) {
     },
     {
       name: "web-console-exe",
-      label: "值班台可执行文件",
+      label: "主界面可执行文件",
       requiredForPack: true,
       path:
         findFirstExisting(root, [

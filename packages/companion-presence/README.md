@@ -9,21 +9,21 @@
 - 人格领域模型：名称、一句话介绍、人设正文与修改时间校验
 - 主动关心设置：开关、间隔、最近触发时间与投递记录
 - 应用服务：`PersonaService`（读取、修改、恢复默认）、`ProactiveService`（按设置定时、立即触发、记录活跃渠道）
-- 多渠道投递：一条问候只投递一次，按「最近活跃渠道 → QQ → 桌宠气泡 → 值班台站内消息 → 系统通知」顺序尝试，并记录每个渠道的成败
+- 多渠道投递：一条问候只投递一次，按「最近活跃渠道 → QQ → 桌宠气泡 → 主界面站内消息 → 系统通知」顺序尝试，并记录每个渠道的成败
 - 本地文件适配器：人格与主动关心设置以带 schema 版本的 JSON 落盘，原子写入
-- 投递渠道适配器：回调渠道（QQ 等宿主自管通道）、值班台站内消息、桌宠气泡、Windows 系统通知
+- 投递渠道适配器：回调渠道（QQ 等宿主自管通道）、主界面站内消息、桌宠气泡、Windows 系统通知
 
 不负责：
 
 - 会话、prompt 装配、模型 Provider、Runtime 循环、命令执行、CLI 与界面；这些仍属于宿主运行时。
-- 不决定 QQ 连接、桌宠生命周期或值班台启停；渠道可用性由宿主通过端口注入。
+- 不决定 QQ 连接、桌宠生命周期或主界面启停；渠道可用性由宿主通过端口注入。
 - 不读取 `KOTANA_DATA_DIR`；`dataDir`、端口与回调必须由调用方显式传入。
 - 不依赖 `app/` 或任何兄弟仓库；运行时只用 Node 内置模块（支持外部通过 `WriteQueue` 鸭子类型注入共享写入队列）。
 
 与 `app/` 的关系：
 
 - `app/` 通过 workspace 依赖引用本包，只负责装配：传入 `dataDir`、Provider 适配器、渠道实现与活动上下文，不重新实现人格或主动关心逻辑。
-- `app/src/adapters/companion/` 下两个薄适配器负责把 Runtime 的 `Provider` 转成 `ProactiveMessageModel`，以及把问候写回当前会话供值班台展示。
+- `app/src/adapters/companion/` 下两个薄适配器负责把 Runtime 的 `Provider` 转成 `ProactiveMessageModel`，以及把问候写回当前会话供主界面展示。
 
 ## 目录结构
 
@@ -34,7 +34,7 @@ src/
   application/   PersonaService、ProactiveService、ProactiveDeliveryService
   adapters/
     persistence/  persona.json、proactive.json、proactive-activity.json 文件存储
-    delivery/     回调、值班台、桌宠气泡、系统通知渠道
+    delivery/     回调、主界面、桌宠气泡、系统通知渠道
   index.ts       稳定的库入口（只导出领域/端口/用例）
   adapters.ts    适配器入口（供宿主装配）
 tests/           领域、应用服务与文件存储测试
@@ -142,7 +142,7 @@ await proactiveService.recordActivity("qq"); // 宿主在收到用户消息时�
 投递语义：
 
 1. 一条问候只投递一次；第一个成功的渠道即最终渠道，后续渠道不会再收到同一句话。
-2. 最近活跃渠道会被提到最前；没有记录时按 `PROACTIVE_CHANNEL_ORDER`（QQ → 桌宠 → 值班台 → 系统通知）尝试。
+2. 最近活跃渠道会被提到最前；没有记录时按 `PROACTIVE_CHANNEL_ORDER`（QQ → 桌宠 → 主界面 → 系统通知）尝试。
 3. `isAvailable()` 为假或抛错记 `unavailable`；`send()` 抛错记 `failed`；都会降级到下一个渠道。
 4. 全部失败时抛 `ProactiveDeliveryError`（继承 `CompanionPresenceError`，`code === "ALL_CHANNELS_FAILED"`），其 `record.attempts` 记录每次尝试的渠道与原因。
 5. 投递结果写入 `ProactiveSettings.lastDelivery`；成功时同时写入 `lastTriggeredAt`。
@@ -184,7 +184,7 @@ pnpm --filter companion-presence build   # 产出 dist/index.js、dist/adapters.
 - `tests/application/proactive-service.test.ts`：默认关闭、设置持久化、只生成一次、空内容不投递、失败保留记录、定时器开关与 `stop()` 期间不复活竞态保护。
 - `tests/application/persona-service.test.ts`：读取默认人格、合并修改、恢复默认、损坏或非法字段校验。
 - `tests/adapters/persistence/*.test.ts`：文件格式与范围/ISO 时间校验、损坏数据不被静默吞掉、投递记录与活动记录读写。
-- `tests/adapters/delivery/channels.test.ts`：回调渠道、值班台站内消息、桌宠气泡（取锁/广播/异常释放锁/端口与超时校验）、Windows 系统通知（跨平台守卫与 PowerShell 转义）。
+- `tests/adapters/delivery/channels.test.ts`：回调渠道、主界面站内消息、桌宠气泡（取锁/广播/异常释放锁/端口与超时校验）、Windows 系统通知（跨平台守卫与 PowerShell 转义）。
 
 ## 许可
 

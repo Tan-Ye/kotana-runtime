@@ -78,7 +78,7 @@ export function shouldStartPetForMode(input: {
   if (!input.petAutostart) {
     return {
       start: false,
-      reason: "设置里已关闭桌宠，本次不启动；可在值班台设置中心开启。",
+      reason: "设置里已关闭桌宠，本次不启动；可在主界面设置中心开启。",
     };
   }
   return { start: true };
@@ -126,7 +126,7 @@ export function handlePetUnexpectedExit(input: {
   }
   input.log(
     "warn",
-    "桌宠已进入降级状态，核心运行时继续运行；可通过控制接口或值班台重新拉起桌宠。",
+    "桌宠已进入降级状态，核心运行时继续运行；可通过控制接口或主界面重新拉起桌宠。",
   );
   return { degraded: true, exited: false };
 }
@@ -315,7 +315,7 @@ export class PetRuntime {
     return loaded;
   }
 
-  /** 读取运行态与本地素材可用性（供值班台展示清晰提示）。 */
+  /** 读取运行态与本地素材可用性（供主界面展示清晰提示）。 */
   getStatus(): PetRuntimeStatus {
     const env = this.options.env ?? process.env;
     const resolvedDir = resolveCandidateSkinsDir(this.options.environment, env);

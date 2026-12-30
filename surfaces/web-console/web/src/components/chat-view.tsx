@@ -305,7 +305,7 @@ export function ChatView({
     session.id === "kotana-companion";
   const headerTitle =
     session?.title?.trim() ||
-    (isCompanionSession ? "长期陪伴会话" : session?.id ?? "chat");
+    (isCompanionSession ? "长期主对话" : session?.id ?? "chat");
 
   return (
     <section className="relative flex h-full min-h-0 flex-col overflow-hidden">
@@ -365,7 +365,7 @@ export function ChatView({
               type="button"
               onClick={() => prefsStore.setInspectorOpen(!prefs.inspectorOpen)}
               aria-pressed={prefs.inspectorOpen}
-              title="展开或收起右侧管家侧栏"
+              title="展开或收起右侧状态侧栏"
               className={
                 prefs.inspectorOpen
                   ? "hidden items-center gap-1.5 rounded-xl border border-desk-teal/30 bg-desk-teal-soft px-3 py-1.5 text-[12px] font-semibold text-desk-teal transition xl:inline-flex"
@@ -373,7 +373,7 @@ export function ChatView({
               }
             >
               <PanelRight className="size-3.5" aria-hidden="true" />
-              <span>管家侧栏</span>
+              <span>状态侧栏</span>
             </button>
           ) : null}
         </div>
@@ -383,7 +383,7 @@ export function ChatView({
       {paused ? (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-desk-red/25 bg-desk-red-soft px-5 py-2 text-[12px] text-desk-red">
           <span>
-            <strong className="font-semibold">全局已急停</strong> · 正在跑和排队的活均已停下，CLI / QQ / 值班台暂停接新活。
+            <strong className="font-semibold">全局已急停</strong> · 正在跑和排队的活均已停下，CLI / QQ / 主界面暂停接新活。
           </span>
           {onResumeExecution ? (
             <button
@@ -550,7 +550,7 @@ export function ChatView({
                   disabled={sending || paused || session?.status === "closed"}
                   placeholder={
                     paused
-                      ? "当前已急停，恢复接活后可继续发送…"
+                      ? "当前已急停，恢复后可继续发送…"
                       : session?.status === "closed"
                         ? "该会话已关闭，请在左侧切换到活动会话…"
                         : sending
@@ -1224,7 +1224,7 @@ function ButlerInspector({
 
   return (
     <aside
-      aria-label="管家工作侧栏"
+      aria-label="状态侧栏"
       className="hidden w-[276px] shrink-0 flex-col justify-between overflow-y-auto border-l border-desk-line bg-desk-surface-2 p-4 xl:flex"
     >
       <div className="space-y-4">
@@ -1240,12 +1240,12 @@ function ButlerInspector({
           <div className="mt-2.5 flex items-center gap-1.5">
             <span className="text-[14px] font-bold text-desk-ink">{personaName}</span>
             <span className="rounded-md bg-desk-teal-soft px-1.5 py-0.5 text-[11px] font-medium text-desk-teal">
-              个人管家
+              独立个体
             </span>
           </div>
           <p className="mt-1 line-clamp-3 text-[12px] leading-relaxed text-desk-muted">
             {persona?.summary?.trim() ||
-              "负责接话、记事、验收汇报；复杂代码与文档自动分给本机执行者处理。"}
+              "本地运行的独立数字个体；日常可自然交流与自主生活，需要时也可协助处理轻动作或派活给执行者。"}
           </p>
           <div className="mt-2.5 flex items-center gap-2">
             <button
@@ -1374,7 +1374,7 @@ function ButlerInspector({
       </div>
 
       <p className="mt-4 border-t border-desk-line pt-3 text-center text-[11px] leading-relaxed text-desk-muted">
-        高危动作（删除 / 支付 / 向第三方外发消息）由领域规则直接阻断
+        高危动作（删除 / 支付 / 代替你向他人发消息）由领域规则直接阻断
       </p>
     </aside>
   );
@@ -1452,11 +1452,11 @@ function WelcomePanel({
       />
       <h2 className="mt-4 text-[18px] font-bold tracking-tight text-desk-ink">
         {hasSession
-          ? `嗨，我是${personaName}，随时可以聊，也可以直接交代任务`
+          ? `你好，这里是 ${personaName}`
           : "还没有活动会话，发第一条消息即可开启"}
       </h2>
       <p className="mt-1.5 max-w-[440px] text-[12.5px] leading-6 text-desk-muted">
-        这里与你的 QQ 私聊、终端 CLI 共用同一份持久会话与记忆。简单动作我直接办，复杂代码和文档我替你盯执行者做完并验收。
+        这里与你的 QQ 私聊、终端 CLI 共用同一份长期对话与记忆。日常可以直接交流、查看生活与成长轨迹，需要推进具体任务时也可交给本机轻动作或执行者。
       </p>
 
       {!providerReady ? (

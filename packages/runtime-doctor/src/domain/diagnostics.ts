@@ -139,16 +139,23 @@ export interface DiagnosticsRequest {
 
 /** 固定的排除项；界面会原样展示。 */
 export const DIAGNOSTICS_EXCLUDED: readonly DiagnosticsExclusion[] = [
-  { path: "config.json", reason: "可能包含 Provider 非敏感设置，无需排障" },
+  { path: "config.json", reason: "可能包含模型服务非敏感设置，无需排障" },
   { path: "control.json", reason: "包含本机控制令牌" },
   { path: "launcher/control.json", reason: "包含启动器控制令牌" },
   { path: "channels/qq/credentials.json", reason: "QQ 渠道凭据" },
   { path: "sessions/", reason: "会话与消息正文全文" },
   { path: "memories/", reason: "长期记忆正文" },
+  { path: "individual/", reason: "个体身份、人格档案与审计记录" },
+  { path: "home/", reason: "个人空间里的日记、笔记、书籍与作品" },
+  { path: "life/", reason: "内在状态、自主活动记录与目标" },
+  { path: "growth/", reason: "兴趣、长期目标、作品索引与周期反思" },
+  { path: "relations/", reason: "联系人档案、关系指标与社交审计" },
+  { path: "environment/", reason: "环境感知快照与主客体隔离审计" },
+  { path: "multimodal/", reason: "多模态解析缓存与受控电脑空间配置" },
+  { path: "budget/", reason: "月度预算配置与账本明细" },
   { path: "backups/", reason: "用户数据归档" },
   { path: "desktop-screenshots/", reason: "桌面截图可能包含敏感信息" },
   { path: "usage/", reason: "用量明细与费用记录，不属于启动排障最小集合" },
-  { path: "agent-desktop/", reason: "桌面工具状态目录" },
 ];
 
 /** 脱敏规则的可读描述；写入 manifest 与包内 README。 */
@@ -157,7 +164,7 @@ export const DIAGNOSTICS_REDACTION_RULES: readonly string[] = [
   "字段名命中 text/content/message/prompt/reply/detail/params/result/stdout/stderr 时替换为 [REDACTED_TEXT]",
   "已知密钥形态：sk-... → sk-***，Bearer ... → Bearer ***，api_key=.../token=.../secret=... → ***",
   "普通字符串截断到 200 字符，每行截断到 1000 字符",
-  "凭据、会话、记忆、备份、桌面截图、config.json 与 control.json 不进入诊断包",
+  "凭据、会话、记忆、个体档案、个人空间、生活/成长/关系/环境/多模态/预算数据、备份、桌面截图、config.json 与 control.json 不进入诊断包",
 ];
 
 /** 规范化天数：缺省 3，越界报错，超过上限直接拒绝。 */

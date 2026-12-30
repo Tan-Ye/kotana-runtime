@@ -54,7 +54,7 @@ const STEP_META: readonly {
   {
     key: "qq",
     title: "绑定 QQ",
-    summary: "扫码后，私聊会由 Kotana 接管；可以稍后再绑。",
+    summary: "扫码后，你可通过 QQ 私聊与 Kotana 对话，也可登记允许交流的联系人；可以稍后再绑。",
     optional: true,
   },
   {
@@ -822,7 +822,7 @@ function QqStep({
   return (
     <div className="flex flex-col gap-3">
       <p className="text-[12px] leading-6 text-desk-muted">
-        扫码绑定后，QQ 私聊由 Kotana 接管。也可以稍后在设置中心绑定；主通道仍是 QQ。
+        扫码绑定后，你可以通过 QQ 私聊与 Kotana 对话，也可在人际关系中登记允许交流的联系人。也可以稍后在设置中心绑定。
       </p>
 
       {bound ? (

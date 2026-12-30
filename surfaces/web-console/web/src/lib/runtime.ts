@@ -111,7 +111,7 @@ import {
 } from "./tauri-transport";
 
 /**
- * 值班台与 Tauri 转发壳之间的最小连接面。
+ * 主界面与 Tauri 转发壳之间的最小连接面。
  *
  * 查询都通过 Transport；web 不直接读文件。对话发送复用 CLI / QQ 的消息处理，
  * 用量单价由 Runtime 校验后写入；其余写入仍不经过 WebView。

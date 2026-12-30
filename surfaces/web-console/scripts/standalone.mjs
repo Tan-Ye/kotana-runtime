@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { createStandaloneMockResponder } from "../web/src/lib/standalone-mock.ts";
 
 /**
- * 值班台独立运行与自检宿主脚本（零外部依赖，不依赖 `app/`）。
+ * 主界面独立运行与自检宿主脚本（零外部依赖，不依赖 `app/`）。
  *
  * 作用：
  * 1. 保持生产二进制严格遵守 `docs/TOOLS_API.md`（无 `--data-dir` 直接报错退出）；
@@ -63,7 +63,7 @@ function parseCliArgs(argv) {
 function resolveBinaryAndFreshness(explicitExe, noRebuild) {
   if (explicitExe) {
     if (!existsSync(explicitExe)) {
-      throw new Error(`指定的值班台可执行文件不存在：${explicitExe}`);
+      throw new Error(`指定的主界面可执行文件不存在：${explicitExe}`);
     }
     return { exe: explicitExe, needsDevServer: false };
   }
@@ -120,7 +120,7 @@ function resolveBinaryAndFreshness(explicitExe, noRebuild) {
     if (chosen === null) {
       const detail = String(cargoRes.stderr ?? cargoRes.stdout ?? "").trim();
       throw new Error(
-        `未找到已编译的值班台可执行文件，且 cargo build 失败（请确认已安装 Rust 与 MSVC Build Tools）：\n${detail}`,
+        `未找到已编译的主界面可执行文件，且 cargo build 失败（请确认已安装 Rust 与 MSVC Build Tools）：\n${detail}`,
       );
     }
 
@@ -406,7 +406,7 @@ async function main() {
       child.kill();
       await launcherStub.close();
       await viteGuard.close();
-      throw new Error("自检超时：值班台实例未进入 running=true 状态");
+      throw new Error("自检超时：主界面实例未进入 running=true 状态");
     }
 
     await runOnce(exe, ["--data-dir", dataDir, "--quit"]);
@@ -444,7 +444,7 @@ async function main() {
   }
 
   console.error(
-    `[standalone] Kotana 值班台已独立启动（模拟宿主在线）\n  exe: ${exe}\n  dataDir: ${dataDir}\n  关闭窗口或按 Ctrl+C 即可退出。`,
+    `[standalone] Kotana 主界面已独立启动（模拟宿主在线）\n  exe: ${exe}\n  dataDir: ${dataDir}\n  关闭窗口或按 Ctrl+C 即可退出。`,
   );
 
   const shutdown = () => {

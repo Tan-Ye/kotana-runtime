@@ -8,7 +8,7 @@ import {
   type WebConsoleSpawn,
 } from "../src/adapters/web-console/web-console-process.js";
 
-/** 假的值班台子进程：用 PassThrough 模拟 stdin/stdout/stderr。 */
+/** 假的主界面子进程：用 PassThrough 模拟 stdin/stdout/stderr。 */
 class FakeChild extends EventEmitter {
   readonly pid = 4321;
   exitCode: number | null = null;
@@ -236,7 +236,7 @@ describe("WebConsoleProcess", () => {
       run: run as unknown as WebConsoleRun,
     });
 
-    await expect(instance.start()).rejects.toThrow("值班台已在运行");
+    await expect(instance.start()).rejects.toThrow("主界面已在运行");
     expect(run).toHaveBeenCalledOnce();
   });
 

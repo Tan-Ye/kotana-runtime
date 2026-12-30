@@ -574,7 +574,7 @@ export function formatDispatchRecord(record: DispatchRecord): string {
 
   if (record.error !== undefined) {
     lines.push(`错误：${record.error.code}`);
-    lines.push(`下一步：${record.error.actions.length} 个可用动作（在值班台工单里可直接执行）`);
+    lines.push(`下一步：${record.error.actions.length} 个可用动作（在主界面工单里可直接执行）`);
     record.error.actions.forEach((action, index) => {
       lines.push(`  ${index + 1}. ${action.kind}${actionKindText(action)}`);
     });

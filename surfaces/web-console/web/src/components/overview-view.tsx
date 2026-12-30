@@ -75,7 +75,7 @@ export function OverviewView({
         summary={
           stats.total === 0
             ? "还没有工单。去对话里说一声，或在 QQ 上发一句就行。"
-            : `大肥鱼今天处理了 ${stats.doneToday} 单，${stats.active} 单还在路上。`
+            : `Kotana 今天处理了 ${stats.doneToday} 单，${stats.active} 单还在路上。`
         }
         status={
           <>
