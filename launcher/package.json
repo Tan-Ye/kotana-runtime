@@ -11,6 +11,8 @@
     "build:debug": "cargo build --manifest-path Cargo.toml",
     "test": "cargo test --manifest-path Cargo.toml",
     "test:manifest": "node --test test/portable-manifest.test.mjs test/install-portable.test.mjs",
+    "preflight": "node scripts/release-preflight.mjs",
+    "test:preflight": "node --test test/release-preflight.test.mjs",
     "pack": "node scripts/pack.mjs",
     "install:portable": "node scripts/install-portable.mjs"
   },

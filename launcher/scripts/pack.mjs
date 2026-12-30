@@ -133,6 +133,7 @@ function readProductVersion() {
     join(appDir, "package.json"),
     join(launcherDir, "package.json"),
     join(repoRoot, "surfaces", "web-console", "package.json"),
+    join(repoRoot, "surfaces", "web-console", "src-tauri", "tauri.conf.json"),
   ];
   for (const packagePath of packagePaths) {
     let parsed;
@@ -149,6 +150,7 @@ function readProductVersion() {
   const cargoPaths = [
     join(launcherDir, "Cargo.toml"),
     join(repoRoot, "surfaces", "web-console", "src-tauri", "Cargo.toml"),
+    join(repoRoot, "surfaces", "kotana-pet", "Cargo.toml"),
   ];
   for (const cargoPath of cargoPaths) {
     const cargo = readFileSync(cargoPath, "utf8");

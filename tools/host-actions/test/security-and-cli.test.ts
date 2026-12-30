@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
 import {
@@ -10,6 +11,7 @@ import {
 } from "../src/index.ts";
 
 const execFileAsync = promisify(execFile);
+const mainEntry = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 
 test("browser.open 与 app.launch 拒绝危险 URL 协议、参数注入与 UNC 路径", () => {
   for (const badUrl of [
@@ -115,7 +117,7 @@ test("parseRegDefaultValue 同时支持 REG_SZ 与 REG_EXPAND_SZ", () => {
 
 test("CLI list-targets 返回带 schemaVersion: 1 的 JSON 且 --file 拒绝相对路径", async () => {
   const { stdout } = await execFileAsync(process.execPath, [
-    "src/main.ts",
+    mainEntry,
     "list-targets",
   ]);
   const parsed = JSON.parse(stdout) as {
@@ -126,7 +128,7 @@ test("CLI list-targets 返回带 schemaVersion: 1 的 JSON 且 --file 拒绝相�
   assert.ok(Array.isArray(parsed.targets) && parsed.targets.length >= 2);
 
   await assert.rejects(
-    execFileAsync(process.execPath, ["src/main.ts", "run", "--file", "./rel.json"]),
+    execFileAsync(process.execPath, [mainEntry, "run", "--file", "./rel.json"]),
     (err: { code?: number; stderr?: string }) =>
       err.code === 2 && String(err.stderr).includes("绝对路径"),
   );
