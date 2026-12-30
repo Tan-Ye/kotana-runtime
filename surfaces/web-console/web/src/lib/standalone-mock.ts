@@ -20,7 +20,15 @@ import type {
   DispatchRecord,
   ExecutionControlView,
   ExperiencePrivacy,
+  EnvironmentSettingsView,
+  SubjectIsolationAuditRecordView,
+  WorldStateSnapshotView,
   GrowthAuditRecordView,
+  PersonProfileView,
+  ProactiveConsentStatus,
+  RelationshipAuditRecordView,
+  SocialInteractionRecordView,
+  SocialSettingsView,
   HomeFileReadResultView,
   HomeSubdirectory,
   IndividualStateView,
@@ -1414,6 +1422,224 @@ export function createStandaloneMockResponder(
     },
   ];
 
+  let mockEnvSettings: EnvironmentSettingsView = {
+    schemaVersion: 1,
+    enabled: true,
+    injectToPrompt: true,
+    suppressLightShareWhenOwnerFocused: true,
+    focusThresholdMs: 20 * 60_000,
+    updatedAt: iso(-600_000),
+  };
+
+  let mockEnvAudits: SubjectIsolationAuditRecordView[] = [
+    {
+      schemaVersion: 1,
+      id: "eaud-seed-1",
+      at: iso(-1_800_000),
+      kind: "subject.isolated",
+      actor: "owner",
+      summary: "已将用户网易云音乐听歌活动隔离为 owner，未写入自身经历",
+    },
+  ];
+
+  let mockEnvDeferred = 1;
+
+  const buildMockWorldState = (): WorldStateSnapshotView => ({
+    schemaVersion: 1,
+    observedAt: iso(),
+    timezone: "Asia/Shanghai",
+    dayPart: "afternoon",
+    collector: {
+      available: mockEnvSettings.enabled,
+      running: mockEnvSettings.enabled,
+      paused: false,
+      probeState: mockEnvSettings.enabled ? "running" : "disabled",
+      todayTotal: mockEnvSettings.enabled ? 128 : 0,
+      ...(mockEnvSettings.enabled ? { lastEventAt: iso(-120_000) } : {}),
+    },
+    ownerActivity: mockEnvSettings.enabled
+      ? {
+          actor: "owner",
+          presence: "focused",
+          activeMs: 5_400_000,
+          idleMs: 300_000,
+          switches: 18,
+          focusApp: "Visual Studio Code",
+          focusLongestMs: 2_100_000,
+          primaryCategory: "coding",
+          mediaActive: true,
+          topActivities: [
+            {
+              actor: "owner",
+              name: "Visual Studio Code",
+              category: "coding",
+              rawCategory: "coding",
+              durationMs: 3_600_000,
+              isMedia: false,
+            },
+            {
+              actor: "owner",
+              name: "网易云音乐",
+              category: "media_audio",
+              rawCategory: "music",
+              durationMs: 1_800_000,
+              isMedia: true,
+            },
+          ],
+          recentSearches: ["typescript 类型收窄"],
+          digest: "活跃约 90 分钟，主要使用 VS Code 与网易云音乐。",
+          observedAt: iso(),
+        }
+      : {
+          actor: "owner",
+          presence: "unknown",
+          activeMs: 0,
+          idleMs: 0,
+          switches: 0,
+          focusApp: null,
+          focusLongestMs: 0,
+          primaryCategory: "unknown",
+          mediaActive: false,
+          topActivities: [],
+          recentSearches: [],
+          digest: null,
+          observedAt: null,
+        },
+    selfActivity: {
+      actor: "self",
+      attentionFocus: "idle_background",
+      activeActivityKind: null,
+      recentCompletedCount: 2,
+      recentSummaries: ["阅读本地书籍并记录摘录", "整理个人笔记"],
+    },
+    isolationStats: {
+      totalOwnerObservations: mockEnvSettings.enabled ? 6 : 0,
+      preventedSelfContaminations: 1,
+      deferredSharesDueToFocus: mockEnvDeferred,
+    },
+    settings: mockEnvSettings,
+  });
+
+  let mockSocialSettings: SocialSettingsView = {
+    schemaVersion: 1,
+    enabled: true,
+    allowExternalQqContacts: true,
+    defaultDnd: { enabled: true, startHour: 23, endHour: 8 },
+    globalMaxProactivePerDay: 5,
+    defaultPersonMaxProactivePerDay: 2,
+    defaultCooldownMs: 4 * 3_600_000,
+    aiDisclosureIntervalDays: 30,
+    updatedAt: iso(-600_000),
+  };
+
+  let mockProfiles: PersonProfileView[] = [
+    {
+      schemaVersion: 1,
+      id: "person-owner-preview",
+      role: "owner",
+      displayName: "绑定人",
+      knownNicknames: ["绑定人"],
+      identities: [
+        { channel: "qq", externalId: "qq-owner-001", boundAt: iso(-86_400_000), verified: true },
+      ],
+      metrics: {
+        familiarity: 0.72,
+        trust: 0.78,
+        respect: 0.81,
+        closeness: 0.62,
+        comfort: 0.75,
+        sharedInterest: 0.66,
+        collaboration: 0.8,
+        boundaryClarity: 0.74,
+      },
+      sharedTopics: ["本地运行时", "阅读笔记"],
+      sharedExperienceIds: ["msg-seed-1"],
+      boundaries: ["晚上 23 点后不主动打扰"],
+      proactiveConsent: "granted",
+      consentUpdatedAt: iso(-86_400_000),
+      consentSource: "cli",
+      aiIdentityDisclosed: true,
+      lastDisclosedAt: iso(-86_400_000),
+      stopChat: { active: false },
+      dnd: { enabled: true, startHour: 23, endHour: 8 },
+      frequencyLimit: { maxProactivePerDay: 5, minCooldownMs: 4 * 3_600_000 },
+      outreachStats: {
+        dayKey: iso().slice(0, 10),
+        sentToday: 1,
+        lastProactiveAt: iso(-7_200_000),
+        lastInboundAt: iso(-1_200_000),
+        lastOutboundAt: iso(-1_180_000),
+        totalInteractions: 18,
+      },
+      createdAt: iso(-604_800_000),
+      updatedAt: iso(-1_180_000),
+    },
+    {
+      schemaVersion: 1,
+      id: "person-contact-01",
+      role: "contact",
+      displayName: "林夕",
+      knownNicknames: ["林夕"],
+      note: "读书交流联系人（独立档案示例）",
+      identities: [
+        { channel: "qq", externalId: "qq-friend-001", boundAt: iso(-172_800_000), verified: true },
+      ],
+      metrics: {
+        familiarity: 0.34,
+        trust: 0.4,
+        respect: 0.55,
+        closeness: 0.22,
+        comfort: 0.48,
+        sharedInterest: 0.42,
+        collaboration: 0.25,
+        boundaryClarity: 0.65,
+      },
+      sharedTopics: ["科幻短篇"],
+      sharedExperienceIds: [],
+      boundaries: ["只聊书单，不涉及工作"],
+      proactiveConsent: "denied",
+      aiIdentityDisclosed: false,
+      stopChat: { active: false },
+      dnd: { enabled: true, startHour: 23, endHour: 8 },
+      frequencyLimit: { maxProactivePerDay: 2, minCooldownMs: 4 * 3_600_000 },
+      outreachStats: {
+        dayKey: iso().slice(0, 10),
+        sentToday: 0,
+        lastProactiveAt: null,
+        lastInboundAt: iso(-3_600_000),
+        lastOutboundAt: iso(-3_580_000),
+        totalInteractions: 4,
+      },
+      createdAt: iso(-172_800_000),
+      updatedAt: iso(-3_580_000),
+    },
+  ];
+
+  let mockInteractions: SocialInteractionRecordView[] = [
+    {
+      schemaVersion: 1,
+      id: "int-seed-1",
+      personId: "person-owner-preview",
+      channel: "qq",
+      direction: "inbound",
+      summary: "对话互动（讨论 Stage 5.3 设计）",
+      evidenceId: "msg-seed-1",
+      at: iso(-1_200_000),
+    },
+  ];
+
+  let mockRelationAudits: RelationshipAuditRecordView[] = [
+    {
+      schemaVersion: 1,
+      id: "raud-seed-1",
+      at: iso(-86_400_000),
+      kind: "consent.updated",
+      personId: "person-owner-preview",
+      summary: "绑定人 主动联系许可变更：denied → granted",
+      evidenceIds: [],
+    },
+  ];
+
   let growthWorks: PersonalWorkView[] = [
     {
       id: "work-1",
@@ -2155,6 +2381,317 @@ export function createStandaloneMockResponder(
           null,
           2,
         );
+      case "relations.list":
+        return mockProfiles;
+      case "relations.get": {
+        const personId = String(args["personId"] ?? "");
+        const person = mockProfiles.find((p) => p.id === personId);
+        if (!person) throw new Error("找不到指定人物档案");
+        const possibleDuplicateNickname = mockProfiles.some(
+          (p) =>
+            p.id !== person.id &&
+            p.displayName.toLowerCase() === person.displayName.toLowerCase(),
+        );
+        return {
+          person,
+          interactions: mockInteractions.filter((i) => i.personId === personId),
+          possibleDuplicateNickname,
+        };
+      }
+      case "relations.settings.get":
+        return mockSocialSettings;
+      case "relations.settings.update": {
+        const dnd = args["defaultDnd"] as SocialSettingsView["defaultDnd"] | undefined;
+        mockSocialSettings = {
+          ...mockSocialSettings,
+          ...(typeof args["enabled"] === "boolean" ? { enabled: args["enabled"] } : {}),
+          ...(typeof args["allowExternalQqContacts"] === "boolean"
+            ? { allowExternalQqContacts: args["allowExternalQqContacts"] }
+            : {}),
+          ...(dnd ? { defaultDnd: dnd } : {}),
+          ...(typeof args["globalMaxProactivePerDay"] === "number"
+            ? { globalMaxProactivePerDay: args["globalMaxProactivePerDay"] }
+            : {}),
+          ...(typeof args["defaultPersonMaxProactivePerDay"] === "number"
+            ? { defaultPersonMaxProactivePerDay: args["defaultPersonMaxProactivePerDay"] }
+            : {}),
+          updatedAt: iso(),
+        };
+        mockRelationAudits = [
+          ...mockRelationAudits,
+          {
+            schemaVersion: 1,
+            id: `raud-${Date.now().toString(36)}`,
+            at: iso(),
+            kind: "settings.updated",
+            summary: "更新全局社交与免打扰设置",
+            evidenceIds: [],
+          },
+        ];
+        return mockSocialSettings;
+      }
+      case "relations.audit.list":
+        return mockRelationAudits.slice(-Number(args["limit"] ?? 30));
+      case "relations.person.create": {
+        const displayName = String(args["displayName"] ?? "").trim();
+        const duplicate = mockProfiles.some(
+          (p) => p.displayName.toLowerCase() === displayName.toLowerCase(),
+        );
+        const qqOpenid =
+          typeof args["qqOpenid"] === "string" ? args["qqOpenid"].trim() : "";
+        const created: PersonProfileView = {
+          schemaVersion: 1,
+          id: `person-${Date.now().toString(36)}`,
+          role: args["role"] === "owner" ? "owner" : "contact",
+          displayName,
+          knownNicknames: [displayName],
+          ...(typeof args["note"] === "string" && args["note"].trim()
+            ? { note: args["note"].trim() }
+            : {}),
+          identities: qqOpenid
+            ? [{ channel: "qq", externalId: qqOpenid, boundAt: iso(), verified: true }]
+            : [],
+          metrics: {
+            familiarity: 0.15,
+            trust: 0.2,
+            respect: 0.35,
+            closeness: 0.1,
+            comfort: 0.25,
+            sharedInterest: 0.1,
+            collaboration: 0.15,
+            boundaryClarity: 0.4,
+          },
+          sharedTopics: [],
+          sharedExperienceIds: [],
+          boundaries: [],
+          proactiveConsent: "denied",
+          aiIdentityDisclosed: false,
+          stopChat: { active: false },
+          dnd: mockSocialSettings.defaultDnd,
+          frequencyLimit: {
+            maxProactivePerDay: mockSocialSettings.defaultPersonMaxProactivePerDay,
+            minCooldownMs: mockSocialSettings.defaultCooldownMs,
+          },
+          outreachStats: {
+            dayKey: iso().slice(0, 10),
+            sentToday: 0,
+            lastProactiveAt: null,
+            lastInboundAt: null,
+            lastOutboundAt: null,
+            totalInteractions: 0,
+          },
+          createdAt: iso(),
+          updatedAt: iso(),
+        };
+        mockProfiles = [...mockProfiles, created];
+        mockRelationAudits = [
+          ...mockRelationAudits,
+          {
+            schemaVersion: 1,
+            id: `raud-${Date.now().toString(36)}`,
+            at: iso(),
+            kind: "person.created",
+            personId: created.id,
+            summary: `新增独立人物档案：${created.displayName}${duplicate ? "（检测到同名，已隔离）" : ""}`,
+            evidenceIds: [],
+          },
+        ];
+        return { person: created, possibleDuplicateNickname: duplicate };
+      }
+      case "relations.person.update": {
+        const personId = String(args["personId"] ?? "");
+        const current = mockProfiles.find((p) => p.id === personId);
+        if (!current) throw new Error("找不到指定人物档案");
+        const updated: PersonProfileView = {
+          ...current,
+          ...(Array.isArray(args["boundaries"])
+            ? { boundaries: args["boundaries"] as string[] }
+            : {}),
+          updatedAt: iso(),
+        };
+        mockProfiles = mockProfiles.map((p) => (p.id === personId ? updated : p));
+        return updated;
+      }
+      case "relations.consent.set": {
+        const personId = String(args["personId"] ?? "");
+        const consent = args["consent"] as ProactiveConsentStatus;
+        const current = mockProfiles.find((p) => p.id === personId);
+        if (!current) throw new Error("找不到指定人物档案");
+        const updated: PersonProfileView = {
+          ...current,
+          proactiveConsent: consent,
+          consentUpdatedAt: iso(),
+          updatedAt: iso(),
+        };
+        mockProfiles = mockProfiles.map((p) => (p.id === personId ? updated : p));
+        mockRelationAudits = [
+          ...mockRelationAudits,
+          {
+            schemaVersion: 1,
+            id: `raud-${Date.now().toString(36)}`,
+            at: iso(),
+            kind: "consent.updated",
+            personId,
+            summary: `${updated.displayName} 主动联系许可变更：${current.proactiveConsent} → ${consent}`,
+            evidenceIds: [],
+          },
+        ];
+        return updated;
+      }
+      case "relations.stopChat.set": {
+        const personId = String(args["personId"] ?? "");
+        const active = Boolean(args["active"]);
+        const current = mockProfiles.find((p) => p.id === personId);
+        if (!current) throw new Error("找不到指定人物档案");
+        const updated: PersonProfileView = {
+          ...current,
+          stopChat: active ? { active: true, requestedAt: iso(), until: null } : { active: false },
+          updatedAt: iso(),
+        };
+        mockProfiles = mockProfiles.map((p) => (p.id === personId ? updated : p));
+        mockRelationAudits = [
+          ...mockRelationAudits,
+          {
+            schemaVersion: 1,
+            id: `raud-${Date.now().toString(36)}`,
+            at: iso(),
+            kind: "stop_chat.updated",
+            personId,
+            summary: active
+              ? `${updated.displayName} 已启用停聊保护`
+              : `${updated.displayName} 已解除停聊`,
+            evidenceIds: [],
+          },
+        ];
+        return updated;
+      }
+      case "relations.identity.bind": {
+        const personId = String(args["personId"] ?? "");
+        const externalId = String(args["externalId"] ?? "").trim();
+        const current = mockProfiles.find((p) => p.id === personId);
+        if (!current) throw new Error("找不到指定人物档案");
+        const updated: PersonProfileView = {
+          ...current,
+          identities: [
+            ...current.identities,
+            { channel: "qq", externalId, boundAt: iso(), verified: true },
+          ],
+          updatedAt: iso(),
+        };
+        mockProfiles = mockProfiles.map((p) => (p.id === personId ? updated : p));
+        return updated;
+      }
+      case "relations.outreach.preview": {
+        const personId = String(args["personId"] ?? "");
+        const text = String(args["text"] ?? "");
+        const person = mockProfiles.find((p) => p.id === personId);
+        if (!person) throw new Error("找不到指定人物档案");
+        if (person.stopChat.active) {
+          return {
+            allowed: false,
+            reasonCode: "STOP_CHAT_ACTIVE",
+            reason: "对方已请求停止主动联系",
+            requireAiDisclosure: !person.aiIdentityDisclosed,
+            disclosedAi: false,
+          };
+        }
+        if (person.proactiveConsent !== "granted") {
+          return {
+            allowed: false,
+            reasonCode: "NO_CONSENT",
+            reason: "对方尚未同意接受主动联系",
+            requireAiDisclosure: !person.aiIdentityDisclosed,
+            disclosedAi: false,
+          };
+        }
+        const needAi = !person.aiIdentityDisclosed;
+        return {
+          allowed: true,
+          requireAiDisclosure: needAi,
+          finalText: needAi ? `（我是本地运行的 AI Kotana）${text}` : text,
+          disclosedAi: needAi || /ai|人工智能/iu.test(text),
+        };
+      }
+      case "relations.outreach.send": {
+        const personId = String(args["personId"] ?? "");
+        const text = String(args["text"] ?? "");
+        const person = mockProfiles.find((p) => p.id === personId);
+        if (!person) throw new Error("找不到指定人物档案");
+        if (person.stopChat.active) {
+          return { sent: false, reasonCode: "STOP_CHAT_ACTIVE", blockedReason: "对方已请求停止主动联系", disclosedAi: false };
+        }
+        if (person.proactiveConsent !== "granted") {
+          return { sent: false, reasonCode: "NO_CONSENT", blockedReason: "对方尚未同意接受主动联系", disclosedAi: false };
+        }
+        const needAi = !person.aiIdentityDisclosed;
+        const finalText = needAi ? `（我是本地运行的 AI Kotana）${text}` : text;
+        mockProfiles = mockProfiles.map((p) =>
+          p.id === personId
+            ? {
+                ...p,
+                aiIdentityDisclosed: true,
+                lastDisclosedAt: iso(),
+                outreachStats: {
+                  ...p.outreachStats,
+                  sentToday: p.outreachStats.sentToday + 1,
+                  lastProactiveAt: iso(),
+                  totalInteractions: p.outreachStats.totalInteractions + 1,
+                },
+              }
+            : p,
+        );
+        return { sent: true, text: finalText, channel: "qq", targetId: person.identities[0]?.externalId ?? "mock", disclosedAi: true };
+      }
+      case "environment.get":
+        return buildMockWorldState();
+      case "environment.refresh":
+        mockEnvAudits = [
+          ...mockEnvAudits,
+          {
+            schemaVersion: 1,
+            id: `eaud-${Date.now().toString(36)}`,
+            at: iso(),
+            kind: "snapshot.refreshed",
+            actor: "environment",
+            summary: "刷新环境感知双栏快照",
+          },
+        ];
+        return buildMockWorldState();
+      case "environment.settings.get":
+        return mockEnvSettings;
+      case "environment.settings.update": {
+        mockEnvSettings = {
+          ...mockEnvSettings,
+          ...(typeof args["enabled"] === "boolean" ? { enabled: args["enabled"] } : {}),
+          ...(typeof args["injectToPrompt"] === "boolean"
+            ? { injectToPrompt: args["injectToPrompt"] }
+            : {}),
+          ...(typeof args["suppressLightShareWhenOwnerFocused"] === "boolean"
+            ? {
+                suppressLightShareWhenOwnerFocused:
+                  args["suppressLightShareWhenOwnerFocused"],
+              }
+            : {}),
+          ...(typeof args["focusThresholdMs"] === "number"
+            ? { focusThresholdMs: args["focusThresholdMs"] }
+            : {}),
+          updatedAt: iso(),
+        };
+        mockEnvAudits = [
+          ...mockEnvAudits,
+          {
+            schemaVersion: 1,
+            id: `eaud-${Date.now().toString(36)}`,
+            at: iso(),
+            kind: "settings.updated",
+            actor: "environment",
+            summary: "更新环境感知与主客体隔离设置",
+          },
+        ];
+        return mockEnvSettings;
+      }
+      case "environment.audit.list":
+        return mockEnvAudits.slice(-Number(args["limit"] ?? 30));
       case "persona.get":
         return persona;
       case "persona.update":

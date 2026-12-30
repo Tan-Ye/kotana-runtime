@@ -6,7 +6,11 @@
  */
 import type {
   AttentionFocusKind,
+  DayPart,
+  DndWindowView,
   EmotionKey,
+  UserActivityCategory,
+  UserPresenceState,
   ExperiencePrivacy,
   ExperienceSource,
   ExperienceSubjectType,
@@ -21,10 +25,13 @@ import type {
   MemoryStatus,
   MoodKind,
   NeedKey,
+  PersonRole,
   PersonalWorkStatus,
   PersonalityTraitKey,
   PersonalityTraits,
+  ProactiveConsentStatus,
   ReflectionPeriod,
+  RelationshipMetricKey,
   ResolvedExperienceMeta,
 } from "./types.ts";
 
@@ -260,6 +267,79 @@ export const ORIGIN_MODE_LABELS: Readonly<Record<string, string>> = {
   fresh_birth: "全新诞生",
   legacy_dafeiyu: "大肥鱼模板",
   legacy_imported: "旧配置兼容导入",
+};
+
+/** Stage 5.3：8 维关系指标有序键名与中文标签。 */
+export const RELATIONSHIP_METRIC_ORDER: readonly RelationshipMetricKey[] = [
+  "familiarity",
+  "trust",
+  "respect",
+  "closeness",
+  "comfort",
+  "sharedInterest",
+  "collaboration",
+  "boundaryClarity",
+];
+
+export const RELATIONSHIP_METRIC_LABELS: Readonly<
+  Record<RelationshipMetricKey, string>
+> = {
+  familiarity: "熟悉度",
+  trust: "信任度",
+  respect: "尊重度",
+  closeness: "亲近度",
+  comfort: "沟通舒适度",
+  sharedInterest: "共同兴趣",
+  collaboration: "合作默契",
+  boundaryClarity: "边界清晰度",
+};
+
+export const PERSON_ROLE_LABELS: Readonly<Record<PersonRole, string>> = {
+  owner: "绑定人",
+  contact: "外部联系人",
+};
+
+export const PROACTIVE_CONSENT_LABELS: Readonly<
+  Record<ProactiveConsentStatus, string>
+> = {
+  denied: "未开启",
+  granted: "已同意",
+  revoked: "已撤回",
+};
+
+/** 格式化免打扰时段显示文案。 */
+export function formatDndWindow(dnd: DndWindowView): string {
+  if (!dnd.enabled) return "已关闭";
+  return `${String(dnd.startHour).padStart(2, "0")}:00–${String(dnd.endHour).padStart(2, "0")}:00`;
+}
+
+/** Stage 5.4：用户在机状态、活动类别与时段中文标签。 */
+export const USER_PRESENCE_LABELS: Readonly<Record<UserPresenceState, string>> =
+  {
+    focused: "专注中",
+    active: "活跃中",
+    idle: "空闲",
+    unknown: "未知",
+  };
+
+export const USER_ACTIVITY_CATEGORY_LABELS: Readonly<
+  Record<UserActivityCategory, string>
+> = {
+  coding: "开发编程",
+  browsing: "网页浏览",
+  media_audio: "音乐音频",
+  media_video: "视频观影",
+  communication: "即时沟通",
+  document: "文档写作",
+  other: "其他应用",
+  unknown: "未知",
+};
+
+export const DAY_PART_LABELS: Readonly<Record<DayPart, string>> = {
+  morning: "上午",
+  afternoon: "下午",
+  evening: "傍晚/晚上",
+  late_night: "深夜",
 };
 
 /** 兼容解析单条记忆的 `metadata.kotana` 经历元数据（对齐后端 readExperienceMetadata）。 */

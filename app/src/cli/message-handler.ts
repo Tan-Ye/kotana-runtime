@@ -38,6 +38,11 @@ import {
   type ReflectionPeriod,
 } from "../domain/growth.js";
 import {
+  RELATIONSHIP_METRIC_KEYS,
+  RELATIONSHIP_METRIC_LABELS,
+  summarizeRelationshipMetrics,
+} from "../domain/relationship.js";
+import {
   consumeRuntimeStream,
   formatAgentScan,
   formatDispatchRecord,
@@ -76,7 +81,12 @@ export type MessageHandlerRuntime = Pick<
   Partial<
     Pick<
       RuntimeComponents,
-      "individualService" | "experienceService" | "lifeEngine" | "growthService"
+      | "individualService"
+      | "experienceService"
+      | "lifeEngine"
+      | "growthService"
+      | "relationshipService"
+      | "environmentService"
     >
   >;
 
@@ -90,6 +100,8 @@ export interface HandleMessageOptions {
   readonly sessionId: string | undefined;
   /** 消息来源入口；只写入消息元数据，不改变人格与上下文。 */
   readonly origin?: MessageOrigin;
+  /** 可选：关联的人物档案 ID（用于关系视角与多维关系演进）。 */
+  readonly personId?: string;
   /** 输出出口：CLI 写终端，QQ 写缓冲。 */
   readonly write: (text: string) => void;
   /**
@@ -292,8 +304,22 @@ async function dispatchMessage(
     return sessionId;
   }
 
-  if (line === "/activity" || line.startsWith("/activity ")) {
-    await handleActivityCommand(line, runtime, write);
+  if (
+    line === "/relations" ||
+    line.startsWith("/relations ") ||
+    line === "/social" ||
+    line.startsWith("/social ")
+  ) {
+    await handleRelationsCommand(line, runtime, write);
+    return sessionId;
+  }
+
+  if (
+    line === "/activity" ||
+    line.startsWith("/activity ") ||
+    line === "/env"
+  ) {
+    await handleActivityCommand(line === "/env" ? "/activity world" : line, runtime, write);
     return sessionId;
   }
 
@@ -454,6 +480,7 @@ async function dispatchMessage(
       ...(sessionId ? { sessionId } : {}),
       content: line,
       ...(options.origin ? { origin: options.origin } : {}),
+      ...(options.personId ? { personId: options.personId } : {}),
     }),
     (delta) => {
       write(delta);
@@ -1368,6 +1395,199 @@ async function handleGrowthCommand(
   );
 }
 
+/** 处理 /relations（或 /social）：多维人际关系、主动联系许可与停聊管理。 */
+async function handleRelationsCommand(
+  line: string,
+  runtime: MessageHandlerRuntime,
+  write: (text: string) => void,
+): Promise<void> {
+  const service = runtime.relationshipService;
+  if (!service) {
+    write("当前环境未启用人际关系服务。\n");
+    return;
+  }
+
+  const rawRest = line.startsWith("/social")
+    ? line.slice("/social".length).trim()
+    : line.slice("/relations".length).trim();
+  const sep = rawRest.search(/\s/u);
+  const sub = sep < 0 ? rawRest : rawRest.slice(0, sep);
+  const arg = sep < 0 ? "" : rawRest.slice(sep).trim();
+
+  if (!sub || sub === "list") {
+    const [profiles, settings] = await Promise.all([
+      service.listProfiles(),
+      service.getSettings(),
+    ]);
+    const lines = [
+      `社交总开关：${settings.enabled ? "开启" : "关闭"}；免打扰：${settings.defaultDnd.enabled ? `${settings.defaultDnd.startHour}:00–${settings.defaultDnd.endHour}:00` : "关闭"}；全局每日上限：${settings.globalMaxProactivePerDay} 条`,
+    ];
+    if (profiles.length === 0) {
+      lines.push("还没有任何人物档案。用 /relations add <名称> [--qq <openid>] 新增。");
+    } else {
+      for (const p of profiles) {
+        const consent =
+          p.proactiveConsent === "granted"
+            ? "已同意"
+            : p.proactiveConsent === "revoked"
+              ? "已撤回"
+              : "未开启";
+        const stop = p.stopChat.active ? " · 停聊中" : "";
+        const ids = p.identities.map((i) => `${i.channel}:${i.externalId}`).join(", ") || "未绑定";
+        lines.push(
+          `- [${p.id}] ${p.displayName}（${p.role === "owner" ? "绑定人" : "联系人"} · ${consent}${stop}）｜${ids}｜熟悉 ${p.metrics.familiarity.toFixed(2)} 信任 ${p.metrics.trust.toFixed(2)}`,
+        );
+      }
+    }
+    write(`${lines.join("\n")}\n`);
+    return;
+  }
+
+  if (sub === "show") {
+    if (!arg) throw new Error("用法：/relations show <personId>");
+    const detail = await service.getPersonDetail(arg, { interactionLimit: 10 });
+    if (!detail) throw new Error(`找不到人物档案：${arg}`);
+    const p = detail.person;
+    const lines = [
+      `人物：${p.displayName}（${p.id}，${p.role === "owner" ? "绑定人" : "联系人"}）`,
+      `关系：${summarizeRelationshipMetrics(p.metrics)}`,
+      `主动联系许可：${p.proactiveConsent}；停聊：${p.stopChat.active ? "生效中" : "否"}；AI 身份披露：${p.aiIdentityDisclosed ? "已披露" : "未披露"}`,
+      `外部身份：${p.identities.map((i) => `${i.channel}:${i.externalId}`).join("、") || "无"}`,
+      `共同话题：${p.sharedTopics.join("、") || "无"}`,
+      `互动边界：${p.boundaries.join("；") || "无"}`,
+      `今日主动联系：${p.outreachStats.sentToday}/${p.frequencyLimit.maxProactivePerDay}；累计互动：${p.outreachStats.totalInteractions}`,
+    ];
+    if (detail.possibleDuplicateNickname) {
+      lines.push("提示：存在同名人物档案，已严格按独立 ID 隔离。");
+    }
+    write(`${lines.join("\n")}\n`);
+    return;
+  }
+
+  if (sub === "add") {
+    const qqMatch = /\s--qq\s+(\S+)/u.exec(` ${arg}`);
+    const qqOpenid = qqMatch?.[1];
+    const displayName = arg.replace(/\s*--qq\s+\S+/u, "").trim();
+    if (!displayName) throw new Error("用法：/relations add <名称> [--qq <openid>]");
+    const result = await service.createPerson({
+      displayName,
+      ...(qqOpenid ? { qqOpenid } : {}),
+      role: "contact",
+      consentSource: "cli",
+    });
+    write(
+      `已创建独立人物档案：${result.person.displayName}（${result.person.id}）${result.possibleDuplicateNickname ? "，注意存在同名档案，已独立隔离。" : "。"}\n`,
+    );
+    return;
+  }
+
+  if (sub === "consent") {
+    const parts = arg.split(/\s+/u).filter(Boolean);
+    const id = parts[0];
+    const action = parts[1];
+    if (!id || (action !== "grant" && action !== "revoke" && action !== "deny")) {
+      throw new Error("用法：/relations consent <personId> <grant|revoke|deny>");
+    }
+    const status =
+      action === "grant" ? "granted" : action === "revoke" ? "revoked" : "denied";
+    const updated = await service.setConsent(id, status, { source: "cli" });
+    write(`已更新 ${updated.displayName} 的主动联系许可为：${status}。\n`);
+    return;
+  }
+
+  if (sub === "stop") {
+    const parts = arg.split(/\s+/u).filter(Boolean);
+    const id = parts[0];
+    const mode = parts[1];
+    const reason = parts.slice(2).join(" ").trim() || undefined;
+    if (!id || (mode !== "on" && mode !== "off" && mode !== "24h")) {
+      throw new Error("用法：/relations stop <personId> <on|off|24h> [原因]");
+    }
+    const updated = await service.setStopChat(
+      id,
+      mode !== "off",
+      mode === "24h"
+        ? { durationMs: 24 * 3_600_000, ...(reason ? { reason } : {}) }
+        : reason
+          ? { reason }
+          : {},
+    );
+    write(
+      updated.stopChat.active
+        ? `已开启 ${updated.displayName} 的停聊保护。\n`
+        : `已解除 ${updated.displayName} 的停聊状态。\n`,
+    );
+    return;
+  }
+
+  if (sub === "boundary") {
+    const firstSep = arg.search(/\s/u);
+    if (firstSep < 0) {
+      throw new Error("用法：/relations boundary <personId> <边界内容>");
+    }
+    const id = arg.slice(0, firstSep);
+    const text = arg.slice(firstSep).trim();
+    const existing = await service.getProfile(id);
+    if (!existing) throw new Error(`找不到人物档案：${id}`);
+    const updated = await service.updatePerson(id, {
+      boundaries: [...existing.boundaries, text],
+    });
+    write(`已为 ${updated.displayName} 记录互动边界。\n`);
+    return;
+  }
+
+  if (sub === "outreach") {
+    const firstSep = arg.search(/\s/u);
+    if (firstSep < 0) {
+      throw new Error("用法：/relations outreach <personId> <消息内容>");
+    }
+    const id = arg.slice(0, firstSep);
+    const text = arg.slice(firstSep).trim();
+    const result = await service.sendProactiveOutreach({
+      personId: id,
+      text,
+      manual: true,
+    });
+    if (!result.sent) {
+      write(`未发送：${result.blockedReason ?? result.reasonCode ?? "不满足发送条件"}\n`);
+      return;
+    }
+    write(`已发送（${result.channel}）：${result.text}\n`);
+    return;
+  }
+
+  if (sub === "audit") {
+    const limit = arg ? Number.parseInt(arg, 10) : 15;
+    const records = await service.listAudits({
+      limit: Number.isInteger(limit) && limit > 0 ? limit : 15,
+    });
+    if (records.length === 0) {
+      write("还没有人际与社交审计记录。\n");
+      return;
+    }
+    write(
+      records.map((r) => `- ${r.at} [${r.kind}] ${r.summary}`).join("\n") + "\n",
+    );
+    return;
+  }
+
+  if (sub === "metrics") {
+    if (!arg) throw new Error("用法：/relations metrics <personId>");
+    const person = await service.getProfile(arg);
+    if (!person) throw new Error(`找不到人物档案：${arg}`);
+    write(
+      RELATIONSHIP_METRIC_KEYS.map(
+        (key) => `${RELATIONSHIP_METRIC_LABELS[key]}：${person.metrics[key].toFixed(2)}`,
+      ).join("\n") + "\n",
+    );
+    return;
+  }
+
+  throw new Error(
+    "用法：/relations [list|show|add|consent|stop|boundary|outreach|audit|metrics]",
+  );
+}
+
 /** 将毫秒时长格式化为紧凑中文。 */
 function formatIndividualDuration(ms: number): string {
   const safeMs = Math.max(0, Math.floor(ms));
@@ -1397,6 +1617,24 @@ async function handleActivityCommand(
   if (rest === "remember") {
     await runtime.activityContext.syncDailyMemory();
     write("已尝试把今天的活动写入长期记忆（没有采集数据时不会写入）。\n");
+    return;
+  }
+
+  if (rest === "world") {
+    if (!runtime.environmentService) {
+      write("当前环境未启用环境感知服务。\n");
+      return;
+    }
+    const snap = await runtime.environmentService.observe({ forceRefresh: true });
+    const lines = [
+      `环境感知（${snap.timezone} · ${snap.dayPart}）`,
+      `采集状态：${snap.collector.available ? (snap.collector.running ? (snap.collector.paused ? "已暂停" : "运行中") : "未运行") : "不可用"}（今日 ${snap.collector.todayTotal} 条）`,
+      `【用户本机活动（归属用户，绝不记入自身经历）】状态：${snap.ownerActivity.presence}，主类别：${snap.ownerActivity.primaryCategory}${snap.ownerActivity.mediaActive ? "，含音视频活动" : ""}`,
+      snap.ownerActivity.digest ? `  摘要：${snap.ownerActivity.digest}` : "  摘要：当前没有可靠活动观测（保持未知）。",
+      `【Kotana 自身活动（归属自己）】注意力：${snap.selfActivity.attentionFocus}，最近完成 ${snap.selfActivity.recentCompletedCount} 项`,
+      `主客体隔离统计：拦截污染 ${snap.isolationStats.preventedSelfContaminations} 次，因专注暂缓轻分享 ${snap.isolationStats.deferredSharesDueToFocus} 次`,
+    ];
+    write(`${lines.join("\n")}\n`);
     return;
   }
 
@@ -1436,6 +1674,11 @@ async function handleProactiveCommand(
   }
 
   if (rest === "on" || rest === "off") {
+    if (rest === "on") {
+      await runtime.relationshipService
+        ?.grantOwnerConsentIfDenied("cli")
+        .catch(() => undefined);
+    }
     const status = await runtime.proactiveService.configure({
       enabled: rest === "on",
     });
@@ -1844,6 +2087,68 @@ export function createChannelMessageHandler(
         ?.recordActivity(origin)
         .catch(() => undefined);
     }
+
+    let ownerPersonId: string | undefined;
+    // QQ 入站发送者识别、停聊/恢复意图响应与外部联系人隔离对话。
+    const sender = _context.sender;
+    if (
+      origin === "qq" &&
+      sender !== undefined &&
+      runtime.relationshipService !== undefined
+    ) {
+      const evidenceId = `qq:${sender.externalId}:${Date.now()}`;
+      const isOwner = await isOwnerQqSender(runtime, sender.externalId);
+      const resolved = await runtime.relationshipService
+        .resolveInboundSender({
+          channel: "qq",
+          externalId: sender.externalId,
+          ...(sender.displayName === undefined
+            ? {}
+            : { displayName: sender.displayName }),
+          isOwner,
+        })
+        .catch(() => null);
+
+      if (resolved !== null) {
+        const guard = await runtime.relationshipService
+          .handleInboundTextGuard(resolved.person.id, text, evidenceId)
+          .catch(() => ({ intercepted: false as const }));
+        if (guard.intercepted) {
+          return guard.reply;
+        }
+
+        if (resolved.person.role === "contact") {
+          const trimmed = text.trim();
+          if (trimmed.startsWith("/")) {
+            return "我是本地运行的 AI，外部私聊目前只支持日常交流，不支持执行系统命令。";
+          }
+          const contactSessionId = `person-chat:${resolved.person.id}`;
+          let contactSession = await runtime.sessionService
+            .get(contactSessionId)
+            .catch(() => null);
+          if (!contactSession) {
+            contactSession = await runtime.sessionService.create({
+              id: contactSessionId,
+              title: `社交：${resolved.person.displayName}`,
+              kind: "companion",
+            });
+          }
+          const runResult = await runtime.runtimeService.run({
+            sessionId: contactSession.id,
+            content: trimmed,
+            origin: "qq",
+            personId: resolved.person.id,
+          });
+          const guardedOutbound = await runtime.relationshipService.guardOutboundText(
+            resolved.person.id,
+            runResult.response.content,
+          );
+          return guardedOutbound.text.trim();
+        }
+        ownerPersonId = resolved.person.id;
+      }
+    }
+
     const active = await runtime.sessionService.getActive();
     const chunks: string[] = [];
     lastDispatch = null;
@@ -1855,6 +2160,7 @@ export function createChannelMessageHandler(
         runtime,
         sessionId: active.id,
         origin,
+        ...(ownerPersonId === undefined ? {} : { personId: ownerPersonId }),
         write: (chunk) => chunks.push(chunk),
         ...(options.onStream === undefined
           ? {}
@@ -1957,6 +2263,31 @@ async function activeMemorySignatures(
       `${memory.type}|${memory.updatedAt}|${memory.content}`,
     ]),
   );
+}
+
+/** 判断 QQ 入站发送者是否属于绑定人（未登记外部联系人前默认按绑定人处理以保持旧行为兼容）。 */
+async function isOwnerQqSender(
+  runtime: MessageHandlerRuntime,
+  externalId: string,
+): Promise<boolean> {
+  const profiles = await runtime.relationshipService?.listProfiles().catch(() => []);
+  if (!profiles || profiles.length === 0) {
+    return true;
+  }
+  const exact = profiles.find((person) =>
+    person.identities.some(
+      (id) => id.channel === "qq" && id.externalId === externalId,
+    ),
+  );
+  if (exact) {
+    return exact.role === "owner";
+  }
+  const owner = profiles.find((person) => person.role === "owner");
+  if (!owner) {
+    return true;
+  }
+  const ownerHasQq = owner.identities.some((id) => id.channel === "qq");
+  return !ownerHasQq;
 }
 
 /** 只返回本轮新增或覆盖、且来源是值班台的记忆，避免把并发写入算进来。 */

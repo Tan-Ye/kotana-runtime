@@ -17,6 +17,14 @@ export type ChannelRouterLog = (
   meta?: Record<string, unknown>,
 ) => void;
 
+/** 入站消息发送方信息（透传给上层做独立人物识别与隔离）。 */
+export interface ChannelSenderInfo {
+  readonly channel: string;
+  readonly externalId: string;
+  readonly displayName?: string;
+  readonly scope: "c2c" | "group";
+}
+
 /** 单条消息处理时可用的渠道能力。 */
 export interface ChannelMessageContext {
   /**
@@ -29,6 +37,8 @@ export interface ChannelMessageContext {
   readonly requestApproval?: (
     prompt: ApprovalPrompt | string,
   ) => Promise<boolean>;
+  /** 入站消息发送方元数据（可选，向后兼容）。 */
+  readonly sender?: ChannelSenderInfo;
 }
 
 /** 渠道路由选项。 */
@@ -172,6 +182,14 @@ export class ChannelRouter {
         await this.options.handleMessage(text, {
           requestApproval: (question) =>
             this.requestApproval(message.senderId, question),
+          sender: {
+            channel: this.options.channel.name,
+            externalId: message.senderId,
+            ...(message.senderName === undefined
+              ? {}
+              : { displayName: message.senderName }),
+            scope: message.scope,
+          },
         })
       ).trim();
 

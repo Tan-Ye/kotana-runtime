@@ -47,6 +47,8 @@ export interface QqToolClient {
   describe(): Promise<QqToolStatus>;
   /** 发送一条回复。 */
   send(message: OutboundChatMessage): Promise<void>;
+  /** 运行时同步额外允许的 QQ 私聊白名单 openid 列表。 */
+  setAllowedOpenids?(openids: readonly string[]): Promise<void>;
   /** 主动推送给绑定人。 */
   sendOwner(text: string): Promise<void>;
   /** 停止工具进程。 */
@@ -137,6 +139,13 @@ export class QqChannelProcess implements ChatChannel {
   /** 主动推送给绑定人。 */
   sendOwner(text: string): Promise<void> {
     return this.client.sendOwner(text);
+  }
+
+  /** 运行时同步额外允许的 QQ 私聊白名单 openid 列表（绑定人始终保留）。 */
+  async setAllowedOpenids(openids: readonly string[]): Promise<void> {
+    if (this.client.setAllowedOpenids) {
+      await this.client.setAllowedOpenids(openids);
+    }
   }
 
   /** 停止工具进程，CLI 退出时调用。 */
@@ -289,6 +298,10 @@ class StdioQqToolClient implements QqToolClient {
 
   async sendOwner(text: string): Promise<void> {
     await this.request("sendOwner", { text }, 60_000);
+  }
+
+  async setAllowedOpenids(openids: readonly string[]): Promise<void> {
+    await this.request("setAllowedOpenids", { openids: [...openids] }, 5_000);
   }
 
   async dispose(): Promise<void> {

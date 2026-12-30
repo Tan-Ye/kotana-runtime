@@ -340,7 +340,31 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       return null;
     });
 
+    const syncQqAllowlist = async (): Promise<void> => {
+      const openids = await runtime.relationshipService.listAllowedQqOpenids();
+      await qq.setAllowedOpenids(openids).catch(() => undefined);
+    };
+    runtime.relationshipService.registerChannelSender("qq", async (msg) => {
+      await qq.send({
+        channel: "qq",
+        scope: "c2c",
+        targetId: msg.externalId,
+        text: msg.text,
+      });
+    });
+    runtime.relationshipService.setAllowedQqOpenidsListener((openids) => {
+      void qq.setAllowedOpenids(openids).catch(() => undefined);
+    });
+
     if (qqReady?.bound) {
+      await runtime.relationshipService
+        .ensureOwnerProfile(
+          qqReady.allowOpenid === undefined
+            ? {}
+            : { qqOpenid: qqReady.allowOpenid },
+        )
+        .catch(() => undefined);
+      await syncQqAllowlist();
       output.write("QQ 已绑定，正在连接（提醒和日报队列会自动推到这个私聊）……\n");
       await startQqRouter()
         .then(() => output.write(`QQ 通道已连接：${qq.status().state}\n`))

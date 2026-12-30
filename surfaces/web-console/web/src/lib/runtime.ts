@@ -22,6 +22,22 @@ import type {
   ExecutionControlView,
   ExperiencePrivacy,
   FactLogId,
+  EnvironmentSettingsView,
+  SubjectIsolationAuditRecordView,
+  UpdateEnvironmentSettingsInputView,
+  WorldStateSnapshotView,
+  CreatePersonInputView,
+  CreatePersonResultView,
+  ExternalChannel,
+  PersonDetailSnapshotView,
+  PersonProfileView,
+  ProactiveConsentStatus,
+  ProactiveOutreachPreviewView,
+  ProactiveOutreachSendResultView,
+  RelationshipAuditRecordView,
+  SocialSettingsView,
+  UpdatePersonInputView,
+  UpdateSocialSettingsInputView,
   GrowthAuditRecordView,
   GrowthGoalCreateInput,
   GrowthReflectionRunOptions,
@@ -234,6 +250,57 @@ export interface RuntimeBridge {
   advanceGrowthWork(
     input: GrowthWorkAdvanceInput,
   ): Promise<GrowthWorkAdvanceResultView>;
+  listRelations(): Promise<readonly PersonProfileView[]>;
+  getRelationDetail(
+    personId: string,
+    interactionLimit?: number,
+  ): Promise<PersonDetailSnapshotView>;
+  getRelationsSettings(): Promise<SocialSettingsView>;
+  updateRelationsSettings(
+    patch: UpdateSocialSettingsInputView,
+  ): Promise<SocialSettingsView>;
+  listRelationsAudits(options?: {
+    readonly personId?: string;
+    readonly limit?: number;
+  }): Promise<readonly RelationshipAuditRecordView[]>;
+  createRelationPerson(
+    input: CreatePersonInputView,
+  ): Promise<CreatePersonResultView>;
+  updateRelationPerson(
+    input: UpdatePersonInputView,
+  ): Promise<PersonProfileView>;
+  setRelationConsent(
+    personId: string,
+    consent: ProactiveConsentStatus,
+    note?: string,
+  ): Promise<PersonProfileView>;
+  setRelationStopChat(
+    personId: string,
+    active: boolean,
+    options?: { readonly durationMs?: number | null; readonly reason?: string },
+  ): Promise<PersonProfileView>;
+  bindRelationIdentity(
+    personId: string,
+    channel: ExternalChannel,
+    externalId: string,
+  ): Promise<PersonProfileView>;
+  previewRelationOutreach(
+    personId: string,
+    text: string,
+  ): Promise<ProactiveOutreachPreviewView>;
+  sendRelationOutreach(
+    personId: string,
+    text: string,
+  ): Promise<ProactiveOutreachSendResultView>;
+  getEnvironment(): Promise<WorldStateSnapshotView>;
+  refreshEnvironment(): Promise<WorldStateSnapshotView>;
+  updateEnvironmentSettings(
+    patch: UpdateEnvironmentSettingsInputView,
+  ): Promise<EnvironmentSettingsView>;
+  listEnvironmentAudits(options?: {
+    readonly limit?: number;
+    readonly since?: string;
+  }): Promise<readonly SubjectIsolationAuditRecordView[]>;
   /** 读取人格。 */
   getPersona(): Promise<Persona>;
   /** 修改人格并立即持久化。 */
@@ -394,6 +461,29 @@ export function createRuntimeBridge(customInvoke?: TauriInvoke): RuntimeBridge {
       transport.runGrowthReflection(period, options),
     createGrowthGoal: (input) => transport.createGrowthGoal(input),
     advanceGrowthWork: (input) => transport.advanceGrowthWork(input),
+    listRelations: () => transport.listRelations(),
+    getRelationDetail: (personId, interactionLimit) =>
+      transport.getRelationDetail(personId, interactionLimit),
+    getRelationsSettings: () => transport.getRelationsSettings(),
+    updateRelationsSettings: (patch) => transport.updateRelationsSettings(patch),
+    listRelationsAudits: (options) => transport.listRelationsAudits(options),
+    createRelationPerson: (input) => transport.createRelationPerson(input),
+    updateRelationPerson: (input) => transport.updateRelationPerson(input),
+    setRelationConsent: (personId, consent, note) =>
+      transport.setRelationConsent(personId, consent, note),
+    setRelationStopChat: (personId, active, options) =>
+      transport.setRelationStopChat(personId, active, options),
+    bindRelationIdentity: (personId, channel, externalId) =>
+      transport.bindRelationIdentity(personId, channel, externalId),
+    previewRelationOutreach: (personId, text) =>
+      transport.previewRelationOutreach(personId, text),
+    sendRelationOutreach: (personId, text) =>
+      transport.sendRelationOutreach(personId, text),
+    getEnvironment: () => transport.getEnvironment(),
+    refreshEnvironment: () => transport.refreshEnvironment(),
+    updateEnvironmentSettings: (patch) =>
+      transport.updateEnvironmentSettings(patch),
+    listEnvironmentAudits: (options) => transport.listEnvironmentAudits(options),
     getPersona: () => transport.getPersona(),
     updatePersona: (input) => transport.updatePersona(input),
     resetPersona: () => transport.resetPersona(),

@@ -23,7 +23,13 @@ export type ViewName =
 export type LifeDailyTab = "overview" | "home" | "works";
 
 /** 开发者生命观测一级页下的二级页签。 */
-export type ObserverTab = "vitals" | "individual" | "experience" | "growth";
+export type ObserverTab =
+  | "vitals"
+  | "individual"
+  | "experience"
+  | "growth"
+  | "relations"
+  | "environment";
 
 /** 自动化一级页下的二级页签。 */
 export type AutomationTab = "watch" | "agents";
@@ -131,6 +137,8 @@ const OBSERVER_TABS: readonly SubTab[] = [
   { value: "individual", label: "个体与人格" },
   { value: "experience", label: "经历与冲突" },
   { value: "growth", label: "成长与反思" },
+  { value: "relations", label: "人际与社交" },
+  { value: "environment", label: "环境感知" },
 ];
 
 const AUTOMATION_TABS: readonly SubTab[] = [

@@ -58,6 +58,8 @@ export async function runServer(options) {
 
   /** @type {import("./credentials.js").QqCredentials | null} */
   let credentials = await readQqCredentials(dataDir);
+  /** @type {string[]} */
+  let extraAllowedOpenids = [];
   /** @type {QqChannelLike | null} */
   let channel = null;
   /** @type {{ stop: () => void } | null} */
@@ -97,6 +99,9 @@ export async function runServer(options) {
       ...(credentials.allowOpenid === undefined
         ? {}
         : { allowOpenid: credentials.allowOpenid }),
+      ...(extraAllowedOpenids.length === 0
+        ? {}
+        : { allowOpenids: [...extraAllowedOpenids] }),
       log: (level, message, meta) =>
         sendEvent("log", {
           level,
@@ -229,6 +234,24 @@ export async function runServer(options) {
     async stop() {
       await stopChannel();
       return { state: "idle" };
+    },
+
+    setAllowedOpenids(params) {
+      const raw =
+        typeof params === "object" && params !== null && Array.isArray(params.openids)
+          ? params.openids
+          : [];
+      const unique = [];
+      const seen = new Set();
+      for (const item of raw) {
+        if (typeof item === "string" && item.trim() && !seen.has(item.trim())) {
+          seen.add(item.trim());
+          unique.push(item.trim());
+        }
+      }
+      extraAllowedOpenids = unique;
+      channel?.setAllowedOpenids?.(extraAllowedOpenids);
+      return { allowOpenids: [...extraAllowedOpenids] };
     },
 
     async send(params) {

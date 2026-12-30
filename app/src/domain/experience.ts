@@ -1,4 +1,5 @@
 import type { Memory, MemorySource, MemoryType, TopicConflictResolution } from "persistent-memory";
+import { isOwnerDesktopActivityText } from "./environment.js";
 
 /** ExperienceMetadata 当前结构版本号。 */
 export const EXPERIENCE_SCHEMA_VERSION = 1 as const;
@@ -369,10 +370,30 @@ export function guardExperienceWrite(
   const occurredAt = normalizeTimestampOrNow(input.occurredAt);
 
   // --- 主体隔离 ---
-  if (input.channelSource === "collector" && subjectType === "self") {
+  const hasEnvOrCollectorEvidence = evidenceIds.some(
+    (id) => id.startsWith("collector:") || id.startsWith("env:"),
+  );
+  const hasSelfLifeEvidence = evidenceIds.some((id) => id.startsWith("life:"));
+
+  if (
+    (input.channelSource === "collector" || hasEnvOrCollectorEvidence) &&
+    subjectType === "self"
+  ) {
     subjectType = "owner";
     subjectId = "owner";
-    reasons.push("采集器活动归属于用户，已从 self 修正为 owner");
+    reasons.push("环境与桌面采集证据归属用户活动，已从 self 隔离为 owner");
+  }
+
+  if (
+    !isBirthRecord &&
+    subjectType === "self" &&
+    source === "observed" &&
+    !hasSelfLifeEvidence &&
+    isOwnerDesktopActivityText(text)
+  ) {
+    subjectType = "owner";
+    subjectId = "owner";
+    reasons.push("桌面或音视频消费活动归属于用户，已从 self 隔离为 owner");
   }
 
   if (

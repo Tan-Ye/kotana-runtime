@@ -7,6 +7,7 @@ export type CompanionPresenceErrorCode =
   | "DUPLICATE_CHANNEL"
   | "EMPTY_MESSAGE"
   | "ALREADY_FIRING"
+  | "BLOCKED_BY_GUARD"
   | "ALL_CHANNELS_FAILED"
   | "INVALID_CONFIG"
   | "STORAGE_CORRUPTED";

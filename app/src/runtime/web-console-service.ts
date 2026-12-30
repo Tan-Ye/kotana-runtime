@@ -479,10 +479,278 @@ export function createWebConsoleService(
         return runtime.proactiveService.status();
       case "proactive.update": {
         const object = readObject(payload);
+        if (object.enabled === true) {
+          await runtime.relationshipService
+            ?.grantOwnerConsentIfDenied("console")
+            .catch(() => undefined);
+        }
         return runtime.proactiveService.configure({
           ...(typeof object.enabled === "boolean" ? { enabled: object.enabled } : {}),
           ...(typeof object.intervalMinutes === "number"
             ? { intervalMinutes: object.intervalMinutes }
+            : {}),
+        });
+      }
+      case "relations.list":
+        return runtime.relationshipService.listProfiles();
+      case "relations.get": {
+        const object = readObject(payload);
+        const detail = await runtime.relationshipService.getPersonDetail(
+          readString(object, "personId"),
+          {
+            ...(typeof object.interactionLimit === "number"
+              ? { interactionLimit: object.interactionLimit }
+              : {}),
+          },
+        );
+        if (!detail) {
+          throw new Error("找不到指定人物档案");
+        }
+        return detail;
+      }
+      case "relations.settings.get":
+        return runtime.relationshipService.getSettings();
+      case "relations.settings.update": {
+        const object = readObject(payload);
+        return runtime.relationshipService.updateSettings({
+          ...(typeof object.enabled === "boolean"
+            ? { enabled: object.enabled }
+            : {}),
+          ...(typeof object.allowExternalQqContacts === "boolean"
+            ? { allowExternalQqContacts: object.allowExternalQqContacts }
+            : {}),
+          ...(isPlainObject(object.defaultDnd)
+            ? {
+                defaultDnd: {
+                  enabled: Boolean(object.defaultDnd.enabled),
+                  startHour: Number(object.defaultDnd.startHour),
+                  endHour: Number(object.defaultDnd.endHour),
+                },
+              }
+            : {}),
+          ...(typeof object.globalMaxProactivePerDay === "number"
+            ? { globalMaxProactivePerDay: object.globalMaxProactivePerDay }
+            : {}),
+          ...(typeof object.defaultPersonMaxProactivePerDay === "number"
+            ? {
+                defaultPersonMaxProactivePerDay:
+                  object.defaultPersonMaxProactivePerDay,
+              }
+            : {}),
+          ...(typeof object.defaultCooldownMs === "number"
+            ? { defaultCooldownMs: object.defaultCooldownMs }
+            : {}),
+          ...(typeof object.aiDisclosureIntervalDays === "number"
+            ? { aiDisclosureIntervalDays: object.aiDisclosureIntervalDays }
+            : {}),
+        });
+      }
+      case "relations.audit.list": {
+        const object = readObject(payload);
+        return runtime.relationshipService.listAudits({
+          ...(typeof object.personId === "string" && object.personId.trim()
+            ? { personId: object.personId.trim() }
+            : {}),
+          ...(typeof object.since === "string" && object.since.trim()
+            ? { since: object.since.trim() }
+            : {}),
+          ...(typeof object.limit === "number" ? { limit: object.limit } : {}),
+        });
+      }
+      case "relations.person.create": {
+        const object = readObject(payload);
+        const role =
+          object.role === "owner" || object.role === "contact"
+            ? object.role
+            : "contact";
+        const consent =
+          object.proactiveConsent === "granted" ||
+          object.proactiveConsent === "revoked" ||
+          object.proactiveConsent === "denied"
+            ? object.proactiveConsent
+            : "denied";
+        return runtime.relationshipService.createPerson({
+          displayName: readString(object, "displayName"),
+          role,
+          ...(typeof object.note === "string" ? { note: object.note } : {}),
+          ...(typeof object.qqOpenid === "string" && object.qqOpenid.trim()
+            ? { qqOpenid: object.qqOpenid.trim() }
+            : {}),
+          ...(Array.isArray(object.sharedTopics)
+            ? {
+                sharedTopics: object.sharedTopics.filter(
+                  (item): item is string => typeof item === "string",
+                ),
+              }
+            : {}),
+          ...(Array.isArray(object.boundaries)
+            ? {
+                boundaries: object.boundaries.filter(
+                  (item): item is string => typeof item === "string",
+                ),
+              }
+            : {}),
+          proactiveConsent: consent,
+          consentSource: "console",
+        });
+      }
+      case "relations.person.update": {
+        const object = readObject(payload);
+        return runtime.relationshipService.updatePerson(
+          readString(object, "personId"),
+          {
+            ...(typeof object.displayName === "string"
+              ? { displayName: object.displayName }
+              : {}),
+            ...(typeof object.note === "string" ? { note: object.note } : {}),
+            ...(Array.isArray(object.sharedTopics)
+              ? {
+                  sharedTopics: object.sharedTopics.filter(
+                    (item): item is string => typeof item === "string",
+                  ),
+                }
+              : {}),
+            ...(Array.isArray(object.boundaries)
+              ? {
+                  boundaries: object.boundaries.filter(
+                    (item): item is string => typeof item === "string",
+                  ),
+                }
+              : {}),
+            ...(isPlainObject(object.dnd)
+              ? {
+                  dnd: {
+                    enabled: Boolean(object.dnd.enabled),
+                    startHour: Number(object.dnd.startHour),
+                    endHour: Number(object.dnd.endHour),
+                  },
+                }
+              : {}),
+            ...(isPlainObject(object.frequencyLimit)
+              ? {
+                  frequencyLimit: {
+                    maxProactivePerDay: Number(
+                      object.frequencyLimit.maxProactivePerDay,
+                    ),
+                    minCooldownMs: Number(object.frequencyLimit.minCooldownMs),
+                  },
+                }
+              : {}),
+          },
+        );
+      }
+      case "relations.consent.set": {
+        const object = readObject(payload);
+        const consent = readString(object, "consent");
+        if (consent !== "denied" && consent !== "granted" && consent !== "revoked") {
+          throw new Error("consent 必须是 denied、granted 或 revoked");
+        }
+        return runtime.relationshipService.setConsent(
+          readString(object, "personId"),
+          consent,
+          {
+            source: "console",
+            ...(typeof object.note === "string" ? { note: object.note } : {}),
+          },
+        );
+      }
+      case "relations.stopChat.set": {
+        const object = readObject(payload);
+        return runtime.relationshipService.setStopChat(
+          readString(object, "personId"),
+          readBoolean(object.active, "active"),
+          {
+            ...(typeof object.durationMs === "number"
+              ? { durationMs: object.durationMs }
+              : object.durationMs === null
+                ? { durationMs: null }
+                : {}),
+            ...(typeof object.reason === "string" ? { reason: object.reason } : {}),
+          },
+        );
+      }
+      case "relations.identity.bind": {
+        const object = readObject(payload);
+        const channel = readString(object, "channel");
+        if (
+          channel !== "qq" &&
+          channel !== "cli" &&
+          channel !== "web" &&
+          channel !== "local"
+        ) {
+          throw new Error("channel 必须是 qq、cli、web 或 local");
+        }
+        return runtime.relationshipService.bindIdentity(
+          readString(object, "personId"),
+          {
+            channel,
+            externalId: readString(object, "externalId"),
+            verified: typeof object.verified === "boolean" ? object.verified : true,
+          },
+        );
+      }
+      case "relations.outreach.preview": {
+        const object = readObject(payload);
+        return runtime.relationshipService.previewProactiveOutreach(
+          readString(object, "personId"),
+          readString(object, "text"),
+          {
+            ...(typeof object.manual === "boolean"
+              ? { manual: object.manual }
+              : {}),
+          },
+        );
+      }
+      case "relations.outreach.send": {
+        const object = readObject(payload);
+        const channel =
+          object.channel === "qq" ||
+          object.channel === "cli" ||
+          object.channel === "web" ||
+          object.channel === "local"
+            ? object.channel
+            : undefined;
+        return runtime.relationshipService.sendProactiveOutreach({
+          personId: readString(object, "personId"),
+          text: readString(object, "text"),
+          ...(channel ? { channel } : {}),
+          ...(typeof object.manual === "boolean"
+            ? { manual: object.manual }
+            : {}),
+        });
+      }
+      case "environment.get":
+        return runtime.environmentService.observe();
+      case "environment.refresh":
+        return runtime.environmentService.observe({ forceRefresh: true });
+      case "environment.settings.get":
+        return runtime.environmentService.getSettings();
+      case "environment.settings.update": {
+        const object = readObject(payload);
+        return runtime.environmentService.updateSettings({
+          ...(typeof object.enabled === "boolean"
+            ? { enabled: object.enabled }
+            : {}),
+          ...(typeof object.injectToPrompt === "boolean"
+            ? { injectToPrompt: object.injectToPrompt }
+            : {}),
+          ...(typeof object.suppressLightShareWhenOwnerFocused === "boolean"
+            ? {
+                suppressLightShareWhenOwnerFocused:
+                  object.suppressLightShareWhenOwnerFocused,
+              }
+            : {}),
+          ...(typeof object.focusThresholdMs === "number"
+            ? { focusThresholdMs: object.focusThresholdMs }
+            : {}),
+        });
+      }
+      case "environment.audit.list": {
+        const object = readObject(payload);
+        return runtime.environmentService.listAudits({
+          ...(typeof object.limit === "number" ? { limit: object.limit } : {}),
+          ...(typeof object.since === "string" && object.since.trim()
+            ? { since: object.since.trim() }
             : {}),
         });
       }
@@ -1059,4 +1327,9 @@ function readObject(value: unknown): Record<string, any> {
     throw new Error("请求 payload 必须是对象");
   }
   return value as Record<string, any>;
+}
+
+/** 判断未知值是否为普通对象。 */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

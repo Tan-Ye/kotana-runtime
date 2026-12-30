@@ -1948,3 +1948,315 @@ export interface GrowthWorkAdvanceResultView {
   readonly work: PersonalWorkView;
   readonly skippedReason?: string;
 }
+
+/** Stage 5.3：人物角色。 */
+export type PersonRole = "owner" | "contact";
+
+/** Stage 5.3：外部渠道标识。 */
+export type ExternalChannel = "qq" | "cli" | "web" | "local";
+
+/** Stage 5.3：外部身份绑定视图。 */
+export interface ExternalIdentityView {
+  readonly channel: ExternalChannel;
+  readonly externalId: string;
+  readonly boundAt: string;
+  readonly verified: boolean;
+}
+
+/** Stage 5.3：8 维关系指标键名。 */
+export type RelationshipMetricKey =
+  | "familiarity"
+  | "trust"
+  | "respect"
+  | "closeness"
+  | "comfort"
+  | "sharedInterest"
+  | "collaboration"
+  | "boundaryClarity";
+
+/** Stage 5.3：8 维关系指标集合。 */
+export type RelationshipMetricsView = Readonly<
+  Record<RelationshipMetricKey, number>
+>;
+
+/** Stage 5.3：主动联系许可状态。 */
+export type ProactiveConsentStatus = "denied" | "granted" | "revoked";
+
+/** Stage 5.3：免打扰时段。 */
+export interface DndWindowView {
+  readonly enabled: boolean;
+  readonly startHour: number;
+  readonly endHour: number;
+}
+
+/** Stage 5.3：频次限制。 */
+export interface FrequencyLimitView {
+  readonly maxProactivePerDay: number;
+  readonly minCooldownMs: number;
+}
+
+/** Stage 5.3：停聊状态视图。 */
+export interface StopChatStateView {
+  readonly active: boolean;
+  readonly requestedAt?: string;
+  readonly until?: string | null;
+  readonly reason?: string;
+  readonly triggerText?: string;
+}
+
+/** Stage 5.3：联系频次统计视图。 */
+export interface OutreachStatsView {
+  readonly dayKey: string;
+  readonly sentToday: number;
+  readonly lastProactiveAt: string | null;
+  readonly lastInboundAt: string | null;
+  readonly lastOutboundAt: string | null;
+  readonly totalInteractions: number;
+}
+
+/** Stage 5.3：独立人物档案视图。 */
+export interface PersonProfileView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly role: PersonRole;
+  readonly displayName: string;
+  readonly knownNicknames: readonly string[];
+  readonly note?: string;
+  readonly identities: readonly ExternalIdentityView[];
+  readonly metrics: RelationshipMetricsView;
+  readonly sharedTopics: readonly string[];
+  readonly sharedExperienceIds: readonly string[];
+  readonly boundaries: readonly string[];
+  readonly proactiveConsent: ProactiveConsentStatus;
+  readonly consentUpdatedAt?: string;
+  readonly consentSource?: string;
+  readonly consentNote?: string;
+  readonly aiIdentityDisclosed: boolean;
+  readonly lastDisclosedAt?: string;
+  readonly stopChat: StopChatStateView;
+  readonly dnd: DndWindowView;
+  readonly frequencyLimit: FrequencyLimitView;
+  readonly outreachStats: OutreachStatsView;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** Stage 5.3：全局社交设置视图。 */
+export interface SocialSettingsView {
+  readonly schemaVersion: 1;
+  readonly enabled: boolean;
+  readonly allowExternalQqContacts: boolean;
+  readonly defaultDnd: DndWindowView;
+  readonly globalMaxProactivePerDay: number;
+  readonly defaultPersonMaxProactivePerDay: number;
+  readonly defaultCooldownMs: number;
+  readonly aiDisclosureIntervalDays: number;
+  readonly updatedAt: string;
+}
+
+/** Stage 5.3：单条社交互动记录视图。 */
+export interface SocialInteractionRecordView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly personId: string;
+  readonly channel: ExternalChannel;
+  readonly direction: "inbound" | "outbound" | "proactive";
+  readonly summary: string;
+  readonly evidenceId: string;
+  readonly sessionId?: string;
+  readonly at: string;
+}
+
+/** Stage 5.3：人际与社交审计记录视图。 */
+export interface RelationshipAuditRecordView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly at: string;
+  readonly kind: string;
+  readonly personId?: string;
+  readonly summary: string;
+  readonly evidenceIds: readonly string[];
+  readonly detail?: Readonly<Record<string, unknown>>;
+}
+
+/** Stage 5.3：人物详情快照视图。 */
+export interface PersonDetailSnapshotView {
+  readonly person: PersonProfileView;
+  readonly interactions: readonly SocialInteractionRecordView[];
+  readonly possibleDuplicateNickname: boolean;
+}
+
+/** Stage 5.3：新增独立人物结果视图。 */
+export interface CreatePersonResultView {
+  readonly person: PersonProfileView;
+  readonly possibleDuplicateNickname: boolean;
+}
+
+/** Stage 5.3：新增独立人物输入。 */
+export interface CreatePersonInputView {
+  readonly displayName: string;
+  readonly role?: PersonRole;
+  readonly note?: string;
+  readonly qqOpenid?: string;
+  readonly sharedTopics?: readonly string[];
+  readonly boundaries?: readonly string[];
+  readonly proactiveConsent?: ProactiveConsentStatus;
+}
+
+/** Stage 5.3：更新人物档案输入。 */
+export interface UpdatePersonInputView {
+  readonly personId: string;
+  readonly displayName?: string;
+  readonly note?: string;
+  readonly sharedTopics?: readonly string[];
+  readonly boundaries?: readonly string[];
+  readonly dnd?: DndWindowView;
+  readonly frequencyLimit?: FrequencyLimitView;
+}
+
+/** Stage 5.3：更新全局社交设置输入。 */
+export interface UpdateSocialSettingsInputView {
+  readonly enabled?: boolean;
+  readonly allowExternalQqContacts?: boolean;
+  readonly defaultDnd?: DndWindowView;
+  readonly globalMaxProactivePerDay?: number;
+  readonly defaultPersonMaxProactivePerDay?: number;
+  readonly defaultCooldownMs?: number;
+  readonly aiDisclosureIntervalDays?: number;
+}
+
+/** Stage 5.3：主动联系预览结果。 */
+export interface ProactiveOutreachPreviewView {
+  readonly allowed: boolean;
+  readonly reasonCode?: string;
+  readonly reason?: string;
+  readonly requireAiDisclosure: boolean;
+  readonly finalText?: string;
+  readonly disclosedAi: boolean;
+  readonly targetChannel?: ExternalChannel;
+  readonly targetExternalId?: string;
+}
+
+/** Stage 5.3：主动联系发送结果。 */
+export interface ProactiveOutreachSendResultView {
+  readonly sent: boolean;
+  readonly blockedReason?: string;
+  readonly reasonCode?: string;
+  readonly text?: string;
+  readonly channel?: ExternalChannel;
+  readonly targetId?: string;
+  readonly disclosedAi: boolean;
+}
+
+/** Stage 5.4：用户当前在机状态。 */
+export type UserPresenceState = "focused" | "active" | "idle" | "unknown";
+
+/** Stage 5.4：用户活动分类。 */
+export type UserActivityCategory =
+  | "coding"
+  | "browsing"
+  | "media_audio"
+  | "media_video"
+  | "communication"
+  | "document"
+  | "other"
+  | "unknown";
+
+/** Stage 5.4：本地时段。 */
+export type DayPart = "morning" | "afternoon" | "evening" | "late_night";
+
+/** Stage 5.4：采集器运行态摘要。 */
+export interface CollectorWorldSummaryView {
+  readonly available: boolean;
+  readonly running: boolean;
+  readonly paused: boolean;
+  readonly probeState: string;
+  readonly todayTotal: number;
+  readonly lastEventAt?: string;
+  readonly diagnostic?: string;
+}
+
+/** Stage 5.4：单条用户活动条目。 */
+export interface ObservedUserActivityItemView {
+  readonly actor: "owner";
+  readonly name: string;
+  readonly category: UserActivityCategory;
+  readonly rawCategory: string;
+  readonly durationMs: number;
+  readonly isMedia: boolean;
+}
+
+/** Stage 5.4：用户本机活动观测快照。 */
+export interface OwnerActivityObservationView {
+  readonly actor: "owner";
+  readonly presence: UserPresenceState;
+  readonly activeMs: number;
+  readonly idleMs: number;
+  readonly switches: number;
+  readonly focusApp: string | null;
+  readonly focusLongestMs: number;
+  readonly primaryCategory: UserActivityCategory;
+  readonly mediaActive: boolean;
+  readonly topActivities: readonly ObservedUserActivityItemView[];
+  readonly recentSearches: readonly string[];
+  readonly digest: string | null;
+  readonly observedAt: string | null;
+}
+
+/** Stage 5.4：Kotana 自身自主活动快照。 */
+export interface SelfActivityObservationView {
+  readonly actor: "self";
+  readonly attentionFocus: string;
+  readonly activeActivityKind: string | null;
+  readonly recentCompletedCount: number;
+  readonly recentSummaries: readonly string[];
+}
+
+/** Stage 5.4：环境感知设置视图。 */
+export interface EnvironmentSettingsView {
+  readonly schemaVersion: 1;
+  readonly enabled: boolean;
+  readonly injectToPrompt: boolean;
+  readonly suppressLightShareWhenOwnerFocused: boolean;
+  readonly focusThresholdMs: number;
+  readonly updatedAt: string;
+}
+
+/** Stage 5.4：更新环境感知设置输入。 */
+export interface UpdateEnvironmentSettingsInputView {
+  readonly enabled?: boolean;
+  readonly injectToPrompt?: boolean;
+  readonly suppressLightShareWhenOwnerFocused?: boolean;
+  readonly focusThresholdMs?: number;
+}
+
+/** Stage 5.4：主客体隔离统计视图。 */
+export interface SubjectIsolationStatsView {
+  readonly totalOwnerObservations: number;
+  readonly preventedSelfContaminations: number;
+  readonly deferredSharesDueToFocus: number;
+}
+
+/** Stage 5.4：主客体隔离审计记录视图。 */
+export interface SubjectIsolationAuditRecordView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly at: string;
+  readonly kind: string;
+  readonly summary: string;
+  readonly actor: "owner" | "self" | "environment";
+  readonly detail?: Readonly<Record<string, unknown>>;
+}
+
+/** Stage 5.4：完整 WorldState 双栏快照视图。 */
+export interface WorldStateSnapshotView {
+  readonly schemaVersion: 1;
+  readonly observedAt: string;
+  readonly timezone: string;
+  readonly dayPart: DayPart;
+  readonly collector: CollectorWorldSummaryView;
+  readonly ownerActivity: OwnerActivityObservationView;
+  readonly selfActivity: SelfActivityObservationView;
+  readonly isolationStats: SubjectIsolationStatsView;
+  readonly settings: EnvironmentSettingsView;
+}

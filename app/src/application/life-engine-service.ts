@@ -39,6 +39,7 @@ import {
 import {
   evaluateActivityDecision,
   type ActivityDecisionResult,
+  type EnvironmentDecisionHint,
 } from "../domain/life-decision.js";
 import type { CognitionGateway } from "../ports/cognition-gateway.js";
 import type { ExecutionControl } from "../ports/execution-control.js";
@@ -72,6 +73,26 @@ export interface LifeEngineServiceOptions {
     readonly registerRun?: (controller: AbortController) => () => void;
   };
   readonly proactiveDelivery?: Pick<ProactiveDeliveryService, "deliver">;
+  /** 可选：与人际关系服务共用的主动轻分享门禁与计数钩子。 */
+  readonly socialOutreachGate?: {
+    readonly evaluateOwnerShare: (
+      nowIso: string,
+    ) => Promise<{ readonly allowed: boolean; readonly reason?: string }>;
+    readonly recordOwnerShareSent: (
+      nowIso: string,
+      summary: string,
+    ) => Promise<void>;
+  };
+  /** 可选：环境感知决策提示与专注免打扰钩子。 */
+  readonly environmentObserver?: {
+    readonly getDecisionHint: () => Promise<
+      | (EnvironmentDecisionHint & {
+          readonly suppressLightShareWhenOwnerFocused: boolean;
+        })
+      | undefined
+    >;
+    readonly onShareDeferredForFocus?: (summary: string) => Promise<void> | void;
+  };
   readonly now?: () => string;
   readonly onError?: (error: unknown) => void;
 }
@@ -141,6 +162,12 @@ export class LifeEngineService {
   private readonly proactiveDelivery:
     | Pick<ProactiveDeliveryService, "deliver">
     | undefined;
+  private readonly socialOutreachGate:
+    | LifeEngineServiceOptions["socialOutreachGate"]
+    | undefined;
+  private readonly environmentObserver:
+    | LifeEngineServiceOptions["environmentObserver"]
+    | undefined;
   private readonly now: () => string;
   private readonly onError: (error: unknown) => void;
 
@@ -171,6 +198,8 @@ export class LifeEngineService {
     this.individualReader = options.individualReader;
     this.executionControl = options.executionControl;
     this.proactiveDelivery = options.proactiveDelivery;
+    this.socialOutreachGate = options.socialOutreachGate;
+    this.environmentObserver = options.environmentObserver;
     this.now = options.now ?? (() => new Date().toISOString());
     this.onError = options.onError ?? (() => undefined);
   }
@@ -404,6 +433,9 @@ export class LifeEngineService {
         formatLocalDayKey(item.endedAt) === dayKey,
     );
     const nowMs = Date.parse(phase1.nowIso);
+    const environmentHint = await this.environmentObserver
+      ?.getDecisionHint()
+      .catch(() => undefined);
 
     const decision = this.cognitionGateway.runLocal("L1", () =>
       evaluateActivityDecision({
@@ -422,6 +454,15 @@ export class LifeEngineService {
         hasOrganizableMemories: hasOrganizableMemories(memories, nowMs),
         hasDiaryToday,
         hasActivitiesToday,
+        ...(environmentHint === undefined
+          ? {}
+          : {
+              environment: {
+                userPresence: environmentHint.userPresence,
+                isUserMediaActive: environmentHint.isUserMediaActive,
+                collectorAvailable: environmentHint.collectorAvailable,
+              },
+            }),
         ...(options.explorationSeed === undefined
           ? {}
           : { explorationSeed: options.explorationSeed }),
@@ -623,13 +664,34 @@ export class LifeEngineService {
           this.cachedSettings,
           finishedAt,
         );
-        if (check.allowed) {
+        const socialCheck =
+          check.allowed && this.socialOutreachGate !== undefined
+            ? await this.socialOutreachGate
+                .evaluateOwnerShare(finishedAt)
+                .catch(() => ({ allowed: true }))
+            : { allowed: check.allowed };
+        const ownerFocusedSuppress =
+          check.allowed &&
+          socialCheck.allowed &&
+          environmentHint?.suppressLightShareWhenOwnerFocused === true &&
+          environmentHint.userPresence === "focused";
+        if (ownerFocusedSuppress) {
+          await Promise.resolve(
+            this.environmentObserver?.onShareDeferredForFocus?.(
+              `检测到用户专注中，已暂缓主动轻分享：${shareCandidate.slice(0, 60)}`,
+            ),
+          ).catch((error: unknown) => this.onError(error));
+        }
+        if (check.allowed && socialCheck.allowed && !ownerFocusedSuppress) {
           try {
             await this.proactiveDelivery.deliver(shareCandidate);
             next = {
               ...next,
               shareState: recordLightShareSent(next.shareState, finishedAt),
             };
+            await this.socialOutreachGate
+              ?.recordOwnerShareSent(finishedAt, shareCandidate.slice(0, 80))
+              .catch((error: unknown) => this.onError(error));
             shared = true;
           } catch (error) {
             // 轻分享渠道不可用不应影响主活动闭环完成。

@@ -27,6 +27,31 @@ import { LIFE_ACTIVITY_LABELS, MOOD_LABELS } from "../domain/life.js";
 import type { Mode } from "../domain/mode.js";
 import type { Task } from "../domain/task.js";
 
+/** 供 PromptAssembler 渲染环境感知与主客体隔离边界的只读上下文。 */
+export interface EnvironmentPromptContext {
+  readonly dayPart: "morning" | "afternoon" | "evening" | "late_night";
+  readonly collectorAvailable: boolean;
+  readonly collectorRunning: boolean;
+  readonly ownerPresence: "focused" | "active" | "idle" | "unknown";
+  readonly ownerPrimaryCategory: string;
+  readonly ownerMediaActive: boolean;
+  readonly ownerTopActivities: readonly string[];
+  readonly ownerDigest?: string;
+}
+
+/** 供 PromptAssembler 渲染当前对话对象关系视角与对外社交边界的只读上下文。 */
+export interface RelationshipPromptContext {
+  readonly personId: string;
+  readonly displayName: string;
+  readonly role: "owner" | "contact";
+  readonly metricsSummary: string;
+  readonly sharedTopics: readonly string[];
+  readonly boundaries: readonly string[];
+  readonly aiIdentityDisclosed: boolean;
+  readonly stopChatActive: boolean;
+  readonly requireAiDisclosure: boolean;
+}
+
 /** 供 PromptAssembler 渲染内在状态与近期真实自主活动的只读上下文。 */
 export interface LifePromptContext {
   readonly mood: MoodKind;
@@ -78,6 +103,10 @@ export interface PromptAssemblerInput {
   readonly individual?: IndividualPromptContext;
   /** 内在状态与近期真实自主活动上下文（只读）。 */
   readonly lifeContext?: LifePromptContext;
+  /** 当前对话对象关系与社交边界上下文（只读）。 */
+  readonly relationship?: RelationshipPromptContext;
+  /** 环境感知与主客体隔离上下文（只读，绝不注入外部联系人会话）。 */
+  readonly environment?: EnvironmentPromptContext;
 }
 
 /**
@@ -103,6 +132,8 @@ export interface LocalPromptAssemblerOptions {
   readonly activityDigestTokenBudget?: number;
   /** 内在状态与近期真实生活记录段的粗略 token 预算；默认 350。 */
   readonly lifeContextTokenBudget?: number;
+  /** 当前对话对象关系与社交边界段的粗略 token 预算；默认 240。 */
+  readonly relationshipTokenBudget?: number;
 }
 
 /** 默认记忆预算：大约容纳 6–10 条短记忆，不挤占对话窗口。 */
@@ -119,6 +150,9 @@ const DEFAULT_ACTIVITY_DIGEST_TOKEN_BUDGET = 400;
 
 /** 内在状态与近期真实生活记录段的默认预算。 */
 const DEFAULT_LIFE_CONTEXT_TOKEN_BUDGET = 350;
+
+/** 当前对话对象关系与社交边界段的默认预算。 */
+const DEFAULT_RELATIONSHIP_TOKEN_BUDGET = 240;
 
 /** 记忆条目的最小可用预算；低于它就不再塞新条目。 */
 const MIN_MEMORY_TOKENS = 24;
@@ -167,6 +201,9 @@ export class LocalPromptAssembler implements PromptAssembler {
   /** 内在状态与近期生活记录预算。 */
   private readonly lifeContextTokenBudget: number;
 
+  /** 当前对话对象关系与社交边界预算。 */
+  private readonly relationshipTokenBudget: number;
+
   /** 创建装配器；预算不合法时退回默认值。 */
   constructor(options: LocalPromptAssemblerOptions = {}) {
     this.memoryTokenBudget = normalizeBudget(
@@ -188,6 +225,10 @@ export class LocalPromptAssembler implements PromptAssembler {
     this.lifeContextTokenBudget = normalizeBudget(
       options.lifeContextTokenBudget,
       DEFAULT_LIFE_CONTEXT_TOKEN_BUDGET,
+    );
+    this.relationshipTokenBudget = normalizeBudget(
+      options.relationshipTokenBudget,
+      DEFAULT_RELATIONSHIP_TOKEN_BUDGET,
     );
   }
 
@@ -221,7 +262,10 @@ export class LocalPromptAssembler implements PromptAssembler {
       );
     }
 
-    if (input.activityDigest?.trim() && this.activityDigestTokenBudget > 0) {
+    const environmentSection = this.renderEnvironment(input.environment);
+    if (environmentSection) {
+      sections.push(environmentSection);
+    } else if (input.activityDigest?.trim() && this.activityDigestTokenBudget > 0) {
       const clippedDigest = clipSectionToBudget(
         input.activityDigest.trim(),
         this.activityDigestTokenBudget,
@@ -233,6 +277,9 @@ export class LocalPromptAssembler implements PromptAssembler {
 
     const lifeSection = this.renderLifeContext(input.lifeContext);
     if (lifeSection) sections.push(lifeSection);
+
+    const relationshipSection = this.renderRelationship(input.relationship);
+    if (relationshipSection) sections.push(relationshipSection);
 
     const tasks = input.sessionKind === "companion" ? "" : this.renderTasks(input.tasks);
     if (tasks) sections.push(tasks);
@@ -461,6 +508,80 @@ export class LocalPromptAssembler implements PromptAssembler {
     }
 
     return clipSectionToBudget(lines.join("\n"), this.lifeContextTokenBudget);
+  }
+
+  /** 渲染当前对话对象关系视角与对外 AI 社交守则。 */
+  private renderRelationship(
+    relationship: RelationshipPromptContext | undefined,
+  ): string {
+    if (!relationship || this.relationshipTokenBudget <= 0) return "";
+
+    const roleLabel = relationship.role === "owner" ? "绑定人" : "外部联系人";
+    const lines: string[] = [
+      "【当前对话对象与社交边界】",
+      `- 当前对象：${relationship.displayName}（${roleLabel}）`,
+      `- 关系状态：${relationship.metricsSummary}`,
+    ];
+
+    if (relationship.sharedTopics.length > 0) {
+      lines.push(`- 共同话题：${relationship.sharedTopics.slice(0, 8).join("、")}`);
+    }
+
+    if (relationship.boundaries.length > 0) {
+      lines.push(`- 对方明确的互动边界：${relationship.boundaries.slice(0, 8).join("；")}`);
+    }
+
+    if (relationship.stopChatActive) {
+      lines.push("- 注意：对方当前处于停聊/静音状态，回答务必简短克制，不要承诺主动联系。");
+    }
+
+    lines.push(
+      "- 社交守则：对外坦诚自己是本地运行的 AI，绝不冒充人类；不使用情感操纵或愧疚施压；尊重停聊与边界；绝不泄露凭据或他人隐私。",
+    );
+
+    if (relationship.role === "contact" && relationship.requireAiDisclosure) {
+      lines.push("- 本轮请自然表明自己是本地运行的 AI。");
+    }
+
+    return clipSectionToBudget(lines.join("\n"), this.relationshipTokenBudget);
+  }
+
+  /** 渲染环境感知与主客体隔离边界段（未知保持未知，用户活动绝不混入自身）。 */
+  private renderEnvironment(
+    environment: EnvironmentPromptContext | undefined,
+  ): string {
+    if (!environment || this.activityDigestTokenBudget <= 0) return "";
+
+    const dayPartLabels = {
+      morning: "上午",
+      afternoon: "下午",
+      evening: "傍晚/晚上",
+      late_night: "深夜",
+    } as const;
+    const presenceLabels = {
+      focused: "专注中",
+      active: "活跃",
+      idle: "空闲",
+      unknown: "未知",
+    } as const;
+
+    const lines: string[] = [
+      "【环境感知与主客体边界】",
+      "严格区分主客体：用户的本机活动（包括听歌、看视频、搜索、使用软件）仅归属于用户，绝不是你自己的经历；采集不可用或无数据时保持未知，绝不猜测。",
+      `- 当前时段：${dayPartLabels[environment.dayPart]}；用户状态：${presenceLabels[environment.ownerPresence]}`,
+    ];
+
+    if (!environment.collectorAvailable) {
+      lines.push("- 环境采集当前不可用，无法得知用户正在电脑上做什么。");
+    } else if (environment.ownerMediaActive) {
+      lines.push("- 观测到用户近期有音视频媒体活动（属于用户本人，不是你听过或看过的内容）。");
+    }
+
+    if (environment.ownerDigest?.trim()) {
+      lines.push(`- 用户本机活动背景（仅作背景，不要主动盘问）：${environment.ownerDigest.trim()}`);
+    }
+
+    return clipSectionToBudget(lines.join("\n"), this.activityDigestTokenBudget);
   }
 
   private renderTasks(tasks: readonly Task[] | undefined): string {

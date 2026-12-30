@@ -2,6 +2,22 @@ import type {
   ApprovalRequest,
   ArchiveWithSummaryResultView,
   ExperiencePrivacy,
+  EnvironmentSettingsView,
+  SubjectIsolationAuditRecordView,
+  UpdateEnvironmentSettingsInputView,
+  WorldStateSnapshotView,
+  CreatePersonInputView,
+  CreatePersonResultView,
+  ExternalChannel,
+  PersonDetailSnapshotView,
+  PersonProfileView,
+  ProactiveConsentStatus,
+  ProactiveOutreachPreviewView,
+  ProactiveOutreachSendResultView,
+  RelationshipAuditRecordView,
+  SocialSettingsView,
+  UpdatePersonInputView,
+  UpdateSocialSettingsInputView,
   GrowthAuditRecordView,
   GrowthGoalCreateInput,
   GrowthReflectionRunOptions,
@@ -164,6 +180,22 @@ export interface ReadOnlyRuntimeTransport {
   runGrowthReflection(period: ReflectionPeriod, options?: GrowthReflectionRunOptions): Promise<ReflectionReportView>;
   createGrowthGoal(input: GrowthGoalCreateInput): Promise<LongTermGoalView>;
   advanceGrowthWork(input: GrowthWorkAdvanceInput): Promise<GrowthWorkAdvanceResultView>;
+  listRelations(): Promise<readonly PersonProfileView[]>;
+  getRelationDetail(personId: string, interactionLimit?: number): Promise<PersonDetailSnapshotView>;
+  getRelationsSettings(): Promise<SocialSettingsView>;
+  updateRelationsSettings(patch: UpdateSocialSettingsInputView): Promise<SocialSettingsView>;
+  listRelationsAudits(options?: { readonly personId?: string; readonly limit?: number }): Promise<readonly RelationshipAuditRecordView[]>;
+  createRelationPerson(input: CreatePersonInputView): Promise<CreatePersonResultView>;
+  updateRelationPerson(input: UpdatePersonInputView): Promise<PersonProfileView>;
+  setRelationConsent(personId: string, consent: ProactiveConsentStatus, note?: string): Promise<PersonProfileView>;
+  setRelationStopChat(personId: string, active: boolean, options?: { readonly durationMs?: number | null; readonly reason?: string }): Promise<PersonProfileView>;
+  bindRelationIdentity(personId: string, channel: ExternalChannel, externalId: string): Promise<PersonProfileView>;
+  previewRelationOutreach(personId: string, text: string): Promise<ProactiveOutreachPreviewView>;
+  sendRelationOutreach(personId: string, text: string): Promise<ProactiveOutreachSendResultView>;
+  getEnvironment(): Promise<WorldStateSnapshotView>;
+  refreshEnvironment(): Promise<WorldStateSnapshotView>;
+  updateEnvironmentSettings(patch: UpdateEnvironmentSettingsInputView): Promise<EnvironmentSettingsView>;
+  listEnvironmentAudits(options?: { readonly limit?: number; readonly since?: string }): Promise<readonly SubjectIsolationAuditRecordView[]>;
   /** 读取人格。 */
   getPersona(): Promise<Persona>;
   /** 修改人格并立即持久化。 */
@@ -473,6 +505,70 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
 
   advanceGrowthWork(input: GrowthWorkAdvanceInput): Promise<GrowthWorkAdvanceResultView> {
     return this.request("growth.work.advance", input);
+  }
+
+  listRelations(): Promise<readonly PersonProfileView[]> {
+    return this.request("relations.list", null);
+  }
+
+  getRelationDetail(personId: string, interactionLimit?: number): Promise<PersonDetailSnapshotView> {
+    return this.request("relations.get", { personId, ...(interactionLimit === undefined ? {} : { interactionLimit }) });
+  }
+
+  getRelationsSettings(): Promise<SocialSettingsView> {
+    return this.request("relations.settings.get", null);
+  }
+
+  updateRelationsSettings(patch: UpdateSocialSettingsInputView): Promise<SocialSettingsView> {
+    return this.request("relations.settings.update", patch);
+  }
+
+  listRelationsAudits(options?: { readonly personId?: string; readonly limit?: number }): Promise<readonly RelationshipAuditRecordView[]> {
+    return this.request("relations.audit.list", options ?? null);
+  }
+
+  createRelationPerson(input: CreatePersonInputView): Promise<CreatePersonResultView> {
+    return this.request("relations.person.create", input);
+  }
+
+  updateRelationPerson(input: UpdatePersonInputView): Promise<PersonProfileView> {
+    return this.request("relations.person.update", input);
+  }
+
+  setRelationConsent(personId: string, consent: ProactiveConsentStatus, note?: string): Promise<PersonProfileView> {
+    return this.request("relations.consent.set", { personId, consent, ...(note === undefined ? {} : { note }) });
+  }
+
+  setRelationStopChat(personId: string, active: boolean, options?: { readonly durationMs?: number | null; readonly reason?: string }): Promise<PersonProfileView> {
+    return this.request("relations.stopChat.set", { personId, active, ...(options ?? {}) });
+  }
+
+  bindRelationIdentity(personId: string, channel: ExternalChannel, externalId: string): Promise<PersonProfileView> {
+    return this.request("relations.identity.bind", { personId, channel, externalId, confirm: true });
+  }
+
+  previewRelationOutreach(personId: string, text: string): Promise<ProactiveOutreachPreviewView> {
+    return this.request("relations.outreach.preview", { personId, text, manual: true });
+  }
+
+  sendRelationOutreach(personId: string, text: string): Promise<ProactiveOutreachSendResultView> {
+    return this.request("relations.outreach.send", { personId, text, manual: true });
+  }
+
+  getEnvironment(): Promise<WorldStateSnapshotView> {
+    return this.request("environment.get", null);
+  }
+
+  refreshEnvironment(): Promise<WorldStateSnapshotView> {
+    return this.request("environment.refresh", null);
+  }
+
+  updateEnvironmentSettings(patch: UpdateEnvironmentSettingsInputView): Promise<EnvironmentSettingsView> {
+    return this.request("environment.settings.update", patch);
+  }
+
+  listEnvironmentAudits(options?: { readonly limit?: number; readonly since?: string }): Promise<readonly SubjectIsolationAuditRecordView[]> {
+    return this.request("environment.audit.list", options ?? null);
   }
 
   getPersona(): Promise<Persona> {

@@ -24,7 +24,12 @@ import {
   isLocalOnlyMemory,
 } from "../domain/experience.js";
 import type { RuntimeState } from "../domain/runtime-state.js";
-import type { LifePromptContext, PromptAssembler } from "./prompt-assembler.js";
+import type {
+  EnvironmentPromptContext,
+  LifePromptContext,
+  PromptAssembler,
+  RelationshipPromptContext,
+} from "./prompt-assembler.js";
 import type { RuntimeStateReader } from "./mode-task-service.js";
 import type { SessionService } from "./session-service.js";
 import type {
@@ -79,6 +84,28 @@ export interface RuntimeServiceOptions {
     }) => Promise<void> | void;
     readonly getLifePromptContext?: () => Promise<LifePromptContext | undefined>;
   };
+  /** 可选：多维人际关系协作钩子（关系提示上下文、外部联系人记忆隔离与对话记录）。 */
+  readonly relationshipObserver?: {
+    readonly getPromptContext?: (
+      personId: string,
+    ) => Promise<RelationshipPromptContext | undefined>;
+    readonly getMemoryFilter?: (
+      personId: string,
+    ) => Promise<((memory: Memory) => boolean) | undefined>;
+    readonly isExternalContact?: (personId: string) => Promise<boolean>;
+    readonly onConversationCompleted?: (input: {
+      readonly personId: string;
+      readonly origin?: MessageOrigin;
+      readonly sessionId: string;
+      readonly userText: string;
+      readonly assistantText: string;
+      readonly evidenceId: string;
+    }) => Promise<void> | void;
+  };
+  /** 可选：环境感知提示钩子（严格主客体隔离，绝不向外部联系人泄露）。 */
+  readonly environmentObserver?: {
+    readonly getPromptContext: () => Promise<EnvironmentPromptContext | undefined>;
+  };
   /** 会话滑动窗口与摘要；未提供时仍发送完整会话。 */
   readonly conversationContext?: ConversationContextService;
   /** 对话摘要器；提供且消息超过窗口时生成摘要。 */
@@ -106,6 +133,8 @@ export interface RuntimeRunInput {
   readonly content: string;
   /** 消息来源入口；只写入消息元数据，不参与人格与上下文装配。 */
   readonly origin?: MessageOrigin;
+  /** 可选：关联的人物档案 ID（用于关系视角、外部联系人记忆隔离与互动记录）。 */
+  readonly personId?: string;
   /** 取消当前交互的信号。 */
   readonly signal?: AbortSignal;
 }
@@ -201,18 +230,27 @@ export class RuntimeService {
   private async rankMemories(
     text: string,
     runId: string,
+    personId?: string,
   ): Promise<readonly Memory[]> {
     if (!this.memoryRetriever || this.maxMemoryResults === 0) {
       return [];
     }
+
+    const personFilter =
+      personId && this.options.relationshipObserver?.getMemoryFilter
+        ? await this.options.relationshipObserver
+            .getMemoryFilter(personId)
+            .catch(() => undefined)
+        : undefined;
 
     const result = await this.memoryRetriever.retrieve({
       text,
       limit: this.maxMemoryResults,
       // 没有命中就不注入：宁可这轮没有记忆，也不拿无关内容硬凑。
       recentOnMiss: false,
-      // 隐私硬拦截：local_only 记忆绝不进入排序或上下文。
-      excludeMemory: isLocalOnlyMemory,
+      // 隐私硬拦截：local_only 记忆绝不进入排序或上下文；外部联系人叠加主体隔离过滤。
+      excludeMemory: (memory) =>
+        isLocalOnlyMemory(memory) || (personFilter ? personFilter(memory) : false),
     });
 
     if (result.degraded) {
@@ -260,6 +298,7 @@ export class RuntimeService {
       memoryResults = await this.rankMemories(
         this.buildRetrievalQuery(session, input.content),
         runId,
+        input.personId,
       );
 
       if (loadResult.created) {
@@ -308,6 +347,7 @@ export class RuntimeService {
         memoryResults,
         session,
         window.summaryText,
+        input.personId,
       );
       const response = await this.options.provider.complete({
         messages: window.messages,
@@ -361,6 +401,19 @@ export class RuntimeService {
       // 避免同一句话产生多条高度重合的碎片记忆，同时省去一次额外模型调用。
       if (!hasExecutedMemoryWrite(commandResults)) {
         void this.captureConversation(session, input, response.content, runId);
+      }
+
+      if (input.personId) {
+        void Promise.resolve(
+          this.options.relationshipObserver?.onConversationCompleted?.({
+            personId: input.personId,
+            ...(input.origin === undefined ? {} : { origin: input.origin }),
+            sessionId: session.id,
+            userText: input.content,
+            assistantText: response.content,
+            evidenceId: assistantMessage.id,
+          }),
+        ).catch(() => undefined);
       }
 
       await this.appendLog(runId, {
@@ -440,6 +493,7 @@ export class RuntimeService {
       const memoryResults = await this.rankMemories(
         this.buildRetrievalQuery(session, input.content),
         runId,
+        input.personId,
       );
 
       if (loadResult.created) {
@@ -491,6 +545,7 @@ export class RuntimeService {
         memoryResults,
         session,
         window.summaryText,
+        input.personId,
       );
       for await (const event of this.options.provider.stream({
         messages: window.messages,
@@ -561,6 +616,19 @@ export class RuntimeService {
       // 避免同一句话产生多条高度重合的碎片记忆，同时省去一次额外模型调用。
       if (!hasExecutedMemoryWrite(commandResults)) {
         void this.captureConversation(session, input, response.content, runId);
+      }
+
+      if (input.personId) {
+        void Promise.resolve(
+          this.options.relationshipObserver?.onConversationCompleted?.({
+            personId: input.personId,
+            ...(input.origin === undefined ? {} : { origin: input.origin }),
+            sessionId: session.id,
+            userText: input.content,
+            assistantText: response.content,
+            evidenceId: assistantMessage.id,
+          }),
+        ).catch(() => undefined);
       }
 
       await this.appendLog(runId, {
@@ -678,6 +746,7 @@ export class RuntimeService {
     memories: readonly Memory[],
     session: Session,
     summaryText: string | undefined,
+    personId?: string,
   ): Promise<string | undefined> {
     const assembler = this.options.promptAssembler;
     if (!assembler) return undefined;
@@ -688,9 +757,22 @@ export class RuntimeService {
     const persona = individualSnapshot
       ? undefined
       : await this.options.personaService?.get();
-    const activityDigest = await this.options.activityContextProvider
-      ?.()
-      .catch(() => undefined);
+    const relationship =
+      personId && this.options.relationshipObserver?.getPromptContext
+        ? await this.options.relationshipObserver
+            .getPromptContext(personId)
+            .catch(() => undefined)
+        : undefined;
+    const isExternalContact = relationship?.role === "contact";
+    const environment = isExternalContact
+      ? undefined
+      : await this.options.environmentObserver
+          ?.getPromptContext()
+          .catch(() => undefined);
+    const activityDigest =
+      isExternalContact || environment !== undefined
+        ? undefined
+        : await this.options.activityContextProvider?.().catch(() => undefined);
     const lifeContext = await this.options.lifeObserver
       ?.getLifePromptContext?.()
       .catch(() => undefined);
@@ -719,8 +801,12 @@ export class RuntimeService {
           ? {}
           : { conversationSummaryAt: session.summary.updatedAt }),
         ...(activityDigest === undefined ? {} : { activityDigest }),
+        ...(environment === undefined ? {} : { environment }),
         ...(lifeContext === undefined ? {} : { lifeContext }),
-        ...(state && state.tasks.length > 0 ? { tasks: state.tasks } : {}),
+        ...(relationship === undefined ? {} : { relationship }),
+        ...(!isExternalContact && state && state.tasks.length > 0
+          ? { tasks: state.tasks }
+          : {}),
       })
       .trim();
 
@@ -883,11 +969,25 @@ export class RuntimeService {
     }
 
     try {
+      const isExternal =
+        input.personId && this.options.relationshipObserver?.isExternalContact
+          ? await this.options.relationshipObserver
+              .isExternalContact(input.personId)
+              .catch(() => false)
+          : false;
       await capture.captureConversation({
         session,
         userText: input.content,
         assistantText,
         ...(input.origin === undefined ? {} : { origin: input.origin }),
+        ...(input.personId && isExternal
+          ? {
+              subjectContext: {
+                subjectType: "person" as const,
+                subjectId: input.personId,
+              },
+            }
+          : {}),
       });
     } catch (error) {
       await this.appendLog(runId, {

@@ -104,3 +104,62 @@ test("独立检视桩走通 Stage 1/2/4/5.1 生命观测与个人空间预览接
   });
   assert.equal(advanced.work.version, 3);
 });
+
+test("独立检视桩走通 Stage 5.3 多维人际关系、同名隔离、主动联系门禁与停聊", async () => {
+  const responder = createStandaloneMockResponder("D:/kotana-test-standalone");
+  const invoke = createStandaloneMockInvoke(responder);
+  const transport = new TauriReadOnlyTransport({ invoke });
+  const store = new KotanaStore(transport as never);
+
+  await store.init();
+  const initialProfiles = await store.listRelations();
+  assert.ok(initialProfiles.length >= 2);
+
+  const dup = await store.createRelationPerson({
+    displayName: "林夕",
+    qqOpenid: "qq-friend-002",
+    role: "contact",
+  });
+  assert.equal(dup.possibleDuplicateNickname, true);
+
+  const deniedPreview = await store.previewRelationOutreach(dup.person.id, "你好");
+  assert.equal(deniedPreview.allowed, false);
+  assert.equal(deniedPreview.reasonCode, "NO_CONSENT");
+
+  await store.setRelationConsent(dup.person.id, "granted");
+  const okPreview = await store.previewRelationOutreach(dup.person.id, "你好");
+  assert.equal(okPreview.allowed, true);
+  assert.ok(okPreview.finalText?.includes("AI"));
+
+  const sent = await store.sendRelationOutreach(dup.person.id, "你好");
+  assert.equal(sent.sent, true);
+
+  await store.setRelationStopChat(dup.person.id, true, { reason: "单测停聊" });
+  const stoppedSend = await store.sendRelationOutreach(dup.person.id, "再发一条");
+  assert.equal(stoppedSend.sent, false);
+  assert.equal(stoppedSend.reasonCode, "STOP_CHAT_ACTIVE");
+
+  const audits = await store.listRelationsAudits();
+  assert.ok(audits.length >= 3);
+});
+
+test("独立检视桩走通 Stage 5.4 环境感知与主客体隔离双栏快照", async () => {
+  const responder = createStandaloneMockResponder("D:/kotana-test-standalone");
+  const invoke = createStandaloneMockInvoke(responder);
+  const transport = new TauriReadOnlyTransport({ invoke });
+  const store = new KotanaStore(transport as never);
+
+  await store.init();
+  const snap = await store.getEnvironment();
+  assert.equal(snap.ownerActivity.actor, "owner");
+  assert.equal(snap.selfActivity.actor, "self");
+  assert.equal(snap.ownerActivity.mediaActive, true);
+  assert.equal(snap.ownerActivity.presence, "focused");
+
+  await store.updateEnvironmentSettings({ enabled: false });
+  const disabledSnap = await store.refreshEnvironment();
+  assert.equal(disabledSnap.ownerActivity.presence, "unknown");
+
+  const envAudits = await store.listEnvironmentAudits();
+  assert.ok(envAudits.length >= 3);
+});

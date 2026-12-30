@@ -384,6 +384,27 @@ export async function runHeadless(
         }
 
         qqState.router = await startQqRouter();
+        await runtime.relationshipService
+          .ensureOwnerProfile(
+            result.allowOpenid === undefined
+              ? {}
+              : { qqOpenid: result.allowOpenid },
+          )
+          .catch(() => undefined);
+        const openids = await runtime.relationshipService.listAllowedQqOpenids();
+        await qq.setAllowedOpenids(openids).catch(() => undefined);
+        runtime.relationshipService.registerChannelSender("qq", async (msg) => {
+          if (qq === undefined) throw new Error("QQ 通道尚未初始化");
+          await qq.send({
+            channel: "qq",
+            scope: "c2c",
+            targetId: msg.externalId,
+            text: msg.text,
+          });
+        });
+        runtime.relationshipService.setAllowedQqOpenidsListener((openids) => {
+          void qq?.setAllowedOpenids(openids).catch(() => undefined);
+        });
         bindStatus = {
           state: "connected",
           ...(result.appId === undefined ? {} : { appId: result.appId }),
@@ -535,6 +556,27 @@ export async function runHeadless(
     });
 
     if (qqReady?.bound) {
+      await runtime.relationshipService
+        .ensureOwnerProfile(
+          qqReady.allowOpenid === undefined
+            ? {}
+            : { qqOpenid: qqReady.allowOpenid },
+        )
+        .catch(() => undefined);
+      const openids = await runtime.relationshipService.listAllowedQqOpenids();
+      await qq.setAllowedOpenids(openids).catch(() => undefined);
+      runtime.relationshipService.registerChannelSender("qq", async (msg) => {
+        if (qq === undefined) throw new Error("QQ 通道尚未初始化");
+        await qq.send({
+          channel: "qq",
+          scope: "c2c",
+          targetId: msg.externalId,
+          text: msg.text,
+        });
+      });
+      runtime.relationshipService.setAllowedQqOpenidsListener((openids) => {
+        void qq?.setAllowedOpenids(openids).catch(() => undefined);
+      });
       log("info", "QQ 已绑定，正在连接（提醒和日报队列会自动推到这个私聊）……");
       await startQqRouter()
         .then(() => log("info", `QQ 通道已连接：${qq?.status().state ?? "unknown"}`))

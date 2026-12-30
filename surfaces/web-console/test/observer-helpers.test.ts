@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  DAY_PART_LABELS,
+  PERSON_ROLE_LABELS,
+  PROACTIVE_CONSENT_LABELS,
+  RELATIONSHIP_METRIC_ORDER,
+  USER_ACTIVITY_CATEGORY_LABELS,
+  USER_PRESENCE_LABELS,
   buildPersonalityComparison,
   filterExperienceMemories,
+  formatDndWindow,
   formatLifeDuration,
   groupHomeFilesBySubdir,
   resolveMemoryExperience,
@@ -166,4 +173,29 @@ test("formatLifeDuration 与 groupHomeFilesBySubdir 正确格式化与统计", (
   assert.equal(stats.counts.Diary, 1);
   assert.equal(stats.counts.Notes, 2);
   assert.equal(stats.counts.Books, 0);
+});
+
+test("Stage 5.3 关系标签与免打扰时段格式化", () => {
+  assert.equal(RELATIONSHIP_METRIC_ORDER.length, 8);
+  assert.equal(PROACTIVE_CONSENT_LABELS.granted, "已同意");
+  assert.equal(PROACTIVE_CONSENT_LABELS.denied, "未开启");
+  assert.equal(PROACTIVE_CONSENT_LABELS.revoked, "已撤回");
+  assert.equal(PERSON_ROLE_LABELS.owner, "绑定人");
+  assert.equal(PERSON_ROLE_LABELS.contact, "外部联系人");
+  assert.equal(
+    formatDndWindow({ enabled: false, startHour: 23, endHour: 8 }),
+    "已关闭",
+  );
+  assert.equal(
+    formatDndWindow({ enabled: true, startHour: 23, endHour: 8 }),
+    "23:00–08:00",
+  );
+});
+
+test("Stage 5.4 环境感知标签映射完整", () => {
+  assert.equal(USER_PRESENCE_LABELS.focused, "专注中");
+  assert.equal(USER_PRESENCE_LABELS.unknown, "未知");
+  assert.equal(USER_ACTIVITY_CATEGORY_LABELS.media_audio, "音乐音频");
+  assert.equal(USER_ACTIVITY_CATEGORY_LABELS.media_video, "视频观影");
+  assert.equal(DAY_PART_LABELS.late_night, "深夜");
 });

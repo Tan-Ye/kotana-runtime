@@ -68,7 +68,11 @@ export class ActivityContextService {
   private readonly onError: (error: unknown) => void;
   private readonly cache = new Map<
     string,
-    { readonly digest: string | undefined; readonly at: number }
+    {
+      readonly report: InsightReport | undefined;
+      readonly digest: string | undefined;
+      readonly at: number;
+    }
   >();
   private failureUntil = 0;
   private lastArchiveCheckAt: number | undefined;
@@ -111,12 +115,42 @@ export class ActivityContextService {
     try {
       const report = await this.insightSource.daily(dateMs ?? this.now());
       const digest = renderDigest(report);
-      this.cache.set(key, { digest, at: this.now() });
+      this.cache.set(key, { report, digest, at: this.now() });
       return digest;
     } catch (error) {
       this.failureUntil = this.now() + FAILURE_COOLDOWN_MS;
       this.onError(error);
       return cached?.digest;
+    }
+  }
+
+  /** 读取当日结构化分析报告（复用同日缓存与失败冷却，不额外拉起分析工具）。 */
+  async getLatestReport(dateMs?: number): Promise<InsightReport | undefined> {
+    if (this.insightSource === undefined) {
+      return undefined;
+    }
+
+    const targetMs = dateMs ?? this.now();
+    const key = localDateKey(targetMs);
+    const cached = this.cache.get(key);
+
+    if (cached !== undefined && this.now() - cached.at < this.cacheTtlMs) {
+      return cached.report;
+    }
+
+    if (this.now() < this.failureUntil) {
+      return cached?.report;
+    }
+
+    try {
+      const report = await this.insightSource.daily(targetMs);
+      const digest = renderDigest(report);
+      this.cache.set(key, { report, digest, at: this.now() });
+      return report;
+    } catch (error) {
+      this.failureUntil = this.now() + FAILURE_COOLDOWN_MS;
+      this.onError(error);
+      return cached?.report;
     }
   }
 

@@ -29,6 +29,8 @@ import {
   FilePersonalityAuditStore,
 } from "../adapters/persistence/file-individual-store.js";
 import { FileGrowthStore } from "../adapters/persistence/file-growth-store.js";
+import { FileEnvironmentStore } from "../adapters/persistence/file-environment-store.js";
+import { FileRelationshipStore } from "../adapters/persistence/file-relationship-store.js";
 import { FileHomeSpace } from "../adapters/persistence/file-home-space.js";
 import { FileLifeStore } from "../adapters/persistence/file-life-store.js";
 import { FileSessionStore } from "../adapters/persistence/file-session-store.js";
@@ -96,6 +98,8 @@ import {
   IndividualService,
 } from "../application/individual-service.js";
 import { GrowthReflectionService } from "../application/growth-reflection-service.js";
+import { EnvironmentAwarenessService } from "../application/environment-awareness-service.js";
+import { RelationshipService } from "../application/relationship-service.js";
 import { LifeEngineService } from "../application/life-engine-service.js";
 import {
   ConversationContextService,
@@ -170,6 +174,8 @@ import type {
   IndividualStateStore,
   PersonalityAuditStore,
 } from "../ports/individual-store.js";
+import type { EnvironmentStore } from "../ports/environment-store.js";
+import type { RelationshipStore } from "../ports/relationship-store.js";
 import type { RuntimeStateStore } from "../ports/runtime-state-store.js";
 import type { SessionStore } from "../ports/session-store.js";
 import { ControlPlaneService } from "../control-plane/control-plane-service.js";
@@ -235,6 +241,14 @@ export interface CreateRuntimeOptions {
   readonly lifeEngine?: LifeEngineService;
   /** 成长与反思服务（Growth & Reflection）；未提供时自动组装。 */
   readonly growthService?: GrowthReflectionService;
+  /** 人际关系存储；未提供时使用 `<dataDir>/relations/`。 */
+  readonly relationshipStore?: RelationshipStore;
+  /** 多维人际关系与授权社交服务；未提供时自动组装。 */
+  readonly relationshipService?: RelationshipService;
+  /** 环境感知存储；未提供时使用 `<dataDir>/environment/`。 */
+  readonly environmentStore?: EnvironmentStore;
+  /** 环境感知与主客体隔离服务；未提供时自动组装。 */
+  readonly environmentService?: EnvironmentAwarenessService;
   /** 会话上下文窗口与摘要服务；未提供时使用默认窗口。 */
   readonly conversationContext?: ConversationContextService;
   /** 对话摘要器；未提供时用当前 Provider 生成。 */
@@ -344,6 +358,10 @@ export interface RuntimeComponents {
   readonly lifeEngine: LifeEngineService;
   /** 成长与反思服务：兴趣演化、跨日目标、个人作品、技能实证与周期反思。 */
   readonly growthService: GrowthReflectionService;
+  /** 多维人际关系与授权社交服务：独立人物档案、8 维关系、停聊/免打扰与主动社交门禁。 */
+  readonly relationshipService: RelationshipService;
+  /** 环境感知与主客体隔离服务（WorldState 唯一权威聚合器）。 */
+  readonly environmentService: EnvironmentAwarenessService;
   /** 会话滑动窗口与摘要。 */
   readonly conversationContext: ConversationContextService;
   /** 采集数据变成的对话上下文与记忆。 */
@@ -634,6 +652,7 @@ export function createRuntime(
     runtimeCommandService,
     memory,
     insightSource: tooling.insightSource,
+    activityCollector: tooling.activityCollector,
     options,
     now,
   });
@@ -714,6 +733,8 @@ export function createRuntime(
     individualService: companion.individualService,
     lifeEngine: companion.lifeEngine,
     growthService: companion.growthService,
+    relationshipService: companion.relationshipService,
+    environmentService: companion.environmentService,
     conversationContext: companion.conversationContext,
     activityContext: companion.activityContext,
     proactiveService: companion.proactiveService,
@@ -986,6 +1007,7 @@ function assembleCompanionSystem(input: {
   readonly runtimeCommandService: RuntimeCommandService;
   readonly memory: ReturnType<typeof assembleMemorySystem>;
   readonly insightSource: InsightSource;
+  readonly activityCollector: ActivityCollector;
   readonly options: CreateRuntimeOptions;
   readonly now: (() => string) | undefined;
 }) {
@@ -1002,6 +1024,7 @@ function assembleCompanionSystem(input: {
     runtimeCommandService,
     memory,
     insightSource,
+    activityCollector,
     options,
     now,
   } = input;
@@ -1078,6 +1101,55 @@ function assembleCompanionSystem(input: {
     dataDir,
     writeQueue: fileWriteQueue,
   });
+  const relationshipService =
+    options.relationshipService ??
+    new RelationshipService({
+      store:
+        options.relationshipStore ??
+        new FileRelationshipStore({
+          dataDir,
+          writeQueue: fileWriteQueue,
+        }),
+      executionControl: executionControlService,
+      experienceService: memory.experienceService,
+      individualReader: individualService,
+      ...(now ? { now } : {}),
+    });
+  let lifeEngineRef: LifeEngineService | undefined;
+  const environmentService =
+    options.environmentService ??
+    new EnvironmentAwarenessService({
+      store:
+        options.environmentStore ??
+        new FileEnvironmentStore({
+          dataDir,
+          writeQueue: fileWriteQueue,
+        }),
+      activityCollector,
+      activityContext,
+      lifeSnapshotReader: async () => {
+        if (!lifeEngineRef) {
+          return {
+            attentionFocus: "idle_background",
+            activeActivityKind: null,
+            recentCompletedCount: 0,
+            recentSummaries: [],
+          };
+        }
+        const [snap, recent] = await Promise.all([
+          lifeEngineRef.getSnapshot(),
+          lifeEngineRef.listActivities({ limit: 5 }),
+        ]);
+        const completed = recent.filter((item) => item.status === "completed");
+        return {
+          attentionFocus: snap.state.attention.focus,
+          activeActivityKind: snap.state.attention.activityKind ?? null,
+          recentCompletedCount: completed.length,
+          recentSummaries: completed.slice(-3).map((item) => item.summary),
+        };
+      },
+      ...(now ? { now } : {}),
+    });
   const lifeEngine =
     options.lifeEngine ??
     new LifeEngineService({
@@ -1089,8 +1161,32 @@ function assembleCompanionSystem(input: {
       individualReader: individualService,
       executionControl: executionControlService,
       proactiveDelivery,
+      socialOutreachGate: {
+        evaluateOwnerShare: async (nowIso) => {
+          const verdict = await relationshipService.evaluateOwnerAmbientOutreachGate({
+            nowIso,
+            manual: false,
+          });
+          return {
+            allowed: verdict.allowed,
+            ...(verdict.reason ? { reason: verdict.reason } : {}),
+          };
+        },
+        recordOwnerShareSent: (nowIso, summary) =>
+          relationshipService.recordOwnerProactiveSent({
+            channel: "local",
+            nowIso,
+            summary,
+          }),
+      },
+      environmentObserver: {
+        getDecisionHint: () => environmentService.getDecisionHint(),
+        onShareDeferredForFocus: (summary) =>
+          environmentService.recordShareDeferredForFocus(summary),
+      },
       ...(now ? { now } : {}),
     });
+  lifeEngineRef = lifeEngine;
   const growthService =
     options.growthService ??
     new GrowthReflectionService({
@@ -1125,9 +1221,34 @@ function assembleCompanionSystem(input: {
       onUserInteractionEnd: (outcome) => lifeEngine.endUserInteraction(outcome),
       getLifePromptContext: () => lifeEngine.getPromptContext(),
     },
+    relationshipObserver: {
+      getPromptContext: (personId) =>
+        relationshipService.buildPromptContext(personId),
+      getMemoryFilter: (personId) =>
+        relationshipService.getMemoryFilter(personId),
+      isExternalContact: async (personId) => {
+        const profile = await relationshipService.getProfile(personId);
+        return profile?.role === "contact";
+      },
+      onConversationCompleted: (turn) =>
+        relationshipService.recordConversationTurn({
+          personId: turn.personId,
+          channel:
+            turn.origin === "qq" || turn.origin === "cli" || turn.origin === "web"
+              ? turn.origin
+              : "local",
+          userText: turn.userText,
+          assistantText: turn.assistantText,
+          evidenceId: turn.evidenceId,
+          sessionId: turn.sessionId,
+        }),
+    },
     conversationContext,
     conversationSummarizer,
     memoryCapture,
+    environmentObserver: {
+      getPromptContext: () => environmentService.getPromptContext(),
+    },
     activityContextProvider: () => activityContext.getDigest(),
     ...(now ? { now } : {}),
   });
@@ -1143,6 +1264,22 @@ function assembleCompanionSystem(input: {
       personaService,
       activityContext,
       activityStore: proactiveActivityStore,
+      deliveryGuard: async ({ nowIso, manual }) => {
+        const verdict = await relationshipService.evaluateOwnerAmbientOutreachGate({
+          nowIso,
+          manual,
+        });
+        return {
+          allowed: verdict.allowed,
+          ...(verdict.reason ? { reason: verdict.reason } : {}),
+        };
+      },
+      onDelivered: (record) =>
+        relationshipService.recordOwnerProactiveSent({
+          channel: record.channel === "qq" ? "qq" : "local",
+          nowIso: record.deliveredAt,
+          summary: "主动关心已投递",
+        }),
       ...(now ? { now: () => Date.parse(now()) } : {}),
     });
   // 任务终态只在这里生成一次事实，实际渠道由 companion-presence 选择。
@@ -1155,6 +1292,8 @@ function assembleCompanionSystem(input: {
     individualService,
     lifeEngine,
     growthService,
+    relationshipService,
+    environmentService,
     conversationContext,
     memoryCapture,
     activityContext,

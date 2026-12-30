@@ -4,6 +4,22 @@ import type {
   ApprovalRequest,
   ArchiveWithSummaryResultView,
   ExperiencePrivacy,
+  EnvironmentSettingsView,
+  SubjectIsolationAuditRecordView,
+  UpdateEnvironmentSettingsInputView,
+  WorldStateSnapshotView,
+  CreatePersonInputView,
+  CreatePersonResultView,
+  ExternalChannel,
+  PersonDetailSnapshotView,
+  PersonProfileView,
+  ProactiveConsentStatus,
+  ProactiveOutreachPreviewView,
+  ProactiveOutreachSendResultView,
+  RelationshipAuditRecordView,
+  SocialSettingsView,
+  UpdatePersonInputView,
+  UpdateSocialSettingsInputView,
   GrowthAuditRecordView,
   GrowthGoalCreateInput,
   GrowthReflectionRunOptions,
@@ -880,6 +896,105 @@ export class KotanaStore {
     input: GrowthWorkAdvanceInput,
   ): Promise<GrowthWorkAdvanceResultView> {
     return this.bridge.advanceGrowthWork(input);
+  }
+
+  listRelations(): Promise<readonly PersonProfileView[]> {
+    return this.bridge.listRelations();
+  }
+
+  getRelationDetail(
+    personId: string,
+    interactionLimit?: number,
+  ): Promise<PersonDetailSnapshotView> {
+    return this.bridge.getRelationDetail(personId, interactionLimit);
+  }
+
+  getRelationsSettings(): Promise<SocialSettingsView> {
+    return this.bridge.getRelationsSettings();
+  }
+
+  updateRelationsSettings(
+    patch: UpdateSocialSettingsInputView,
+  ): Promise<SocialSettingsView> {
+    return this.bridge.updateRelationsSettings(patch);
+  }
+
+  listRelationsAudits(options?: {
+    readonly personId?: string;
+    readonly limit?: number;
+  }): Promise<readonly RelationshipAuditRecordView[]> {
+    return this.bridge.listRelationsAudits(options);
+  }
+
+  createRelationPerson(
+    input: CreatePersonInputView,
+  ): Promise<CreatePersonResultView> {
+    return this.bridge.createRelationPerson(input);
+  }
+
+  updateRelationPerson(
+    input: UpdatePersonInputView,
+  ): Promise<PersonProfileView> {
+    return this.bridge.updateRelationPerson(input);
+  }
+
+  setRelationConsent(
+    personId: string,
+    consent: ProactiveConsentStatus,
+    note?: string,
+  ): Promise<PersonProfileView> {
+    return this.bridge.setRelationConsent(personId, consent, note);
+  }
+
+  setRelationStopChat(
+    personId: string,
+    active: boolean,
+    options?: { readonly durationMs?: number | null; readonly reason?: string },
+  ): Promise<PersonProfileView> {
+    return this.bridge.setRelationStopChat(personId, active, options);
+  }
+
+  bindRelationIdentity(
+    personId: string,
+    channel: ExternalChannel,
+    externalId: string,
+  ): Promise<PersonProfileView> {
+    return this.bridge.bindRelationIdentity(personId, channel, externalId);
+  }
+
+  previewRelationOutreach(
+    personId: string,
+    text: string,
+  ): Promise<ProactiveOutreachPreviewView> {
+    return this.bridge.previewRelationOutreach(personId, text);
+  }
+
+  sendRelationOutreach(
+    personId: string,
+    text: string,
+  ): Promise<ProactiveOutreachSendResultView> {
+    return this.bridge.sendRelationOutreach(personId, text);
+  }
+
+  getEnvironment(): Promise<WorldStateSnapshotView> {
+    return this.bridge.getEnvironment();
+  }
+
+  refreshEnvironment(): Promise<WorldStateSnapshotView> {
+    return this.bridge.refreshEnvironment();
+  }
+
+  updateEnvironmentSettings(
+    patch: UpdateEnvironmentSettingsInputView,
+  ): Promise<EnvironmentSettingsView> {
+    return this.bridge.updateEnvironmentSettings(patch);
+  }
+
+  listEnvironmentAudits(options?: {
+    readonly limit?: number;
+    readonly since?: string;
+  }): Promise<readonly SubjectIsolationAuditRecordView[]> {
+    return this.bridge.listEnvironmentAudits(options);
   }
 
   /** 读取人格。 */

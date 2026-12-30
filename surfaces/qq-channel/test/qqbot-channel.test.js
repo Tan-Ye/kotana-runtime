@@ -120,6 +120,33 @@ describe("QqBotChannel", () => {
     );
   });
 
+  it("支持动态更新额外允许的白名单并始终保留绑定人", async () => {
+    const fake = createFakeBot();
+    const { channel, received } = createChannel(fake, { allowOpenid: "owner" });
+
+    await channel.start();
+    channel.setAllowedOpenids(["friend-1"]);
+    fake.emitMessage({ kind: "c2c", messageId: "m1", content: "hi", author: { id: "stranger" } });
+    fake.emitMessage({ kind: "c2c", messageId: "m2", content: "hi", author: { id: "friend-1" } });
+    fake.emitMessage({ kind: "c2c", messageId: "m3", content: "hi", author: { id: "owner" } });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.deepEqual(
+      received.map((message) => message.messageId),
+      ["m2", "m3"],
+    );
+
+    channel.setAllowedOpenids([]);
+    fake.emitMessage({ kind: "c2c", messageId: "m4", content: "hi", author: { id: "friend-1" } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.deepEqual(
+      received.map((message) => message.messageId),
+      ["m2", "m3"],
+    );
+  });
+
   it("发送时带上会话范围、目标与回复的消息 ID", async () => {
     const fake = createFakeBot();
     const { channel } = createChannel(fake);

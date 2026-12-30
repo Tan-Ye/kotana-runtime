@@ -47,6 +47,13 @@ export interface ProactiveServiceOptions {
   readonly activityContext?: ProactiveActivityContext;
   /** 最近活跃渠道记录；用于把问候送回用户刚用过的入口。 */
   readonly activityStore?: ProactiveActivityStore;
+  /** 可选：投递前门禁（如停聊、免打扰、频次上限与急停校验）。 */
+  readonly deliveryGuard?: (input: {
+    readonly nowIso: string;
+    readonly manual: boolean;
+  }) => Promise<{ readonly allowed: boolean; readonly reason?: string }>;
+  /** 可选：投递成功后回调（供上层统一计入每日主动联系次数）。 */
+  readonly onDelivered?: (record: ProactiveDeliveryRecord) => Promise<void> | void;
   /** 当前时间（毫秒）。 */
   readonly now?: () => number;
   /** 定时器实现，测试时可以注入。 */
@@ -141,12 +148,29 @@ export class ProactiveService {
    * 手动触发不受 enabled 限制；生成一次文本后交给投递服务，
    * 只有第一个成功渠道会收到这条问候。投递记录写回设置。
    */
-  async triggerNow(): Promise<string> {
+  async triggerNow(options?: { readonly manual?: boolean }): Promise<string> {
     if (this.firing) {
       throw new CompanionPresenceError(
         "ALREADY_FIRING",
         "上一次主动关心还在生成中",
       );
+    }
+
+    const manual = options?.manual ?? true;
+    const nowIso = this.nowIso();
+
+    if (this.options.deliveryGuard) {
+      const verdict = await this.options.deliveryGuard({ nowIso, manual });
+      if (!verdict.allowed) {
+        const message = verdict.reason ?? "当前不满足主动关心发送条件";
+        if (!manual) {
+          this.options.onError?.(
+            new CompanionPresenceError("BLOCKED_BY_GUARD", message),
+          );
+          return "";
+        }
+        throw new CompanionPresenceError("BLOCKED_BY_GUARD", message);
+      }
     }
 
     this.firing = true;
@@ -170,6 +194,13 @@ export class ProactiveService {
       }
 
       await this.saveDelivery(record, this.nowIso());
+      if (this.options.onDelivered) {
+        await Promise.resolve(this.options.onDelivered(record)).catch(
+          (error: unknown) => {
+            this.options.onError?.(error);
+          },
+        );
+      }
       // 活动数据也是记忆来源：主动关心时顺带补一条当天记忆。
       await this.options.activityContext
         ?.syncDailyMemory()
@@ -244,7 +275,7 @@ export class ProactiveService {
     const delay = Math.max(5_000, intervalMs - elapsed);
     const timer = (this.options.setTimeoutImpl ?? setTimeout)(() => {
       this.timer = undefined;
-      void this.triggerNow()
+      void this.triggerNow({ manual: false })
         .catch((error: unknown) => {
           this.options.onError?.(error);
         })

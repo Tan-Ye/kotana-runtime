@@ -172,6 +172,11 @@ export interface CaptureConversationInput {
   readonly assistantText: string;
   /** 消息来源渠道。 */
   readonly origin?: MessageOrigin;
+  /** 对话主体上下文；外部联系人会话用于强制隔离记忆归属。 */
+  readonly subjectContext?: {
+    readonly subjectType: "owner" | "person";
+    readonly subjectId: string;
+  };
 }
 
 /** 一次派活结果的上下文。 */
@@ -231,6 +236,9 @@ export class MemoryCaptureService {
       sessionKind: sessionKindOf(input.session),
       sessionId: input.session.id,
       source: sourceOf(input.origin),
+      ...(input.subjectContext === undefined
+        ? {}
+        : { subjectContext: input.subjectContext }),
     });
   }
 
@@ -352,6 +360,10 @@ export class MemoryCaptureService {
     readonly sessionKind: MemorySessionKind;
     readonly sessionId: string;
     readonly source: MemorySource;
+    readonly subjectContext?: {
+      readonly subjectType: "owner" | "person";
+      readonly subjectId: string;
+    };
   }): Promise<void> {
     let candidates: readonly MemoryCandidate[];
 
@@ -372,14 +384,25 @@ export class MemoryCaptureService {
         const rawKotana = isRecord(candidate.metadata?.["kotana"])
           ? (candidate.metadata["kotana"] as Record<string, unknown>)
           : undefined;
+        const rawSubjectType =
+          parseCandidateSubjectType(rawKotana?.["subjectType"]) ?? "owner";
+        const isExternalPerson = input.subjectContext?.subjectType === "person";
+        const subjectType: ExperienceSubjectType =
+          isExternalPerson && (rawSubjectType === "owner" || rawSubjectType === "unknown")
+            ? "person"
+            : rawSubjectType;
+        const subjectId =
+          isExternalPerson && subjectType === "person"
+            ? input.subjectContext!.subjectId
+            : typeof rawKotana?.["subjectId"] === "string"
+              ? rawKotana["subjectId"]
+              : input.subjectContext?.subjectId;
         const guarded = guardExperienceWrite({
           content: candidate.content,
           ...(candidate.type === undefined ? {} : { type: candidate.type }),
           channelSource: input.source,
-          subjectType: parseCandidateSubjectType(rawKotana?.["subjectType"]) ?? "owner",
-          ...(typeof rawKotana?.["subjectId"] === "string"
-            ? { subjectId: rawKotana["subjectId"] }
-            : {}),
+          subjectType,
+          ...(subjectId === undefined ? {} : { subjectId }),
           source: parseCandidateSource(rawKotana?.["source"]) ?? "conversation",
           ...(typeof rawKotana?.["confidence"] === "number"
             ? { confidence: rawKotana["confidence"] }

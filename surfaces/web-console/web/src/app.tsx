@@ -545,6 +545,51 @@ export function App({
       advanceGrowthWork: (
         input: Parameters<typeof store.advanceGrowthWork>[0],
       ) => store.advanceGrowthWork(input),
+      listRelations: () => store.listRelations(),
+      getRelationDetail: (personId: string, interactionLimit?: number) =>
+        store.getRelationDetail(personId, interactionLimit),
+      getRelationsSettings: () => store.getRelationsSettings(),
+      updateRelationsSettings: (
+        patch: Parameters<typeof store.updateRelationsSettings>[0],
+      ) => store.updateRelationsSettings(patch),
+      listRelationsAudits: (options?: {
+        readonly personId?: string;
+        readonly limit?: number;
+      }) => store.listRelationsAudits(options),
+      createRelationPerson: (
+        input: Parameters<typeof store.createRelationPerson>[0],
+      ) => store.createRelationPerson(input),
+      updateRelationPerson: (
+        input: Parameters<typeof store.updateRelationPerson>[0],
+      ) => store.updateRelationPerson(input),
+      setRelationConsent: (
+        personId: string,
+        consent: Parameters<typeof store.setRelationConsent>[1],
+        note?: string,
+      ) => store.setRelationConsent(personId, consent, note),
+      setRelationStopChat: (
+        personId: string,
+        active: boolean,
+        options?: { readonly durationMs?: number | null; readonly reason?: string },
+      ) => store.setRelationStopChat(personId, active, options),
+      bindRelationIdentity: (
+        personId: string,
+        channel: Parameters<typeof store.bindRelationIdentity>[1],
+        externalId: string,
+      ) => store.bindRelationIdentity(personId, channel, externalId),
+      previewRelationOutreach: (personId: string, text: string) =>
+        store.previewRelationOutreach(personId, text),
+      sendRelationOutreach: (personId: string, text: string) =>
+        store.sendRelationOutreach(personId, text),
+      getEnvironment: () => store.getEnvironment(),
+      refreshEnvironment: () => store.refreshEnvironment(),
+      updateEnvironmentSettings: (
+        patch: Parameters<typeof store.updateEnvironmentSettings>[0],
+      ) => store.updateEnvironmentSettings(patch),
+      listEnvironmentAudits: (options?: {
+        readonly limit?: number;
+        readonly since?: string;
+      }) => store.listEnvironmentAudits(options),
     }),
     [store],
   );
@@ -566,7 +611,11 @@ export function App({
   const lifeTab: LifeDailyTab =
     tab === "home" || tab === "works" ? tab : "overview";
   const observerTab: ObserverTab =
-    tab === "individual" || tab === "experience" || tab === "growth"
+    tab === "individual" ||
+    tab === "experience" ||
+    tab === "growth" ||
+    tab === "relations" ||
+    tab === "environment"
       ? tab
       : "vitals";
   const automationTab: AutomationTab = tab === "agents" ? "agents" : "watch";

@@ -145,8 +145,9 @@ export const CLI_HELP = `Kotana 本地 CLI
                        查看、搜索、编辑、归档、永久删除或导出长期记忆
   /persona [name|summary|description|reset]
                        查看或修改可持久化的人格；下一轮对话生效
-  /activity [remember]
-                       查看采集数据形成的今日活动摘要，或写入长期记忆
+  /activity [remember|world]
+                       查看采集数据形成的今日活动摘要、写入记忆或查看主客体分离环境快照
+  /env                 等价于 /activity world
   /proactive [status|on|off|interval <分钟>|now]
                        主动关心的开关、间隔与立即触发（默认关闭）
   /individual          查看持续个体身份、三套时间、先天/后天人格与风格档案
@@ -164,6 +165,8 @@ export const CLI_HELP = `Kotana 本地 CLI
                        查看与控制内在状态、自主活动、目标与个人空间
   /growth [status|interests|goals|works|skills|sync|reflect <daily|weekly|monthly>]
                        查看成长与反思进度（兴趣、跨日目标、作品、技能与周期反思）
+  /relations [show|add|consent|stop|boundary|outreach|audit]
+                       查看与管理多维人际关系、主动联系许可、停聊与免打扰设置
   /agents                             检测本机可用执行者、桌面客户端与本地模型服务
   /agents role <id> <岗位>            给检测到的执行者设置工作岗位
   /agents role <id> --clear           清除执行者的工作岗位

@@ -23,6 +23,14 @@ import {
   StatusChip,
 } from "@/components/desk-ui";
 import { PageHeader } from "@/components/page-header";
+import {
+  RelationsTab,
+  type ObserverRelationsActions,
+} from "@/components/observer-relations-panel";
+import {
+  EnvironmentTab,
+  type ObserverEnvironmentActions,
+} from "@/components/observer-environment-panel";
 import { formatDateTime, formatShortDateTime } from "@/lib/format";
 import {
   ATTENTION_LABELS,
@@ -86,7 +94,9 @@ import type {
 import type { ObserverTab } from "@/lib/views";
 
 /** 生命观测中心依赖的操作面（全部走控制面双向管道）。 */
-export interface ObserverActions {
+export interface ObserverActions
+  extends ObserverRelationsActions,
+    ObserverEnvironmentActions {
   readonly getLife: () => Promise<LifeSnapshotView>;
   readonly updateLifeSettings: (
     patch: UpdateLifeSettingsInput,
@@ -398,6 +408,22 @@ export function ObserverView({
           setNotice={setNotice}
           actions={actions}
           onReload={() => loadAll(true)}
+        />
+      ) : tab === "relations" ? (
+        <RelationsTab
+          busy={busy}
+          setBusy={setBusy}
+          setError={setError}
+          setNotice={setNotice}
+          actions={actions}
+        />
+      ) : tab === "environment" ? (
+        <EnvironmentTab
+          busy={busy}
+          setBusy={setBusy}
+          setError={setError}
+          setNotice={setNotice}
+          actions={actions}
         />
       ) : (
         <GrowthTab

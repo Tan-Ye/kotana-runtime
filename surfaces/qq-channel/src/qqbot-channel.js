@@ -35,6 +35,7 @@ import { QQBot } from "@tencent-connect/qqbot-nodejs";
  * @property {string} appId QQ 开放平台 AppID。
  * @property {string} appSecret QQ 开放平台 AppSecret。
  * @property {string} [allowOpenid] 私聊白名单 openid；有值时只处理该用户的消息。
+ * @property {string[]} [allowOpenids] 额外允许的私聊白名单 openid 列表；与 allowOpenid 合并生效。
  * @property {(level: "info" | "warn" | "error", message: string, meta?: Record<string, unknown>) => void} [log] 结构化日志出口。
  * @property {(status: { name: string, state: "idle" | "connecting" | "connected" | "failed", lastError?: string }) => void} [onStateChange] 连接状态变化回调。
  * @property {number} [connectTimeoutMs] 连接建立等待上限，默认 15 秒。
@@ -66,6 +67,8 @@ export class QqBotChannel {
   #options;
   /** @type {string | undefined} */
   #allowOpenid;
+  /** @type {Set<string>} */
+  #extraAllowedOpenids;
   /** @type {((message: InboundChatMessage) => void | Promise<void>) | undefined} */
   #handler;
   /** @type {QqBotLike | undefined} */
@@ -81,6 +84,31 @@ export class QqBotChannel {
   constructor(options) {
     this.#options = options;
     this.#allowOpenid = options.allowOpenid;
+    this.#extraAllowedOpenids = new Set(
+      Array.isArray(options.allowOpenids)
+        ? options.allowOpenids
+            .filter((item) => typeof item === "string")
+            .map((item) => item.trim())
+            .filter(Boolean)
+        : [],
+    );
+  }
+
+  /**
+   * 运行时更新额外允许的私聊白名单（绑定人 allowOpenid 始终保留）。
+   *
+   * @param {readonly string[]} openids
+   */
+  setAllowedOpenids(openids) {
+    const next = new Set();
+    if (Array.isArray(openids)) {
+      for (const item of openids) {
+        if (typeof item === "string" && item.trim()) {
+          next.add(item.trim());
+        }
+      }
+    }
+    this.#extraAllowedOpenids = next;
   }
 
   /**
@@ -245,8 +273,15 @@ export class QqBotChannel {
       return;
     }
 
-    if (this.#allowOpenid !== undefined && this.#allowOpenid !== senderId) {
-      this.#options.log?.("warn", "忽略非绑定用户的私聊", { senderId });
+    const hasAllowlist =
+      this.#allowOpenid !== undefined || this.#extraAllowedOpenids.size > 0;
+    const isAllowed =
+      !hasAllowlist ||
+      senderId === this.#allowOpenid ||
+      this.#extraAllowedOpenids.has(senderId);
+
+    if (!isAllowed) {
+      this.#options.log?.("warn", "忽略非白名单用户的私聊", { senderId });
       return;
     }
 

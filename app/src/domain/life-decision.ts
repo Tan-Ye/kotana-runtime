@@ -67,6 +67,13 @@ export interface ExcludedCandidate {
   readonly reason: string;
 }
 
+/** 可选的外部环境感知提示（纯只读，严禁混入自身经历）。 */
+export interface EnvironmentDecisionHint {
+  readonly userPresence: "focused" | "active" | "idle" | "unknown";
+  readonly isUserMediaActive: boolean;
+  readonly collectorAvailable: boolean;
+}
+
 /** 决策输入上下文。 */
 export interface DecisionContext {
   readonly state: LifeState;
@@ -81,6 +88,8 @@ export interface DecisionContext {
   readonly hasOrganizableMemories: boolean;
   readonly hasDiaryToday: boolean;
   readonly hasActivitiesToday: boolean;
+  /** 可选：环境感知提示（未知状态不改变决策）。 */
+  readonly environment?: EnvironmentDecisionHint;
   /** 确定性探索种子（0~1），便于单元测试复现。 */
   readonly explorationSeed?: number;
 }
@@ -382,6 +391,17 @@ function scoreCandidate(
         (state.energy < 0.32 ? 0.28 : 0) +
         (state.mood.current === "fatigued" ? 0.22 : 0);
       break;
+  }
+
+  // 环境感知温和适配：用户空闲时适合安静阅读/整理，用户专注时避免打扰倾向。
+  if (context.environment?.userPresence === "idle") {
+    if (candidate.kind === "read_book" || candidate.kind === "organize_memory") {
+      environmentFit += 0.05;
+    }
+  } else if (context.environment?.userPresence === "focused") {
+    if (candidate.kind === "write_note" || candidate.kind === "write_diary") {
+      environmentFit += 0.03;
+    }
   }
 
   // 低精力时显著放大高耗能活动的精力成本。
