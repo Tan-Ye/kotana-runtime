@@ -196,4 +196,48 @@ describe("UrlGuard", () => {
       return isWebExplorerError(err) && err.code === "INVALID_CONFIG";
     });
   });
+
+  it("allowProxyFakeIp 默认关闭，开启后仅放行域名 DNS 解析到 198.18.0.0/15", async () => {
+    const fakeIpDns: DnsLookupFn = async () => [{ address: "198.18.0.87", family: 4 }];
+    const defaultGuard = new UrlGuard({ dnsLookup: fakeIpDns });
+    await assertErrorCode(() => defaultGuard.inspect("https://example.com/"), "SSRF_BLOCKED");
+
+    const optInGuard = new UrlGuard({ allowProxyFakeIp: true, dnsLookup: fakeIpDns });
+    const allowed = await optInGuard.inspect("https://example.com/");
+    assert.equal(allowed.allowed, true);
+    assert.deepEqual(allowed.resolvedAddresses, ["198.18.0.87"]);
+
+    // 字面量 Fake-IP、本机/内部域名、其他受禁网段及 IPv6 映射地址仍必须硬拦截。
+    await assertErrorCode(() => optInGuard.inspect("http://198.18.0.1/"), "SSRF_BLOCKED");
+    await assertErrorCode(() => optInGuard.inspect("http://localhost/"), "SSRF_BLOCKED");
+    await assertErrorCode(() => optInGuard.inspect("http://a.local/"), "SSRF_BLOCKED");
+
+    const stillBlockedDns: readonly string[] = [
+      "127.0.0.1",
+      "10.0.0.1",
+      "169.254.169.254",
+      "::ffff:198.18.0.1",
+    ];
+    for (const addr of stillBlockedDns) {
+      const g = new UrlGuard({
+        allowProxyFakeIp: true,
+        dnsLookup: async () => [{ address: addr, family: addr.includes(":") ? 6 : 4 }],
+      });
+      await assertErrorCode(() => g.inspect("https://example.com/"), "SSRF_BLOCKED");
+    }
+
+    const mixedGuard = new UrlGuard({
+      allowProxyFakeIp: true,
+      dnsLookup: async () => [
+        { address: "198.18.0.87", family: 4 },
+        { address: "10.0.0.5", family: 4 },
+      ],
+    });
+    await assertErrorCode(() => mixedGuard.inspect("https://example.com/"), "SSRF_BLOCKED");
+
+    assert.throws(
+      () => new UrlGuard({ allowProxyFakeIp: "true" as unknown as boolean }),
+      (err: unknown) => isWebExplorerError(err) && err.code === "INVALID_CONFIG",
+    );
+  });
 });

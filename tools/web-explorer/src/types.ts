@@ -47,6 +47,11 @@ export interface WebExplorerOptions {
   readonly allowedDomains?: readonly string[];
   /** 禁止访问的域名黑名单（优先级高于白名单）。 */
   readonly blockedDomains?: readonly string[];
+  /**
+   * 允许域名经 DNS 解析到 198.18.0.0/15（常见本机 TUN/Fake-IP 代理地址池），默认 false。
+   * 仅作用于域名 DNS 解析结果；URL 字面量 IP（如 http://198.18.0.1/）与其余受禁网段仍硬拦截。
+   */
+  readonly allowProxyFakeIp?: boolean;
   /** 自定义 User-Agent。 */
   readonly userAgent?: string;
   /** 显式配置的搜索适配器。 */

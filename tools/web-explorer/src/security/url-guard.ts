@@ -20,12 +20,21 @@ interface Ipv4Cidr {
   readonly base: number;
   readonly mask: number;
   readonly label: string;
+  readonly isProxyFakeIpRange?: boolean;
 }
 
-function makeIpv4Cidr(a: number, b: number, c: number, d: number, prefix: number, label: string): Ipv4Cidr {
+function makeIpv4Cidr(
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+  prefix: number,
+  label: string,
+  isProxyFakeIpRange?: boolean,
+): Ipv4Cidr {
   const base = (((a << 24) | (b << 16) | (c << 8) | d) >>> 0);
   const mask = prefix === 0 ? 0 : ((0xffffffff << (32 - prefix)) >>> 0);
-  return { base: (base & mask) >>> 0, mask, label };
+  return { base: (base & mask) >>> 0, mask, label, isProxyFakeIpRange };
 }
 
 /** 拦截的 IPv4 CIDR 网段集合（回环、私网、CGNAT、链路本地、云元数据、组播与保留段）。 */
@@ -37,7 +46,7 @@ const BLOCKED_IPV4_CIDRS: readonly Ipv4Cidr[] = [
   makeIpv4Cidr(169, 254, 0, 0, 16, "169.254.0.0/16 (链路本地/云元数据)"),
   makeIpv4Cidr(172, 16, 0, 0, 12, "172.16.0.0/12 (私网)"),
   makeIpv4Cidr(192, 168, 0, 0, 16, "192.168.0.0/16 (私网)"),
-  makeIpv4Cidr(198, 18, 0, 0, 15, "198.18.0.0/15 (基准测试保留)"),
+  makeIpv4Cidr(198, 18, 0, 0, 15, "198.18.0.0/15 (基准测试保留)", true),
   makeIpv4Cidr(224, 0, 0, 0, 4, "224.0.0.0/4 (组播)"),
   makeIpv4Cidr(240, 0, 0, 0, 4, "240.0.0.0/4 (保留/广播)"),
 ];
@@ -47,6 +56,11 @@ export interface UrlGuardOptions {
   readonly allowedDomains?: readonly string[];
   /** 禁止访问的域名黑名单（优先级高于白名单）。 */
   readonly blockedDomains?: readonly string[];
+  /**
+   * 允许域名经 DNS 解析到 198.18.0.0/15（常见本机 TUN/Fake-IP 代理地址池），默认 false。
+   * URL 字面量 IP（如 http://198.18.0.1/）与其余受禁网段仍硬拦截。
+   */
+  readonly allowProxyFakeIp?: boolean;
   /** 可注入的 DNS 解析函数，默认使用 node:dns/promises 的全记录解析。 */
   readonly dnsLookup?: DnsLookupFn;
 }
@@ -275,8 +289,14 @@ export function parseIpv6Hextets(ip: string): Uint16Array | null {
 }
 
 /** 校验 32 位 IPv4 地址是否落在受禁网段内。 */
-function checkBlockedIpv4Uint32(ipv4: number): { readonly blocked: boolean; readonly reason?: string } {
+function checkBlockedIpv4Uint32(
+  ipv4: number,
+  allowProxyFakeIp = false,
+): { readonly blocked: boolean; readonly reason?: string } {
   for (const cidr of BLOCKED_IPV4_CIDRS) {
+    if (allowProxyFakeIp && cidr.isProxyFakeIpRange) {
+      continue;
+    }
     if (((ipv4 & cidr.mask) >>> 0) === cidr.base) {
       return { blocked: true, reason: `命中受禁 IPv4 网段 ${cidr.label}` };
     }
@@ -287,7 +307,10 @@ function checkBlockedIpv4Uint32(ipv4: number): { readonly blocked: boolean; read
 /**
  * 判断 IPv4 / IPv6 地址是否属于禁止访问的回环、私网、链路本地、云元数据或映射地址。
  */
-export function isBlockedIp(ip: string): { readonly blocked: boolean; readonly reason?: string } {
+export function isBlockedIp(
+  ip: string,
+  options?: { readonly allowProxyFakeIp?: boolean },
+): { readonly blocked: boolean; readonly reason?: string } {
   const cleaned = stripIpv6Brackets(ip.trim());
   if (cleaned.length === 0) {
     return { blocked: true, reason: "空 IP 地址" };
@@ -367,7 +390,7 @@ export function isBlockedIp(ip: string): { readonly blocked: boolean; readonly r
   if (ipv4 === null) {
     return { blocked: true, reason: "无法解析的 IP 地址" };
   }
-  return checkBlockedIpv4Uint32(ipv4);
+  return checkBlockedIpv4Uint32(ipv4, options?.allowProxyFakeIp === true);
 }
 
 /** 精确匹配域名或其子域名。 */
@@ -387,11 +410,20 @@ const defaultDnsLookup: DnsLookupFn = async (hostname: string) => {
 export class UrlGuard {
   private readonly allowedDomains: readonly string[];
   private readonly blockedDomains: readonly string[];
+  private readonly allowProxyFakeIp: boolean;
   private readonly dnsLookup: DnsLookupFn;
 
   constructor(options?: UrlGuardOptions) {
     this.allowedDomains = validateDomainList(options?.allowedDomains, "allowedDomains");
     this.blockedDomains = validateDomainList(options?.blockedDomains, "blockedDomains");
+    if (options?.allowProxyFakeIp !== undefined && typeof options.allowProxyFakeIp !== "boolean") {
+      throw new WebExplorerError(
+        WEB_EXPLORER_ERROR_CODES.INVALID_CONFIG,
+        "allowProxyFakeIp 必须是布尔值",
+        { details: { allowProxyFakeIp: options.allowProxyFakeIp } },
+      );
+    }
+    this.allowProxyFakeIp = options?.allowProxyFakeIp === true;
     if (options?.dnsLookup !== undefined && typeof options.dnsLookup !== "function") {
       throw new WebExplorerError(
         WEB_EXPLORER_ERROR_CODES.INVALID_CONFIG,
@@ -521,7 +553,7 @@ export class UrlGuard {
       resolvedAddresses = [];
       for (const record of records) {
         const address = record.address;
-        const check = isBlockedIp(address);
+        const check = isBlockedIp(address, { allowProxyFakeIp: this.allowProxyFakeIp });
         if (check.blocked) {
           throw new WebExplorerError(
             WEB_EXPLORER_ERROR_CODES.SSRF_BLOCKED,

@@ -2,6 +2,14 @@
 
 本项目遵循语义化版本规范，对外 JSON 契约携带 `schemaVersion: 1`（字段只增不减）。
 
+## [Unreleased]
+
+### 新增
+- 新增默认关闭的 `allowProxyFakeIp` / `--allow-proxy-fake-ip` 显式开关，仅在开启时放行域名经 DNS 解析到 `198.18.0.0/15`（兼容本机 TUN/Fake-IP 代理），URL 字面量 IP 与其他受禁网段仍硬拦截。
+
+### 优化
+- 优化 HTML 正文与 Markdown 抽取：保留 `<pre>` 代码块与嵌套列表缩进；支持单 `<pre>` 多 `<code>` 块与外层 `language-*` 识别；清理复制/切换按钮、语言角标、标题自链锚点与零宽字符；修复 `<dl>/<dt>/<dd>/<summary>` 块边界与 HTML5 省略闭合标签表格解析；补齐纯文本有序/嵌套列表及站点名 `og:title` 标题回退。
+
 ## [0.1.0] - 2026-12-30
 
 ### 新增

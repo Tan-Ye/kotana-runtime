@@ -35,22 +35,25 @@ const HELP_TEXT = `用法：web-explorer <子命令> [选项]
 
 子命令：
   inspect --url <url> [--allowed-domain <domain>]... [--blocked-domain <domain>]...
+          [--allow-proxy-fake-ip]
       仅校验 URL 协议、域名策略与 SSRF/DNS 安全性，不下载正文
 
   read --url <url> [--max-chars <int>] [--cache-dir <abs-path>] [--cache-ttl-ms <int>]
        [--skip-cache] [--timeout-ms <int>] [--max-bytes <int>] [--max-redirects <int>]
        [--min-domain-interval-ms <int>] [--allowed-domain <domain>]...
-       [--blocked-domain <domain>]... [--user-agent <ua>]
+       [--blocked-domain <domain>]... [--allow-proxy-fake-ip] [--user-agent <ua>]
       读取网页/文本/JSON 并输出结构化元数据、干净正文、轻量 Markdown 与链接
 
   links --url <url> [--same-origin-only] [--timeout-ms <int>] [--max-bytes <int>]
         [--max-redirects <int>] [--min-domain-interval-ms <int>]
-        [--allowed-domain <domain>]... [--blocked-domain <domain>]... [--user-agent <ua>]
+        [--allowed-domain <domain>]... [--blocked-domain <domain>]...
+        [--allow-proxy-fake-ip] [--user-agent <ua>]
       提取规范化去重后的 http/https 链接列表
 
   feed --url <url> [--limit <int>] [--timeout-ms <int>] [--max-bytes <int>]
        [--max-redirects <int>] [--min-domain-interval-ms <int>]
-       [--allowed-domain <domain>]... [--blocked-domain <domain>]... [--user-agent <ua>]
+       [--allowed-domain <domain>]... [--blocked-domain <domain>]...
+       [--allow-proxy-fake-ip] [--user-agent <ua>]
       只读解析 RSS 2.0 / RSS 1.0 / Atom 1.0 订阅源
 
   search --query <text> --provider <searxng|brave|tavily> [--endpoint <url>]
@@ -61,6 +64,10 @@ const HELP_TEXT = `用法：web-explorer <子命令> [选项]
 
   --help, -h
       显示帮助信息
+
+说明：
+  --allow-proxy-fake-ip  允许域名经 DNS 解析到 198.18.0.0/15（常见本机 TUN/Fake-IP 代理
+                         地址池），默认关闭；URL 字面量 IP 与其余受禁网段仍硬拦截。
 
 退出码：
   0  成功
@@ -96,10 +103,23 @@ const VALUE_FLAGS = new Set<string>([
 
 const REPEATABLE_FLAGS = new Set<string>(["--allowed-domain", "--blocked-domain"]);
 
-const BOOLEAN_FLAGS = new Set<string>(["--same-origin-only", "--skip-cache", "--help", "-h"]);
+const BOOLEAN_FLAGS = new Set<string>([
+  "--same-origin-only",
+  "--skip-cache",
+  "--allow-proxy-fake-ip",
+  "--help",
+  "-h",
+]);
 
 const SUBCOMMAND_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
-  inspect: new Set(["--url", "--allowed-domain", "--blocked-domain", "--help", "-h"]),
+  inspect: new Set([
+    "--url",
+    "--allowed-domain",
+    "--blocked-domain",
+    "--allow-proxy-fake-ip",
+    "--help",
+    "-h",
+  ]),
   read: new Set([
     "--url",
     "--max-chars",
@@ -112,6 +132,7 @@ const SUBCOMMAND_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
     "--min-domain-interval-ms",
     "--allowed-domain",
     "--blocked-domain",
+    "--allow-proxy-fake-ip",
     "--user-agent",
     "--help",
     "-h",
@@ -125,6 +146,7 @@ const SUBCOMMAND_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
     "--min-domain-interval-ms",
     "--allowed-domain",
     "--blocked-domain",
+    "--allow-proxy-fake-ip",
     "--user-agent",
     "--help",
     "-h",
@@ -138,6 +160,7 @@ const SUBCOMMAND_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
     "--min-domain-interval-ms",
     "--allowed-domain",
     "--blocked-domain",
+    "--allow-proxy-fake-ip",
     "--user-agent",
     "--help",
     "-h",
@@ -399,6 +422,7 @@ export async function runCli(argv: readonly string[], io?: CliIo): Promise<numbe
           ...commonIo,
           allowedDomains: getDomainList(parsed, "--allowed-domain"),
           blockedDomains: getDomainList(parsed, "--blocked-domain"),
+          allowProxyFakeIp: parsed.booleans.has("--allow-proxy-fake-ip"),
         });
         result = await explorer.inspectUrl(url);
         break;
@@ -416,6 +440,7 @@ export async function runCli(argv: readonly string[], io?: CliIo): Promise<numbe
           minDomainIntervalMs: getOptionalIntFlag(parsed, "--min-domain-interval-ms"),
           allowedDomains: getDomainList(parsed, "--allowed-domain"),
           blockedDomains: getDomainList(parsed, "--blocked-domain"),
+          allowProxyFakeIp: parsed.booleans.has("--allow-proxy-fake-ip"),
           userAgent: getSingleValue(parsed, "--user-agent"),
         });
         result = await explorer.readPage(url, {
@@ -435,6 +460,7 @@ export async function runCli(argv: readonly string[], io?: CliIo): Promise<numbe
           minDomainIntervalMs: getOptionalIntFlag(parsed, "--min-domain-interval-ms"),
           allowedDomains: getDomainList(parsed, "--allowed-domain"),
           blockedDomains: getDomainList(parsed, "--blocked-domain"),
+          allowProxyFakeIp: parsed.booleans.has("--allow-proxy-fake-ip"),
           userAgent: getSingleValue(parsed, "--user-agent"),
         });
         result = await explorer.extractLinks(url, {
@@ -453,6 +479,7 @@ export async function runCli(argv: readonly string[], io?: CliIo): Promise<numbe
           minDomainIntervalMs: getOptionalIntFlag(parsed, "--min-domain-interval-ms"),
           allowedDomains: getDomainList(parsed, "--allowed-domain"),
           blockedDomains: getDomainList(parsed, "--blocked-domain"),
+          allowProxyFakeIp: parsed.booleans.has("--allow-proxy-fake-ip"),
           userAgent: getSingleValue(parsed, "--user-agent"),
         });
         result = await explorer.readFeed(url, {

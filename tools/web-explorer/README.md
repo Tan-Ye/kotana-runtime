@@ -91,6 +91,7 @@ try {
 | `minDomainIntervalMs?` | `1000` | 同一主机名两次请求的最小间隔（毫秒）。 |
 | `allowedDomains?` | 不限 | 域名白名单（精确或子域名匹配）。 |
 | `blockedDomains?` | 无 | 域名黑名单（优先级高于白名单）。 |
+| `allowProxyFakeIp?` | `false` | 显式允许**域名经 DNS 解析**到 `198.18.0.0/15`（常见本机 TUN/Fake-IP 代理地址池）；URL 字面量 IP 与其他受禁网段仍硬拦截。 |
 | `userAgent?` | 内置默认 | 自定义 `User-Agent`。 |
 | `searchProvider?` | 未配置 | 显式搜索适配器（`SearxngSearchProvider` / `BraveSearchProvider` / `TavilySearchProvider`）。 |
 | `fetchImpl?` / `dnsLookup?` / `now?` / `sleep?` | 系统默认 | 测试/宿主可注入依赖，支撑 100% 离线确定性测试。 |
@@ -108,6 +109,9 @@ try {
 ```bash
 # URL 安全检查（不下载正文）
 node tools/web-explorer/src/main.ts inspect --url https://example.com/
+
+# 本机开启 TUN Fake-IP 代理（域名解析到 198.18.0.0/15）时可显式启用兼容开关
+node tools/web-explorer/src/main.ts inspect --url https://example.com/ --allow-proxy-fake-ip
 
 # 阅读网页（可选绝对路径磁盘缓存）
 node tools/web-explorer/src/main.ts read --url https://example.com/article --max-chars 12000 --cache-dir D:/tmp/web-cache
@@ -147,6 +151,7 @@ node tools/web-explorer/src/main.ts search --query "kotana" --provider tavily --
 ## 安全边界与已知限制
 
 - **SSRF 防护**：默认拦截 `0.0.0.0/8`、`10.0.0.0/8`、`100.64.0.0/10`、`127.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.168.0.0/16`、`198.18.0.0/15`、`224.0.0.0/4`、`240.0.0.0/4`、`::/128`、`::1/128`、`::ffff:*`、`fc00::/7`、`fe80::/10`、`fec0::/10`、`ff00::/8`、zone ID 及 NAT64/6to4 内嵌受禁 IP，并检查 DNS 返回的全部 IP 记录；`redirect: "manual"` 每跳重新校验。
+- **TUN Fake-IP 代理兼容边界**：默认仍拦截 `198.18.0.0/15`；仅在显式开启 `allowProxyFakeIp` / `--allow-proxy-fake-ip` 时，才放行**域名经 DNS 解析**到 `198.18.0.0/15`（兼容 Clash/Mihomo/sing-box 等本机 Fake-IP 模式）。URL 字面量 IP（如 `http://198.18.0.1/`）、`localhost`/`.local`、IPv6 映射/NAT64/6to4 地址及所有其他受禁网段仍硬拦截。开启该开关后，若代理端未将内网域名加入 `fake-ip-filter`，`UrlGuard` 无法透视 Fake-IP 背后的真实目标 IP。
 - **密钥卫生**：`apiKey` 严禁写入缓存目录、打印到 `stderr` 或出现在返回 JSON 中；搜索适配器拒绝 3xx 重定向以防凭据转发。
 - **已知限制**：
   - 不执行客户端 JavaScript，依赖纯前端渲染（CSR）的 SPA 页面可能正文为空；

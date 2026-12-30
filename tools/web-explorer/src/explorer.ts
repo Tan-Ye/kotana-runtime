@@ -113,6 +113,7 @@ export class WebExplorer {
     this.urlGuard = new UrlGuard({
       allowedDomains: opts.allowedDomains,
       blockedDomains: opts.blockedDomains,
+      allowProxyFakeIp: opts.allowProxyFakeIp,
       dnsLookup: opts.dnsLookup,
     });
 

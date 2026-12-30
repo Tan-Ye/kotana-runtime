@@ -308,4 +308,68 @@ describe("CLI runCli 全命令离线测试", () => {
     assert.equal(tavilyRes.stdout.includes(tavilyKey), false);
     assert.equal((JSON.parse(tavilyRes.stdout) as { provider: string }).provider, "tavily");
   });
+
+  it("--allow-proxy-fake-ip 默认关闭，开启后在 inspect/read/links/feed 放行 Fake-IP DNS 但仍拦截字面量 IP", async () => {
+    const fakeIpDns: DnsLookupFn = async () => [{ address: "198.18.0.87", family: 4 }];
+    const fetchImpl: FetchFn = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/feed.xml")) {
+        return new Response(
+          '<rss version="2.0"><channel><title>FakeIP Feed</title><link>https://example.com/</link><item><title>F1</title><link>/f1</link></item></channel></rss>',
+          { status: 200, headers: { "content-type": "application/rss+xml" } },
+        );
+      }
+      return new Response(
+        '<!doctype html><html><head><title>FakeIP Page</title></head><body><article><h1>FakeIP Page</h1><p>正文内容包含 <a href="/doc">文档</a>。</p></article></body></html>',
+        { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+      );
+    };
+
+    const blocked = await invokeInProcess(["inspect", "--url", "https://example.com/"], {
+      dnsLookup: fakeIpDns,
+    });
+    assert.equal(blocked.exitCode, 1);
+    assert.equal(
+      (JSON.parse(blocked.stderr) as { error: { code: string } }).error.code,
+      "SSRF_BLOCKED",
+    );
+
+    const inspectOk = await invokeInProcess(
+      ["inspect", "--url", "https://example.com/", "--allow-proxy-fake-ip"],
+      { dnsLookup: fakeIpDns },
+    );
+    assert.equal(inspectOk.exitCode, 0);
+    assert.equal((JSON.parse(inspectOk.stdout) as { allowed: boolean }).allowed, true);
+
+    const readOk = await invokeInProcess(
+      ["read", "--url", "https://example.com/a", "--allow-proxy-fake-ip", "--min-domain-interval-ms", "0"],
+      { dnsLookup: fakeIpDns, fetchImpl },
+    );
+    assert.equal(readOk.exitCode, 0);
+    assert.equal((JSON.parse(readOk.stdout) as { title: string }).title, "FakeIP Page");
+
+    const linksOk = await invokeInProcess(
+      ["links", "--url", "https://example.com/a", "--allow-proxy-fake-ip", "--min-domain-interval-ms", "0"],
+      { dnsLookup: fakeIpDns, fetchImpl },
+    );
+    assert.equal(linksOk.exitCode, 0);
+    assert.equal((JSON.parse(linksOk.stdout) as { total: number }).total, 1);
+
+    const feedOk = await invokeInProcess(
+      ["feed", "--url", "https://example.com/feed.xml", "--allow-proxy-fake-ip", "--min-domain-interval-ms", "0"],
+      { dnsLookup: fakeIpDns, fetchImpl },
+    );
+    assert.equal(feedOk.exitCode, 0);
+    assert.equal((JSON.parse(feedOk.stdout) as { feedTitle: string }).feedTitle, "FakeIP Feed");
+
+    const literalBlocked = await invokeInProcess(
+      ["inspect", "--url", "http://198.18.0.1/", "--allow-proxy-fake-ip"],
+      { dnsLookup: fakeIpDns },
+    );
+    assert.equal(literalBlocked.exitCode, 1);
+    assert.equal(
+      (JSON.parse(literalBlocked.stderr) as { error: { code: string } }).error.code,
+      "SSRF_BLOCKED",
+    );
+  });
 });

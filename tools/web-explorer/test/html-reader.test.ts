@@ -245,4 +245,153 @@ describe("html-reader", () => {
       (err: unknown) => isWebExplorerError(err) && err.code === "INVALID_CONFIG",
     );
   });
+
+  it("应保留 <pre> 代码缩进、有序与嵌套列表缩进", () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head><title>Indentation Test</title></head>
+        <body>
+          <article>
+            <h1>Indentation Test</h1>
+            <p>下面展示有序列表与带缩进的多行代码块，确保正文有足够长度被正常提取出来。</p>
+            <ol>
+              <li>第一步准备环境
+                <ul>
+                  <li>安装 Node.js</li>
+                  <li>配置工具</li>
+                </ul>
+              </li>
+              <li>第二步运行验证</li>
+            </ol>
+            <pre><code class="language-js">function demo() {
+  if (true) {
+    return 42;
+  }
+}</code></pre>
+            <p>这段补充说明用于验证代码块缩进和列表层级在纯文本与 Markdown 输出中都能保持原有结构而不被压平。</p>
+          </article>
+        </body>
+      </html>
+    `;
+    const page = extractHtmlPage(html, "https://example.com/indent");
+    assert.ok(page.markdown.includes("1. 第一步准备环境\n  - 安装 Node.js\n  - 配置工具\n2. 第二步运行验证"));
+    assert.ok(page.text.includes("1. 第一步准备环境\n  - 安装 Node.js\n  - 配置工具\n2. 第二步运行验证"));
+    assert.ok(page.markdown.includes("```js\nfunction demo() {\n  if (true) {\n    return 42;\n  }\n}\n```"));
+    assert.ok(page.text.includes("function demo() {\n  if (true) {\n    return 42;\n  }\n}"));
+  });
+
+  it("应保留单 <pre> 内的多 <code> 块并过滤工具栏与按钮噪音", () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head><title>Node Style Pre</title></head>
+        <body>
+          <article>
+            <h1>Node Style Pre</h1>
+            <p>The node:path module provides utilities for working with file and directory paths. It can be accessed using either syntax below in modern Node.js runtimes.</p>
+            <pre class="shiki"><input class="js-flavor-toggle" type="checkbox" checked><code class="language-cjs">const path = require('node:path');</code><code class="language-mjs">import path from 'node:path';</code><div class="code-toolbar"><span class="code-language">javascript</span><button class="copy-button">copy</button></div></pre>
+            <p>Both CommonJS and ECMAScript module forms should be preserved without leaking toolbar labels or button text into extracted content.</p>
+          </article>
+        </body>
+      </html>
+    `;
+    const page = extractHtmlPage(html, "https://example.com/node-pre");
+    assert.ok(page.markdown.includes("```cjs\nconst path = require('node:path');\n```"));
+    assert.ok(page.markdown.includes("```mjs\nimport path from 'node:path';\n```"));
+    assert.ok(!page.markdown.includes("javascript"));
+    assert.ok(!page.markdown.includes("copy"));
+    assert.ok(page.text.includes("const path = require('node:path');"));
+    assert.ok(page.text.includes("import path from 'node:path';"));
+    assert.ok(!page.text.includes("javascript"));
+    assert.ok(!page.text.includes("copy"));
+  });
+
+  it("应支持 VitePress 外层 language-* 识别并移除语言角标", () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head><title>VitePress Code</title></head>
+        <body>
+          <article>
+            <h1>示例 <a class="header-anchor" href="#demo">\u200b</a></h1>
+            <p>下面是一段 VitePress 风格的代码块，外层 div 携带 language-js 并包含复制按钮和语言角标元素。</p>
+            <div class="language-js"><button title="Copy Code" class="copy"></button><span class="lang">js</span><pre><code>import { ref } from 'vue'
+
+const count = ref(0)
+function inc() {
+  count.value++
+}</code></pre></div>
+            <p>通过透传外层容器语言标识并移除角标，提取后的 Markdown 代码块应当携带正确的语言标签且正文无孤立语言名。</p>
+          </article>
+        </body>
+      </html>
+    `;
+    const page = extractHtmlPage(html, "https://example.com/vitepress");
+    assert.ok(!page.markdown.includes("\u200b"));
+    assert.ok(!page.text.includes("\u200b"));
+    assert.ok(page.markdown.includes("```js\nimport { ref } from 'vue'"));
+    assert.ok(page.markdown.includes("  count.value++"));
+    assert.ok(!/(?:^|\n)js(?:\n|$)/u.test(page.text));
+    assert.ok(!/(?:^|\n)js(?:\n|$)/u.test(page.markdown));
+  });
+
+  it("应正确解析 HTML5 省略闭合标签表格并避免表头吞并表体", () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head><title>Omitted Tags Table</title></head>
+        <body>
+          <article>
+            <h1>API Reference <a class="mark" href="#api">#</a></h1>
+            <details class="changelog"><summary>History</summary><table><thead><tr><th>Version<th>Changes<tbody><tr><td>v6.0.0<td><p>Throw error.</table></details>
+            <p>Additional paragraph content ensures Readability selects this article container reliably and preserves the changelog table structure intact.</p>
+          </article>
+        </body>
+      </html>
+    `;
+    const page = extractHtmlPage(html, "https://example.com/table");
+    assert.ok(!page.markdown.includes("API Reference #"));
+    assert.ok(!page.markdown.includes("API Reference#"));
+    assert.ok(page.markdown.includes("History\n\n| Version | Changes |\n| --- | --- |\n| v6.0.0 | Throw error. |"));
+    assert.ok(page.text.includes("History\n\nVersion | Changes\nv6.0.0 | Throw error."));
+  });
+
+  it("应正确分隔 <dl>/<dt>/<dd> 块边界并清除锚点符号与零宽字符", () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head><title>Definition List</title></head>
+        <body>
+          <article>
+            <h2>Pure paths <a class="headerlink" href="#pure">¶</a></h2>
+            <dl><dt><em>class</em> <code>PurePath</code><a class="headerlink" href="#purepath">¶</a></dt><dd><p>A generic class that represents the system path flavour and provides pure computational operations without performing filesystem I/O.</p></dd></dl>
+            <p>More documentation follows to ensure the article body contains plenty of meaningful text for extraction.</p>
+          </article>
+        </body>
+      </html>
+    `;
+    const page = extractHtmlPage(html, "https://example.com/dl");
+    assert.ok(page.markdown.includes("## Pure paths"));
+    assert.ok(!page.markdown.includes("¶"));
+    assert.ok(page.markdown.includes("*class* `PurePath`\n\nA generic class"));
+    assert.ok(page.text.includes("class PurePath\n\nA generic class"));
+  });
+
+  it("og:title 仅为站点名且 <title> 含更具体章节前缀时应优先采用 <title>", () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head>
+          <title>简介 | Vue.js</title>
+          <meta property="og:title" content="Vue.js" />
+        </head>
+        <body>
+          <main><p>Vue 是一款用于构建用户界面的渐进式 JavaScript 框架。</p></main>
+        </body>
+      </html>
+    `;
+    const page = extractHtmlPage(html, "https://cn.vuejs.org/guide/introduction");
+    assert.equal(page.title, "简介 | Vue.js");
+  });
 });

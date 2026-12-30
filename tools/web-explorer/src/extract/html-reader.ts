@@ -30,9 +30,11 @@ interface DomNodeLike {
 
 interface DomElementLike extends DomNodeLike {
   readonly tagName: string;
+  readonly parentElement?: DomElementLike | null;
   getAttribute(name: string): string | null;
   querySelector(selector: string): DomElementLike | null;
   querySelectorAll(selector: string): Iterable<DomElementLike>;
+  setAttribute(name: string, value: string): void;
   remove(): void;
 }
 
@@ -56,7 +58,57 @@ const IGNORED_TAGS = new Set<string>([
   "embed",
 ]);
 
+const BLOCK_TAGS = new Set<string>([
+  "address",
+  "article",
+  "aside",
+  "blockquote",
+  "dd",
+  "details",
+  "div",
+  "dl",
+  "dt",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "form",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "header",
+  "hr",
+  "li",
+  "main",
+  "nav",
+  "ol",
+  "p",
+  "pre",
+  "section",
+  "summary",
+  "table",
+  "ul",
+]);
+
+const TABLE_STRUCTURAL_TAGS = new Set<string>([
+  "table",
+  "thead",
+  "tbody",
+  "tfoot",
+  "tr",
+  "td",
+  "th",
+]);
+
+const INVISIBLE_CHARS_REGEX = /[\u200b-\u200d\ufeff]/gu;
+const ANCHOR_SYMBOL_ONLY_REGEX = /^[#¶§🔗]*$/u;
+const CLASS_LANG_REGEX = /(?:^|\s)(?:language|lang)-([a-zA-Z0-9_+-]+)/u;
+const PLAIN_LANG_ATTR_REGEX = /^[a-zA-Z0-9_+-]+$/u;
 const SKIP_LINK_SCHEMES_REGEX = /^(?:javascript|mailto|tel|data|blob|file|vbscript):/iu;
+const TITLE_SEPARATORS = [" | ", " - ", " — ", " · "] as const;
 
 /** 校验正文字符上限参数。 */
 function resolveMaxChars(maxChars: number | undefined): number {
@@ -92,17 +144,125 @@ export function truncateCodePointSafe(
   return { value: text.slice(0, end).trimEnd(), truncated: true };
 }
 
-function collapseSpaces(value: string): string {
-  return value.replace(/\s+/gu, " ").trim();
+/** 去除常见零宽不可见字符（不应用于 <pre> 代码文本）。 */
+function stripInvisibleChars(value: string): string {
+  return value.replace(INVISIBLE_CHARS_REGEX, "");
 }
 
+function collapseSpaces(value: string): string {
+  return stripInvisibleChars(value).replace(/\s+/gu, " ").trim();
+}
+
+/** 规范化多行换行并清理行尾空白，同时保留代码缩进与嵌套列表缩进。 */
 function normalizeMultiNewlines(value: string): string {
   return value
     .replace(/\r\n?/gu, "\n")
     .replace(/[ \t]+\n/gu, "\n")
-    .replace(/\n[ \t]+/gu, "\n")
     .replace(/\n{3,}/gu, "\n\n")
     .trim();
+}
+
+/** 清理 <pre> 代码块首尾纯空行与换行，完整保留每行缩进。 */
+function cleanPreCodeText(raw: string): string {
+  return raw
+    .replace(/\r\n?/gu, "\n")
+    .replace(/^(?:[ \t]*\n)+/u, "")
+    .replace(/\n+$/u, "");
+}
+
+/** 从 class 属性提取 language-* / lang-* 语言标识。 */
+function extractLanguageFromClass(value: string | null): string {
+  if (!value) {
+    return "";
+  }
+  const match = CLASS_LANG_REGEX.exec(value);
+  return match?.[1] ?? "";
+}
+
+/** 从 language / data-lang 等属性提取合法语言标识。 */
+function extractLanguageFromAttr(value: string | null): string {
+  const trimmed = value?.trim() ?? "";
+  return PLAIN_LANG_ATTR_REGEX.test(trimmed) ? trimmed : "";
+}
+
+/** 按优先级检测代码块语言标记（code -> pre -> pre.parentElement）。 */
+function detectCodeLanguage(codeEl: DomElementLike | null, preEl: DomElementLike): string {
+  if (codeEl) {
+    const fromCodeClass = extractLanguageFromClass(codeEl.getAttribute("class"));
+    if (fromCodeClass) return fromCodeClass;
+    const fromCodeLang = extractLanguageFromAttr(codeEl.getAttribute("language"));
+    if (fromCodeLang) return fromCodeLang;
+    const fromCodeDataLang = extractLanguageFromAttr(codeEl.getAttribute("data-lang"));
+    if (fromCodeDataLang) return fromCodeDataLang;
+  }
+  const fromPreClass = extractLanguageFromClass(preEl.getAttribute("class"));
+  if (fromPreClass) return fromPreClass;
+  const fromPreDataLang = extractLanguageFromAttr(preEl.getAttribute("data-lang"));
+  if (fromPreDataLang) return fromPreDataLang;
+  const parent = preEl.parentElement ?? null;
+  if (parent) {
+    const fromParentClass = extractLanguageFromClass(parent.getAttribute("class"));
+    if (fromParentClass) return fromParentClass;
+  }
+  return "";
+}
+
+/** 清理正文预处理中的非正文 UI 控件、代码块工具栏/语言角标及标题自链锚点。 */
+function stripNonContentUiNodes(root: DomElementLike): void {
+  // 在移除语言角标和进入 Readability 前，将外层容器的 language-* 透传到 <pre data-lang>。
+  for (const pre of [...root.querySelectorAll("pre")]) {
+    for (const toolbar of [...pre.querySelectorAll(".code-toolbar")]) {
+      toolbar.remove();
+    }
+    const existingLang = detectCodeLanguage(null, pre);
+    if (existingLang && !extractLanguageFromAttr(pre.getAttribute("data-lang"))) {
+      pre.setAttribute("data-lang", existingLang);
+    }
+  }
+
+  for (const div of [...root.querySelectorAll("div")]) {
+    if (!extractLanguageFromClass(div.getAttribute("class"))) {
+      continue;
+    }
+    if (!div.querySelector("pre")) {
+      continue;
+    }
+    for (const langSpan of [...div.querySelectorAll("span.lang")]) {
+      langSpan.remove();
+    }
+  }
+
+  for (const button of [...root.querySelectorAll("button")]) {
+    button.remove();
+  }
+
+  for (const heading of [...root.querySelectorAll("h1, h2, h3, h4, h5, h6, dt")]) {
+    for (const anchor of [...heading.querySelectorAll("a")]) {
+      const href = (anchor.getAttribute("href") ?? "").trim();
+      const className = (anchor.getAttribute("class") ?? "").toLowerCase();
+      const isAnchorLink =
+        href.startsWith("#") ||
+        className.includes("header-anchor") ||
+        className.includes("headerlink") ||
+        className.includes("mark");
+      if (!isAnchorLink) {
+        continue;
+      }
+      const cleanedText = collapseSpaces(anchor.textContent ?? "");
+      if (ANCHOR_SYMBOL_ONLY_REGEX.test(cleanedText)) {
+        anchor.remove();
+      }
+    }
+  }
+}
+
+function hasBlockChild(el: DomElementLike): boolean {
+  for (const child of el.childNodes) {
+    if (child.nodeType === 1 && BLOCK_TAGS.has((child as DomElementLike).tagName.toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function resolveHttpHref(rawHref: string | null, baseUrl: string): string | null {
@@ -122,9 +282,13 @@ function resolveHttpHref(rawHref: string | null, baseUrl: string): string | null
 }
 
 /** 从 DOM 中递归提取轻量 Markdown 与保留块级换行的纯文本。 */
-function renderInlineMarkdown(node: DomNodeLike, baseUrl: string): string {
+function renderInlineMarkdown(
+  node: DomNodeLike,
+  baseUrl: string,
+  stopAtTableStructure = false,
+): string {
   if (node.nodeType === 3) {
-    return (node.textContent ?? "").replace(/\s+/gu, " ");
+    return stripInvisibleChars(node.textContent ?? "").replace(/\s+/gu, " ");
   }
   if (node.nodeType !== 1) {
     return "";
@@ -134,13 +298,16 @@ function renderInlineMarkdown(node: DomNodeLike, baseUrl: string): string {
   if (IGNORED_TAGS.has(tag)) {
     return "";
   }
+  if (stopAtTableStructure && TABLE_STRUCTURAL_TAGS.has(tag)) {
+    return "";
+  }
   if (tag === "br") {
     return "\n";
   }
 
   let inner = "";
   for (const child of el.childNodes) {
-    inner += renderInlineMarkdown(child, baseUrl);
+    inner += renderInlineMarkdown(child, baseUrl, stopAtTableStructure);
   }
 
   switch (tag) {
@@ -218,6 +385,14 @@ function renderListMarkdown(el: DomElementLike, baseUrl: string, ordered: boolea
   return lines.join("\n");
 }
 
+function renderTableCellMarkdown(cellEl: DomElementLike, baseUrl: string): string {
+  let inner = "";
+  for (const child of cellEl.childNodes) {
+    inner += renderInlineMarkdown(child, baseUrl, true);
+  }
+  return collapseSpaces(inner).replace(/\|/gu, "\\|");
+}
+
 function renderTableMarkdown(el: DomElementLike, baseUrl: string): string {
   const rows: string[][] = [];
   for (const tr of el.querySelectorAll("tr")) {
@@ -229,7 +404,7 @@ function renderTableMarkdown(el: DomElementLike, baseUrl: string): string {
       const cellEl = child as DomElementLike;
       const cellTag = cellEl.tagName.toLowerCase();
       if (cellTag === "th" || cellTag === "td") {
-        cells.push(collapseSpaces(renderInlineMarkdown(cellEl, baseUrl)).replace(/\|/gu, "\\|"));
+        cells.push(renderTableCellMarkdown(cellEl, baseUrl));
       }
     }
     if (cells.length > 0) {
@@ -268,6 +443,14 @@ function renderBlockMarkdown(node: DomNodeLike, baseUrl: string): string {
     const paragraph = renderInlineMarkdown(el, baseUrl).replace(/[ \t]+/gu, " ").trim();
     return paragraph ? `${paragraph}\n\n` : "";
   }
+  if (tag === "summary" || tag === "dt" || tag === "figcaption") {
+    if (!hasBlockChild(el)) {
+      const inline = renderInlineMarkdown(el, baseUrl).replace(/[ \t]+/gu, " ").trim();
+      return inline ? `${inline}\n\n` : "";
+    }
+    const inner = renderChildrenMarkdown(el, baseUrl);
+    return inner ? `${inner.replace(/\n+$/u, "")}\n\n` : "";
+  }
   if (tag === "hr") {
     return "---\n\n";
   }
@@ -275,12 +458,25 @@ function renderBlockMarkdown(node: DomNodeLike, baseUrl: string): string {
     return "\n";
   }
   if (tag === "pre") {
-    const codeEl = el.querySelector("code");
-    const className = codeEl?.getAttribute("class") ?? "";
-    const langMatch = /(?:language|lang)-([a-zA-Z0-9_+-]+)/u.exec(className);
-    const lang = langMatch?.[1] ?? "";
-    const codeText = (codeEl?.textContent ?? el.textContent ?? "").replace(/\r\n?/gu, "\n").replace(/\n+$/u, "");
-    return codeText ? `\`\`\`${lang}\n${codeText}\n\`\`\`\n\n` : "";
+    const codeEls = [...el.querySelectorAll("code")];
+    if (codeEls.length > 0) {
+      const blocks: string[] = [];
+      for (const codeEl of codeEls) {
+        const codeText = cleanPreCodeText(codeEl.textContent ?? "");
+        if (!codeText) {
+          continue;
+        }
+        const lang = detectCodeLanguage(codeEl, el);
+        blocks.push(`\`\`\`${lang}\n${codeText}\n\`\`\``);
+      }
+      return blocks.length > 0 ? `${blocks.join("\n\n")}\n\n` : "";
+    }
+    const codeText = cleanPreCodeText(el.textContent ?? "");
+    if (!codeText) {
+      return "";
+    }
+    const lang = detectCodeLanguage(null, el);
+    return `\`\`\`${lang}\n${codeText}\n\`\`\`\n\n`;
   }
   if (tag === "ul" || tag === "ol") {
     const listMd = renderListMarkdown(el, baseUrl, tag === "ol", 0);
@@ -302,24 +498,121 @@ function renderBlockMarkdown(node: DomNodeLike, baseUrl: string): string {
     return tableMd ? `${tableMd}\n\n` : "";
   }
 
-  return renderChildrenMarkdown(el, baseUrl);
+  const childrenMd = renderChildrenMarkdown(el, baseUrl);
+  if (!childrenMd) {
+    return "";
+  }
+  if (BLOCK_TAGS.has(tag)) {
+    return `${childrenMd.replace(/\n+$/u, "")}\n\n`;
+  }
+  return childrenMd;
 }
 
 function renderChildrenMarkdown(el: DomElementLike, baseUrl: string): string {
   const parts: string[] = [];
-  for (const child of el.childNodes) {
-    const chunk = renderBlockMarkdown(child, baseUrl);
-    if (chunk.length > 0) {
-      parts.push(chunk);
+  let inlineBuffer = "";
+
+  const flushInline = () => {
+    const cleaned = inlineBuffer
+      .replace(/[ \t]+\n/gu, "\n")
+      .replace(/\n[ \t]+/gu, "\n")
+      .replace(/[ \t]{2,}/gu, " ")
+      .trim();
+    if (cleaned.length > 0) {
+      parts.push(`${cleaned}\n\n`);
     }
+    inlineBuffer = "";
+  };
+
+  for (const child of el.childNodes) {
+    if (child.nodeType === 1 && BLOCK_TAGS.has((child as DomElementLike).tagName.toLowerCase())) {
+      flushInline();
+      const chunk = renderBlockMarkdown(child, baseUrl);
+      if (chunk.length > 0) {
+        parts.push(chunk);
+      }
+      continue;
+    }
+    inlineBuffer += renderInlineMarkdown(child, baseUrl);
   }
+  flushInline();
   return parts.join("");
 }
 
-/** 渲染保留段落/标题/列表换行的干净纯文本。 */
+/** 渲染纯文本行内内容（可选遇到表格结构标签立即跳过，防表头吞并）。 */
+function renderInlineText(node: DomNodeLike, stopAtTableStructure = false): string {
+  if (node.nodeType === 3) {
+    return stripInvisibleChars(node.textContent ?? "").replace(/\s+/gu, " ");
+  }
+  if (node.nodeType !== 1) {
+    return "";
+  }
+  const el = node as DomElementLike;
+  const tag = el.tagName.toLowerCase();
+  if (IGNORED_TAGS.has(tag)) {
+    return "";
+  }
+  if (stopAtTableStructure && TABLE_STRUCTURAL_TAGS.has(tag)) {
+    return "";
+  }
+  if (tag === "br") {
+    return "\n";
+  }
+  let inner = "";
+  for (const child of el.childNodes) {
+    inner += renderInlineText(child, stopAtTableStructure);
+  }
+  return inner;
+}
+
+/** 渲染保留有序编号与嵌套缩进的纯文本列表。 */
+function renderListText(el: DomElementLike, ordered: boolean, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const lines: string[] = [];
+  let index = 1;
+
+  for (const child of el.childNodes) {
+    if (child.nodeType !== 1) {
+      continue;
+    }
+    const childEl = child as DomElementLike;
+    if (childEl.tagName.toLowerCase() !== "li") {
+      continue;
+    }
+
+    const textParts: string[] = [];
+    const nestedParts: string[] = [];
+    for (const liChild of childEl.childNodes) {
+      if (liChild.nodeType === 1) {
+        const subTag = (liChild as DomElementLike).tagName.toLowerCase();
+        if (subTag === "ul" || subTag === "ol") {
+          nestedParts.push(renderListText(liChild as DomElementLike, subTag === "ol", depth + 1));
+          continue;
+        }
+      }
+      textParts.push(renderBlockText(liChild));
+    }
+
+    const marker = ordered ? `${index}.` : "-";
+    index += 1;
+    const itemText = collapseSpaces(textParts.join(" "));
+    if (itemText.length > 0) {
+      lines.push(`${indent}${marker} ${itemText}`);
+    }
+    for (const nested of nestedParts) {
+      if (nested.length > 0) {
+        lines.push(nested);
+      }
+    }
+  }
+
+  return lines.join("\n");
+}
+
+/** 渲染保留段落/标题/列表编号与缩进/代码缩进的干净纯文本。 */
 function renderBlockText(node: DomNodeLike): string {
   if (node.nodeType === 3) {
-    return (node.textContent ?? "").replace(/\s+/gu, " ");
+    return stripInvisibleChars(node.textContent ?? "").replace(/\s+/gu, " ");
   }
   if (node.nodeType !== 1) {
     return "";
@@ -333,24 +626,67 @@ function renderBlockText(node: DomNodeLike): string {
     return "\n";
   }
   if (tag === "pre") {
-    const codeText = (el.textContent ?? "").replace(/\r\n?/gu, "\n").trimEnd();
+    const codeEls = [...el.querySelectorAll("code")];
+    if (codeEls.length > 0) {
+      const blocks: string[] = [];
+      for (const codeEl of codeEls) {
+        const codeText = cleanPreCodeText(codeEl.textContent ?? "");
+        if (codeText) {
+          blocks.push(codeText);
+        }
+      }
+      return blocks.length > 0 ? `\n\n${blocks.join("\n\n")}\n\n` : "";
+    }
+    const codeText = cleanPreCodeText(el.textContent ?? "");
     return codeText ? `\n\n${codeText}\n\n` : "";
+  }
+  if (tag === "ul" || tag === "ol") {
+    const listText = renderListText(el, tag === "ol", 0);
+    return listText ? `\n\n${listText}\n\n` : "";
   }
   if (tag === "li") {
     let inner = "";
     for (const child of el.childNodes) {
       inner += renderBlockText(child);
     }
-    const cleaned = inner.replace(/[ \t]+/gu, " ").trim();
+    const cleaned = collapseSpaces(inner);
     return cleaned ? `\n- ${cleaned}` : "";
+  }
+  if (tag === "table") {
+    const rows: string[] = [];
+    for (const tr of el.querySelectorAll("tr")) {
+      const cells: string[] = [];
+      for (const child of tr.childNodes) {
+        if (child.nodeType === 1) {
+          const cellEl = child as DomElementLike;
+          const cellTag = cellEl.tagName.toLowerCase();
+          if (cellTag === "th" || cellTag === "td") {
+            let cellText = "";
+            for (const grandChild of cellEl.childNodes) {
+              cellText += renderInlineText(grandChild, true);
+            }
+            cells.push(collapseSpaces(cellText));
+          }
+        }
+      }
+      if (cells.length > 0) {
+        rows.push(cells.join(" | "));
+      }
+    }
+    return rows.length > 0 ? `\n\n${rows.join("\n")}\n\n` : "";
   }
   if (tag === "tr") {
     const cells: string[] = [];
     for (const child of el.childNodes) {
       if (child.nodeType === 1) {
-        const cellTag = (child as DomElementLike).tagName.toLowerCase();
+        const cellEl = child as DomElementLike;
+        const cellTag = cellEl.tagName.toLowerCase();
         if (cellTag === "th" || cellTag === "td") {
-          cells.push(collapseSpaces(renderBlockText(child)));
+          let cellText = "";
+          for (const grandChild of cellEl.childNodes) {
+            cellText += renderInlineText(grandChild, true);
+          }
+          cells.push(collapseSpaces(cellText));
         }
       }
     }
@@ -367,12 +703,18 @@ function renderBlockText(node: DomNodeLike): string {
     tag === "div" ||
     tag === "section" ||
     tag === "article" ||
+    tag === "main" ||
     tag === "blockquote" ||
-    tag === "ul" ||
-    tag === "ol" ||
-    tag === "table"
+    tag === "table" ||
+    tag === "summary" ||
+    tag === "dl" ||
+    tag === "dt" ||
+    tag === "dd" ||
+    tag === "details" ||
+    tag === "figcaption" ||
+    tag === "figure"
   ) {
-    const cleaned = inner.replace(/[ \t]+\n/gu, "\n").replace(/\n[ \t]+/gu, "\n").trim();
+    const cleaned = inner.replace(/[ \t]+\n/gu, "\n").trim();
     return cleaned ? `\n\n${cleaned}\n\n` : "";
   }
   return inner;
@@ -551,6 +893,7 @@ function extractFallbackContent(html: string, finalUrl: string): {
       node.remove();
     }
   }
+  stripNonContentUiNodes(root);
 
   return {
     markdown: normalizeMultiNewlines(renderBlockMarkdown(root, finalUrl)),
@@ -595,8 +938,9 @@ export function extractHtmlPage(
         node.remove();
       }
     }
+    stripNonContentUiNodes(readabilityDoc);
     const reader = new Readability(readabilityParsed.document as unknown as Document, {
-      // 保留 code 的 language-* 类名以便生成带语言标记的 Markdown 代码围栏。
+      // 保留 code 的 language-* 类名及 data-lang 属性以便生成带语言标记的 Markdown 代码围栏。
       keepClasses: true,
     });
     article = reader.parse();
@@ -624,20 +968,31 @@ export function extractHtmlPage(
   const textTrunc = truncateCodePointSafe(rawText, maxChars);
   const mdTrunc = truncateCodePointSafe(rawMarkdown, maxChars);
 
-  const title = collapseSpaces(article?.title ?? "") || meta.title;
+  const rawDocTitle = collapseSpaces((sourceDoc as DomElementLike).querySelector("title")?.textContent ?? "");
   const byline = collapseSpaces(article?.byline ?? "") || meta.byline;
   const publishedAt = article?.publishedTime?.trim() || meta.publishedAt;
   const siteName = collapseSpaces(article?.siteName ?? "") || meta.siteName;
+  let title = collapseSpaces(article?.title ?? "") || meta.title;
+  if (title && rawDocTitle.length > title.length) {
+    const isSuffixedSiteTitle = TITLE_SEPARATORS.some((sep) => {
+      const suffix = `${sep}${title}`;
+      return rawDocTitle.endsWith(suffix) && rawDocTitle.slice(0, -suffix.length).trim().length > 0;
+    });
+    const matchesSiteNameOnly = siteName !== null && title === siteName;
+    if (isSuffixedSiteTitle || matchesSiteNameOnly) {
+      title = rawDocTitle;
+    }
+  }
   const language = article?.lang?.trim() || meta.language;
   const excerpt = buildExcerpt([article?.excerpt, meta.description], textTrunc.value);
 
   return {
-    title,
-    byline: byline || null,
+    title: stripInvisibleChars(title),
+    byline: byline ? stripInvisibleChars(byline) : null,
     publishedAt: publishedAt || null,
-    siteName: siteName || null,
+    siteName: siteName ? stripInvisibleChars(siteName) : null,
     language: language || null,
-    excerpt,
+    excerpt: stripInvisibleChars(excerpt),
     text: textTrunc.value,
     truncated: textTrunc.truncated || mdTrunc.truncated,
     markdown: mdTrunc.value,
