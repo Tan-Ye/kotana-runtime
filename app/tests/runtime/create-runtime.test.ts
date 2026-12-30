@@ -381,6 +381,44 @@ describe("createRuntime", () => {
     expect(state.identity.name).toBe("大肥鱼");
     expect(state.compatOverlay?.summary).toBe("旧版伴侣配置");
   });
+
+  it("默认同步组装 webExplorerConfig 与 webExplorerService，且 search.apiKey 不写入运行数据", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-runtime-web-"));
+    temporaryDirectories.push(dataDir);
+    const searchApiKey = "memory-only-brave-api-key";
+    const runtime = createRuntime({
+      config: {
+        environment: "development",
+        mode: "development",
+        dataDir,
+        installDir: dataDir,
+      },
+      provider: new FakeProvider(),
+      webExplorerConfig: {
+        allowProxyFakeIp: false,
+        cacheEnabled: true,
+        cacheDir: join(dataDir, "cache", "web-explorer"),
+        search: {
+          provider: "brave",
+          apiKey: searchApiKey,
+        },
+      },
+      now: () => "2026-12-30T08:00:00.000Z",
+    });
+
+    expect(runtime.webExplorerConfig.allowProxyFakeIp).toBe(false);
+    expect(runtime.webExplorerConfig.cacheDir).toBe(
+      join(dataDir, "cache", "web-explorer"),
+    );
+    const status = await runtime.webExplorerService.getStatus();
+    expect(status.searchConfigured).toBe(true);
+    expect(status.searchProvider).toBe("brave");
+    expect(JSON.stringify(status)).not.toContain(searchApiKey);
+
+    await runtime.runtimeService.run({ content: "测试 web-explorer 组装" });
+    const files = await collectFileContents(dataDir);
+    expect(files.join("\n")).not.toContain(searchApiKey);
+  });
 });
 
 /** 递归读取测试数据目录，用于确认敏感配置没有进入持久化文件。 */

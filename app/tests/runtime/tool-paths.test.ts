@@ -64,6 +64,12 @@ describe("resolveToolPaths", () => {
     expect(paths.softwareScannerEntry).toBe(
       path.join(tempDir, "tools", "software-scanner", "src", "main.ts"),
     );
+    expect(paths.webExplorerLib).toBe(
+      path.join(tempDir, "tools", "web-explorer", "src", "index.ts"),
+    );
+    expect(paths.webExplorerCacheDir).toBe(
+      path.join(tempDir, ".kotana-dev", "cache", "web-explorer"),
+    );
   });
 
   it("开发环境从 app/ 启动时向上找到仓库根", () => {
@@ -136,6 +142,12 @@ describe("resolveToolPaths", () => {
     expect(paths.softwareScannerEntry).toBe(
       path.join(tempDir, "tools", "software-scanner", "src", "main.ts"),
     );
+    expect(paths.webExplorerLib).toBe(
+      path.join(tempDir, "tools", "web-explorer", "src", "index.ts"),
+    );
+    expect(paths.webExplorerCacheDir).toBe(
+      path.join(tempDir, "data", "cache", "web-explorer"),
+    );
   });
 
   it("环境变量覆盖默认布局，相对路径转成绝对路径", () => {
@@ -145,6 +157,8 @@ describe("resolveToolPaths", () => {
       KOTANA_COLLECTOR_DATA_DIR: path.join("relative", "collector-data"),
       KOTANA_AGENT_SCANNER_ENTRY: path.join("relative", "agent-scanner", "main.ts"),
       KOTANA_SOFTWARE_SCANNER_ENTRY: path.join("relative", "software-scanner", "main.ts"),
+      KOTANA_WEB_EXPLORER_LIB: path.join("relative", "web-explorer", "index.ts"),
+      KOTANA_WEB_EXPLORER_CACHE_DIR: path.join("relative", "web-cache"),
     });
 
     expect(paths.butlerLib).toBe(path.resolve("relative", "butler", "lib.js"));
@@ -158,5 +172,9 @@ describe("resolveToolPaths", () => {
     expect(paths.softwareScannerEntry).toBe(
       path.resolve("relative", "software-scanner", "main.ts"),
     );
+    expect(paths.webExplorerLib).toBe(
+      path.resolve("relative", "web-explorer", "index.ts"),
+    );
+    expect(paths.webExplorerCacheDir).toBe(path.resolve("relative", "web-cache"));
   });
 });

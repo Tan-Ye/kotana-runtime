@@ -8,6 +8,8 @@ import { CapabilitiesService } from "./capabilities-service.js";
 import { TaskAnalyzer } from "../adapters/analysis/task-analyzer.js";
 import { SoftwareScanner } from "../adapters/software/software-scanner.js";
 import { HostActionsToolExecutor } from "../adapters/host/host-actions-executor.js";
+import { WebExplorerAdapter } from "../adapters/web/web-explorer-adapter.js";
+import { WebExplorerService } from "../application/web-explorer-service.js";
 import { RiskAssessmentService } from "../application/risk-assessment-service.js";
 import { ModelRiskClassifier } from "../message/risk-classifier.js";
 import { FileDispatchRecordStore } from "../adapters/persistence/file-dispatch-record-store.js";
@@ -168,6 +170,10 @@ import type { CognitionGateway } from "../ports/cognition-gateway.js";
 import type { AgentExecutor } from "../ports/agent-executor.js";
 import type { AgentRoleStore } from "../ports/agent-role-store.js";
 import type { HostActionExecutor } from "../ports/host-action-executor.js";
+import type {
+  WebExplorerConfig,
+  WebExplorerPort,
+} from "../ports/web-explorer.js";
 import type { DispatchRecordStore } from "../ports/dispatch-record-store.js";
 import type { ActiveSessionStore } from "../ports/active-session-store.js";
 import type { ApprovalStore } from "../ports/approval-store.js";
@@ -200,8 +206,13 @@ import {
 import {
   loadCognitionSettings,
   loadProviderSettings,
+  loadWebExplorerSettings,
   saveCognitionSettings,
 } from "./settings.js";
+import {
+  loadWebExplorerConfig,
+  validateWebExplorerConfig,
+} from "./web-explorer-config.js";
 import { resolveToolPaths, type ToolPaths } from "./tool-paths.js";
 import { createScopedWriteQueues, type RuntimeWriteQueues } from "./write-queues.js";
 
@@ -302,6 +313,12 @@ export interface CreateRuntimeOptions {
   readonly softwareScanner?: SoftwareScanner;
   /** 宿主机动作执行器；未提供时使用独立工具 host-actions。 */
   readonly hostActionExecutor?: HostActionExecutor;
+  /** web-explorer 配置；未提供时从环境变量与 `<dataDir>/config.json` 解析。 */
+  readonly webExplorerConfig?: WebExplorerConfig;
+  /** web-explorer 底层端口；未提供时使用独立工具适配器（延迟加载）。 */
+  readonly webExplorerPort?: WebExplorerPort;
+  /** web-explorer 门禁应用服务；未提供时自动组装并接入急停与预算门禁。 */
+  readonly webExplorerService?: WebExplorerService;
   /** 派活记录存储；未提供时写入 `<dataDir>/steward`。 */
   readonly dispatchRecordStore?: DispatchRecordStore;
   /** 目录监听与自动派单服务；未提供时按数据目录组装。 */
@@ -426,6 +443,10 @@ export interface RuntimeComponents {
   readonly softwareScanner: SoftwareScanner;
   /** 宿主机动作执行器：启动软件与打开 URL。 */
   readonly hostActionExecutor: HostActionExecutor;
+  /** 当前生效的 web-explorer 配置（search.apiKey 仅保留在内存）。 */
+  readonly webExplorerConfig: WebExplorerConfig;
+  /** web-explorer 门禁应用服务（统一联动急停与预算水位）。 */
+  readonly webExplorerService: WebExplorerService;
   /** 派活编排：直接动作分流、agent 工单、记录与取消。 */
   readonly dispatchService: DispatchService;
   /** 目录监听与自动派单：规则、去重与触发记录。 */
@@ -657,6 +678,28 @@ export function createRuntime(
     options,
     now,
   });
+  // web-explorer 仅做同步配置解析与延迟加载组装（零网络、零磁盘写入）。
+  const webExplorerConfig = validateWebExplorerConfig(
+    options.webExplorerConfig ??
+      loadWebExplorerConfig({
+        file: loadWebExplorerSettings(config.dataDir),
+        defaultCacheDir: toolPaths.webExplorerCacheDir,
+      }),
+  );
+  const webExplorerPort =
+    options.webExplorerPort ??
+    new WebExplorerAdapter({
+      libPath: toolPaths.webExplorerLib,
+      config: webExplorerConfig,
+    });
+  const webExplorerService =
+    options.webExplorerService ??
+    new WebExplorerService({
+      port: webExplorerPort,
+      config: webExplorerConfig,
+      executionControl: executionControlService,
+      cognitionGateway,
+    });
 
   // 4. 人格、对话上下文、记忆抽取、活动摘要、主动关心、自主生活引擎与主对话循环。
   const expressionRouter =
@@ -817,6 +860,8 @@ export function createRuntime(
     messageIntentClassifier: tooling.messageIntentClassifier,
     softwareScanner: tooling.softwareScanner,
     hostActionExecutor: tooling.hostActionExecutor,
+    webExplorerConfig,
+    webExplorerService,
     dispatchService: execution.dispatchService,
     watchService: execution.watchService,
     taskNotifier: companion.taskNotifier,

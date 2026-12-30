@@ -7,6 +7,9 @@ import {
   loadPetStrictExit,
   loadProviderSettings,
   loadSettingsFile,
+  loadWebExplorerSettings,
+  saveCognitionSettings,
+  saveWebExplorerSettings,
   SettingsFileError,
 } from "../../src/runtime/settings.js";
 
@@ -157,5 +160,165 @@ describe("Kotana 设置文件", () => {
       "utf8",
     );
     expect(() => loadSettingsFile(dataDir)).toThrow("pet.strictExit 必须是布尔值");
+  });
+
+  it("读取并校验 webExplorer 非敏感设置，且硬拒绝 search.apiKey 落盘", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-settings-"));
+    temporaryDirectories.push(dataDir);
+    expect(loadWebExplorerSettings(dataDir)).toEqual({});
+
+    await writeFile(
+      join(dataDir, "config.json"),
+      `${JSON.stringify({
+        schemaVersion: 1,
+        webExplorer: {
+          allowProxyFakeIp: true,
+          cacheEnabled: true,
+          timeoutMs: 10000,
+          allowedDomains: [" example.com ", "example.com", "docs.rs"],
+          search: {
+            provider: "searxng",
+            endpoint: "http://127.0.0.1:8080",
+          },
+        },
+      })}\n`,
+      "utf8",
+    );
+    expect(loadWebExplorerSettings(dataDir)).toEqual({
+      allowProxyFakeIp: true,
+      cacheEnabled: true,
+      timeoutMs: 10000,
+      allowedDomains: ["example.com", "docs.rs"],
+      search: {
+        provider: "searxng",
+        endpoint: "http://127.0.0.1:8080",
+      },
+    });
+
+    await writeFile(
+      join(dataDir, "config.json"),
+      `${JSON.stringify({
+        schemaVersion: 1,
+        webExplorer: {
+          search: {
+            provider: "brave",
+            apiKey: "secret-should-be-rejected",
+          },
+        },
+      })}\n`,
+      "utf8",
+    );
+    expect(() => loadSettingsFile(dataDir)).toThrow(SettingsFileError);
+    expect(() => loadSettingsFile(dataDir)).toThrow("apiKey 禁止写入 config.json");
+
+    await expect(
+      saveWebExplorerSettings(dataDir, {
+        search: {
+          provider: "tavily",
+          // 模拟绕过类型的凭据写入请求
+          ...({ apiKey: "secret" } as Record<string, unknown>),
+        },
+      }),
+    ).rejects.toThrow("apiKey 禁止写入 config.json");
+  });
+
+  it("saveCognitionSettings 与 saveWebExplorerSettings 互不覆盖彼此字段", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-settings-"));
+    temporaryDirectories.push(dataDir);
+
+    await saveWebExplorerSettings(dataDir, {
+      allowProxyFakeIp: false,
+      maxRedirects: 3,
+      search: {
+        provider: "searxng",
+        endpoint: "http://127.0.0.1:8080/search",
+      },
+    });
+    await saveCognitionSettings(dataDir, {
+      roles: { reasoning: { model: "deepseek-reasoner" } },
+    });
+
+    const loaded = loadSettingsFile(dataDir);
+    expect(loaded.cognition).toEqual({
+      roles: { reasoning: { model: "deepseek-reasoner" } },
+    });
+    expect(loaded.webExplorer).toEqual({
+      allowProxyFakeIp: false,
+      maxRedirects: 3,
+      search: {
+        provider: "searxng",
+        endpoint: "http://127.0.0.1:8080/search",
+      },
+    });
+  });
+
+  it("拒绝非法 webExplorer 字段类型、协议与域名列表", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-settings-"));
+    temporaryDirectories.push(dataDir);
+
+    await writeFile(
+      join(dataDir, "config.json"),
+      `${JSON.stringify({
+        schemaVersion: 1,
+        webExplorer: { timeoutMs: 0 },
+      })}\n`,
+      "utf8",
+    );
+    expect(() => loadSettingsFile(dataDir)).toThrow("timeoutMs 必须是正整数");
+
+    await writeFile(
+      join(dataDir, "config.json"),
+      `${JSON.stringify({
+        schemaVersion: 1,
+        webExplorer: { search: { provider: "searxng", endpoint: "ftp://example.com" } },
+      })}\n`,
+      "utf8",
+    );
+    expect(() => loadSettingsFile(dataDir)).toThrow("只支持 http 或 https");
+
+    await writeFile(
+      join(dataDir, "config.json"),
+      `${JSON.stringify({
+        schemaVersion: 1,
+        webExplorer: { allowedDomains: ["ok.com", "  "] },
+      })}\n`,
+      "utf8",
+    );
+    expect(() => loadSettingsFile(dataDir)).toThrow("每一项必须是非空字符串");
+
+    // 拒绝含内嵌用户名/密码的 search.endpoint 落盘。
+    await writeFile(
+      join(dataDir, "config.json"),
+      `${JSON.stringify({
+        schemaVersion: 1,
+        webExplorer: {
+          search: {
+            provider: "searxng",
+            endpoint: "http://alice:secret@127.0.0.1:8080",
+          },
+        },
+      })}\n`,
+      "utf8",
+    );
+    expect(() => loadSettingsFile(dataDir)).toThrow("禁止包含用户名或密码凭据");
+    await expect(
+      saveWebExplorerSettings(dataDir, {
+        search: {
+          provider: "searxng",
+          endpoint: "http://alice:secret@127.0.0.1:8080",
+        },
+      }),
+    ).rejects.toThrow("禁止包含用户名或密码凭据");
+
+    // 空 search 对象不会落盘为无意义的 "search": {}。
+    const cleanDir = await mkdtemp(join(tmpdir(), "kotana-settings-"));
+    temporaryDirectories.push(cleanDir);
+    await saveWebExplorerSettings(cleanDir, {
+      allowProxyFakeIp: true,
+      search: {},
+    });
+    expect(loadWebExplorerSettings(cleanDir)).toEqual({
+      allowProxyFakeIp: true,
+    });
   });
 });

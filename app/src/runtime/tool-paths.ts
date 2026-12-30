@@ -4,11 +4,13 @@
  * 工具本身不放在运行数据目录里；工具的**运行数据**必须放在当前环境的数据目录下。
  * 工具路径按以下优先级解析：
  * 1. 显式环境变量：`KOTANA_BUTLER_LIB`、`KOTANA_COLLECTOR_EXE`、
- *    `KOTANA_COLLECTOR_DATA_DIR`、`KOTANA_HOST_ACTIONS_ENTRY`；
- * 2. 开发环境：仓库根 `tools/` 下的 `butler/`、`behavior-collector/`、`host-actions/`；
+ *    `KOTANA_COLLECTOR_DATA_DIR`、`KOTANA_HOST_ACTIONS_ENTRY`、
+ *    `KOTANA_WEB_EXPLORER_LIB`、`KOTANA_WEB_EXPLORER_CACHE_DIR`；
+ * 2. 开发环境：仓库根 `tools/` 下的 `butler/`、`behavior-collector/`、`host-actions/`、`web-explorer/`；
  * 3. 正式环境：安装根下的 `<installDir>/tools/…`。
  *
- * 采集器实例数据固定为 `<dataDir>/collector`（启动器下开发环境即仓库根 `.kotana-dev/…`）。
+ * 采集器实例数据固定为 `<dataDir>/collector`，web-explorer 默认缓存目录为
+ * `<dataDir>/cache/web-explorer`（启动器下开发环境即仓库根 `.kotana-dev/…`）。
  */
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -28,6 +30,10 @@ export interface ToolPaths {
   readonly agentScannerEntry: string;
   /** software-scanner 进程入口；用于探测本机可调用软件。 */
   readonly softwareScannerEntry: string;
+  /** web-explorer 零副作用库入口（src/index.ts）。 */
+  readonly webExplorerLib: string;
+  /** web-explorer 磁盘缓存目录（位于 dataDir 之下）。 */
+  readonly webExplorerCacheDir: string;
 }
 
 /** 空字符串和纯空白都视为未配置。 */
@@ -52,12 +58,19 @@ export function resolveToolPaths(
   const explicitHostActions = nonEmpty(env.KOTANA_HOST_ACTIONS_ENTRY);
   const explicitAgentScanner = nonEmpty(env.KOTANA_AGENT_SCANNER_ENTRY);
   const explicitSoftwareScanner = nonEmpty(env.KOTANA_SOFTWARE_SCANNER_ENTRY);
+  const explicitWebExplorerLib = nonEmpty(env.KOTANA_WEB_EXPLORER_LIB);
+  const explicitWebExplorerCacheDir = nonEmpty(env.KOTANA_WEB_EXPLORER_CACHE_DIR);
 
   // 采集数据属于运行数据，跟随当前环境的数据目录，而不是工具源码/安装目录。
   const collectorDataDir =
     explicitCollectorDataDir === undefined
       ? path.join(config.dataDir, "collector")
       : path.resolve(explicitCollectorDataDir);
+  // 网页缓存同样属于运行数据，默认收口到 <dataDir>/cache/web-explorer。
+  const webExplorerCacheDir =
+    explicitWebExplorerCacheDir === undefined
+      ? path.join(config.dataDir, "cache", "web-explorer")
+      : path.resolve(explicitWebExplorerCacheDir);
 
   if (config.environment === "development") {
     const root = findDevelopmentRoot(config.installDir);
@@ -84,6 +97,11 @@ export function resolveToolPaths(
         explicitSoftwareScanner === undefined
           ? path.join(root, "tools", "software-scanner", "src", "main.ts")
           : path.resolve(explicitSoftwareScanner),
+      webExplorerLib:
+        explicitWebExplorerLib === undefined
+          ? path.join(root, "tools", "web-explorer", "src", "index.ts")
+          : path.resolve(explicitWebExplorerLib),
+      webExplorerCacheDir,
     };
   }
 
@@ -111,6 +129,11 @@ export function resolveToolPaths(
       explicitSoftwareScanner === undefined
         ? path.join(toolsRoot, "software-scanner", "src", "main.ts")
         : path.resolve(explicitSoftwareScanner),
+    webExplorerLib:
+      explicitWebExplorerLib === undefined
+        ? path.join(toolsRoot, "web-explorer", "src", "index.ts")
+        : path.resolve(explicitWebExplorerLib),
+    webExplorerCacheDir,
   };
 }
 

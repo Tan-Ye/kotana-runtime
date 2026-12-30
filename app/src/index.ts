@@ -603,6 +603,61 @@ export {
   type ProviderSettingsInput,
 } from "./sdk/index.js";
 
+/** 导出 web-explorer 独立工具基础接入层（端口、配置、适配器与门禁服务）。 */
+export {
+  WEB_EXPLORER_PORT_ERROR_CODES,
+  WebExplorerPortError,
+  isWebExplorerPortError,
+  type WebExplorerConfig,
+  type WebExplorerPort,
+  type WebExplorerPortErrorCode,
+  type WebExplorerPortErrorOptions,
+  type WebExplorerSearchConfig,
+  type WebExplorerSearchDepth,
+  type WebExplorerSearchProviderKind,
+  type WebExtractLinksOptions,
+  type WebExtractLinksResult,
+  type WebExtractedLink,
+  type WebFeedItem,
+  type WebInspectOptions,
+  type WebInspectResult,
+  type WebReadFeedOptions,
+  type WebReadFeedResult,
+  type WebReadPageOptions,
+  type WebReadPageResult,
+  type WebSearchOptions,
+  type WebSearchResult,
+  type WebSearchResultItem,
+} from "./ports/web-explorer.js";
+export {
+  WebExplorerAdapter,
+  type WebExplorerAdapterOptions,
+  type WebExplorerDnsRecord,
+} from "./adapters/web/web-explorer-adapter.js";
+export {
+  WebExplorerService,
+  type WebAccessCheckResult,
+  type WebAccessContext,
+  type WebAccessInitiator,
+  type WebAccessOperation,
+  type WebExplorerServiceCounters,
+  type WebExplorerServiceOptions,
+  type WebExplorerServiceStatus,
+} from "./application/web-explorer-service.js";
+export {
+  WebExplorerConfigValidationError,
+  loadWebExplorerConfig,
+  validateWebExplorerConfig,
+  type LoadWebExplorerConfigOptions,
+} from "./runtime/web-explorer-config.js";
+export {
+  loadWebExplorerSettings,
+  saveWebExplorerSettings,
+  type WebExplorerSearchSettings,
+  type WebExplorerSettings,
+} from "./runtime/settings.js";
+
+
 
 
 

@@ -51,6 +51,44 @@ export interface CognitionSettings {
   readonly roles?: Partial<Record<CognitionRoleKey, ModelRoleRouteSettings>>;
 }
 
+/** Settings 文件中的 web-explorer 搜索源非敏感设置（禁止包含 apiKey）。 */
+export interface WebExplorerSearchSettings {
+  /** 搜索源标识：searxng / brave / tavily。 */
+  readonly provider?: "searxng" | "brave" | "tavily";
+  /** 可信搜索服务地址（仅宿主配置，不由模型动态传入）。 */
+  readonly endpoint?: string;
+  /** Tavily 搜索深度。 */
+  readonly searchDepth?: "basic" | "advanced";
+}
+
+/** Settings 文件中的 web-explorer 非敏感设置。 */
+export interface WebExplorerSettings {
+  /** 是否允许域名 DNS 解析到 198.18.0.0/15（TUN Fake-IP 代理）。 */
+  readonly allowProxyFakeIp?: boolean;
+  /** 是否启用磁盘缓存。 */
+  readonly cacheEnabled?: boolean;
+  /** 磁盘缓存有效期（毫秒）。 */
+  readonly cacheTtlMs?: number;
+  /** 单次请求总超时（毫秒）。 */
+  readonly timeoutMs?: number;
+  /** 单次响应体最大字节数。 */
+  readonly maxBytes?: number;
+  /** 最大重定向跳数。 */
+  readonly maxRedirects?: number;
+  /** 正文最大保留字符数。 */
+  readonly maxTextChars?: number;
+  /** 同一主机名两次请求的最小间隔（毫秒）。 */
+  readonly minDomainIntervalMs?: number;
+  /** 允许访问的域名白名单。 */
+  readonly allowedDomains?: readonly string[];
+  /** 禁止访问的域名黑名单。 */
+  readonly blockedDomains?: readonly string[];
+  /** 自定义 User-Agent。 */
+  readonly userAgent?: string;
+  /** 搜索源非敏感设置（认证密钥必须通过环境变量提供）。 */
+  readonly search?: WebExplorerSearchSettings;
+}
+
 /** `<dataDir>/config.json` 的内容。 */
 export interface KotanaSettings {
   /** 设置文件 schema 版本。 */
@@ -61,6 +99,8 @@ export interface KotanaSettings {
   readonly pet?: PetSettings;
   /** 认知模型角色映射设置。 */
   readonly cognition?: CognitionSettings;
+  /** web-explorer 非敏感设置。 */
+  readonly webExplorer?: WebExplorerSettings;
 }
 
 /** 设置文件格式错误。 */
@@ -119,12 +159,14 @@ export function loadSettingsFile(dataDir: string): KotanaSettings {
   const provider = readProviderSettings(parsed["provider"], filePath);
   const pet = readPetSettings(parsed["pet"], filePath);
   const cognition = readCognitionSettings(parsed["cognition"], filePath);
+  const webExplorer = readWebExplorerSettings(parsed["webExplorer"], filePath);
 
   return {
     schemaVersion: 1,
     ...(provider === undefined ? {} : { provider }),
     ...(pet === undefined ? {} : { pet }),
     ...(cognition === undefined ? {} : { cognition }),
+    ...(webExplorer === undefined ? {} : { webExplorer }),
   };
 }
 
@@ -152,10 +194,31 @@ export function loadCognitionSettings(dataDir: string): CognitionSettings {
   return loadSettingsFile(dataDir).cognition ?? {};
 }
 
+/** 只读取 web-explorer 非敏感设置；文件不存在或未配置时返回空对象。 */
+export function loadWebExplorerSettings(dataDir: string): WebExplorerSettings {
+  return loadSettingsFile(dataDir).webExplorer ?? {};
+}
+
+/** 原子写入 `<dataDir>/config.json`。 */
+function writeSettingsFileAtomic(filePath: string, next: KotanaSettings): void {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tempPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+    renameSync(tempPath, filePath);
+  } finally {
+    try {
+      unlinkSync(tempPath);
+    } catch {
+      // 临时文件已原子替换完成时忽略。
+    }
+  }
+}
+
 /**
  * 原子保存认知模型角色路由到 `<dataDir>/config.json`。
  *
- * 只更新 `cognition` 字段，保留 `provider` 与 `pet` 设置，绝不写入 API 密钥。
+ * 只更新 `cognition` 字段，保留 `provider`、`pet` 与 `webExplorer` 设置，绝不写入 API 密钥。
  */
 export async function saveCognitionSettings(
   dataDir: string,
@@ -190,22 +253,37 @@ export async function saveCognitionSettings(
     ...(Object.keys(nextCognition).length > 0
       ? { cognition: nextCognition }
       : {}),
+    ...(current.webExplorer === undefined
+      ? {}
+      : { webExplorer: current.webExplorer }),
   };
 
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(tempPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-    renameSync(tempPath, filePath);
-  } finally {
-    try {
-      unlinkSync(tempPath);
-    } catch {
-      // 临时文件已原子替换完成时忽略。
-    }
-  }
-
+  writeSettingsFileAtomic(filePath, next);
   return nextCognition;
+}
+
+/**
+ * 原子保存 web-explorer 非敏感设置到 `<dataDir>/config.json`。
+ *
+ * 严格校验并拒绝任何 `search.apiKey` 落盘；保留 `provider`、`pet` 与 `cognition` 字段。
+ */
+export async function saveWebExplorerSettings(
+  dataDir: string,
+  webExplorer: WebExplorerSettings,
+): Promise<WebExplorerSettings> {
+  const filePath = settingsFilePath(dataDir);
+  const normalized = readWebExplorerSettings(webExplorer, filePath) ?? {};
+  const current = loadSettingsFile(dataDir);
+  const next: KotanaSettings = {
+    schemaVersion: 1,
+    ...(current.provider === undefined ? {} : { provider: current.provider }),
+    ...(current.pet === undefined ? {} : { pet: current.pet }),
+    ...(current.cognition === undefined ? {} : { cognition: current.cognition }),
+    ...(Object.keys(normalized).length > 0 ? { webExplorer: normalized } : {}),
+  };
+
+  writeSettingsFileAtomic(filePath, next);
+  return normalized;
 }
 
 /** 解析并校验 Provider 设置。 */
@@ -318,6 +396,281 @@ function readCognitionSettings(
   }
 
   return Object.keys(roles).length > 0 ? { roles } : {};
+}
+
+/** 解析并校验 web-explorer 非敏感设置；硬拒绝任何 search.apiKey 落盘。 */
+function readWebExplorerSettings(
+  value: unknown,
+  filePath: string,
+): WebExplorerSettings | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  if (!isRecord(value)) {
+    throw new SettingsFileError(filePath, "设置文件 webExplorer 必须是对象");
+  }
+
+  const allowProxyFakeIp = readOptionalBoolean(
+    value["allowProxyFakeIp"],
+    "webExplorer.allowProxyFakeIp",
+    filePath,
+  );
+  const cacheEnabled = readOptionalBoolean(
+    value["cacheEnabled"],
+    "webExplorer.cacheEnabled",
+    filePath,
+  );
+  const cacheTtlMs = readOptionalPositiveInt(
+    value["cacheTtlMs"],
+    "webExplorer.cacheTtlMs",
+    filePath,
+  );
+  const timeoutMs = readOptionalPositiveInt(
+    value["timeoutMs"],
+    "webExplorer.timeoutMs",
+    filePath,
+  );
+  const maxBytes = readOptionalPositiveInt(
+    value["maxBytes"],
+    "webExplorer.maxBytes",
+    filePath,
+  );
+  const maxRedirects = readOptionalNonNegativeInt(
+    value["maxRedirects"],
+    "webExplorer.maxRedirects",
+    filePath,
+  );
+  const maxTextChars = readOptionalPositiveInt(
+    value["maxTextChars"],
+    "webExplorer.maxTextChars",
+    filePath,
+  );
+  const minDomainIntervalMs = readOptionalNonNegativeInt(
+    value["minDomainIntervalMs"],
+    "webExplorer.minDomainIntervalMs",
+    filePath,
+  );
+  const allowedDomains = readOptionalDomainArray(
+    value["allowedDomains"],
+    "webExplorer.allowedDomains",
+    filePath,
+  );
+  const blockedDomains = readOptionalDomainArray(
+    value["blockedDomains"],
+    "webExplorer.blockedDomains",
+    filePath,
+  );
+  const userAgent = readOptionalNonEmptyString(
+    value["userAgent"],
+    "webExplorer.userAgent",
+    filePath,
+  );
+  const search = readWebExplorerSearchSettings(value["search"], filePath);
+
+  return {
+    ...(allowProxyFakeIp === undefined ? {} : { allowProxyFakeIp }),
+    ...(cacheEnabled === undefined ? {} : { cacheEnabled }),
+    ...(cacheTtlMs === undefined ? {} : { cacheTtlMs }),
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    ...(maxBytes === undefined ? {} : { maxBytes }),
+    ...(maxRedirects === undefined ? {} : { maxRedirects }),
+    ...(maxTextChars === undefined ? {} : { maxTextChars }),
+    ...(minDomainIntervalMs === undefined ? {} : { minDomainIntervalMs }),
+    ...(allowedDomains === undefined ? {} : { allowedDomains }),
+    ...(blockedDomains === undefined ? {} : { blockedDomains }),
+    ...(userAgent === undefined ? {} : { userAgent }),
+    ...(search === undefined ? {} : { search }),
+  };
+}
+
+/** 解析并校验 webExplorer.search，禁止写入 apiKey。 */
+function readWebExplorerSearchSettings(
+  value: unknown,
+  filePath: string,
+): WebExplorerSearchSettings | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  if (!isRecord(value)) {
+    throw new SettingsFileError(
+      filePath,
+      "设置文件 webExplorer.search 必须是对象",
+    );
+  }
+
+  // 硬防认证凭据落盘：即使为空字符串也不允许出现 apiKey 字段。
+  if (Object.hasOwn(value, "apiKey")) {
+    throw new SettingsFileError(
+      filePath,
+      "webExplorer.search.apiKey 禁止写入 config.json，请改用环境变量 KOTANA_WEB_EXPLORER_SEARCH_API_KEY",
+    );
+  }
+
+  const rawProvider = value["provider"];
+  let provider: WebExplorerSearchSettings["provider"];
+  if (rawProvider !== undefined) {
+    if (
+      rawProvider !== "searxng" &&
+      rawProvider !== "brave" &&
+      rawProvider !== "tavily"
+    ) {
+      throw new SettingsFileError(
+        filePath,
+        '设置文件 webExplorer.search.provider 必须是 "searxng"、"brave" 或 "tavily"',
+      );
+    }
+    provider = rawProvider;
+  }
+
+  const endpoint = readOptionalNonEmptyString(
+    value["endpoint"],
+    "webExplorer.search.endpoint",
+    filePath,
+  );
+  if (endpoint !== undefined) {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(endpoint);
+    } catch {
+      throw new SettingsFileError(
+        filePath,
+        "设置文件 webExplorer.search.endpoint 必须是有效的绝对 URL",
+      );
+    }
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+      throw new SettingsFileError(
+        filePath,
+        "设置文件 webExplorer.search.endpoint 只支持 http 或 https",
+      );
+    }
+    if (parsedUrl.username !== "" || parsedUrl.password !== "") {
+      throw new SettingsFileError(
+        filePath,
+        "设置文件 webExplorer.search.endpoint 禁止包含用户名或密码凭据",
+      );
+    }
+  }
+
+  const rawDepth = value["searchDepth"];
+  let searchDepth: WebExplorerSearchSettings["searchDepth"];
+  if (rawDepth !== undefined) {
+    if (rawDepth !== "basic" && rawDepth !== "advanced") {
+      throw new SettingsFileError(
+        filePath,
+        '设置文件 webExplorer.search.searchDepth 必须是 "basic" 或 "advanced"',
+      );
+    }
+    searchDepth = rawDepth;
+  }
+
+  if (
+    provider === undefined &&
+    endpoint === undefined &&
+    searchDepth === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(provider === undefined ? {} : { provider }),
+    ...(endpoint === undefined ? {} : { endpoint }),
+    ...(searchDepth === undefined ? {} : { searchDepth }),
+  };
+}
+
+/** 读取可选布尔值字段。 */
+function readOptionalBoolean(
+  value: unknown,
+  field: string,
+  filePath: string,
+): boolean | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "boolean") {
+    throw new SettingsFileError(filePath, `设置文件 ${field} 必须是布尔值`);
+  }
+  return value;
+}
+
+/** 读取可选正整数字段。 */
+function readOptionalPositiveInt(
+  value: unknown,
+  field: string,
+  filePath: string,
+): number | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+    throw new SettingsFileError(filePath, `设置文件 ${field} 必须是正整数`);
+  }
+  return value;
+}
+
+/** 读取可选非负整数字段。 */
+function readOptionalNonNegativeInt(
+  value: unknown,
+  field: string,
+  filePath: string,
+): number | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new SettingsFileError(filePath, `设置文件 ${field} 必须是非负整数`);
+  }
+  return value;
+}
+
+/** 读取可选域名字符串数组字段。 */
+function readOptionalDomainArray(
+  value: unknown,
+  field: string,
+  filePath: string,
+): readonly string[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new SettingsFileError(filePath, `设置文件 ${field} 必须是字符串数组`);
+  }
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== "string" || !item.trim()) {
+      throw new SettingsFileError(
+        filePath,
+        `设置文件 ${field} 的每一项必须是非空字符串`,
+      );
+    }
+    const normalized = item.trim();
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
+/** 读取可选非空字符串字段（使用完整字段路径报错）。 */
+function readOptionalNonEmptyString(
+  value: unknown,
+  field: string,
+  filePath: string,
+): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "string" || !value.trim()) {
+    throw new SettingsFileError(
+      filePath,
+      `设置文件 ${field} 必须是非空字符串`,
+    );
+  }
+  return value.trim();
 }
 
 /** 读取可选的非空字符串字段。 */
