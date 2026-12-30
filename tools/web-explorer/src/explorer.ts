@@ -168,6 +168,13 @@ export class WebExplorer {
     if (this.cache && options?.skipCache !== true) {
       const cached = await this.cache.get<ReadPageResult>(cacheKey);
       if (cached !== null) {
+        // 若缓存结果源自重定向，命中时必须按当前策略重验 finalUrl 防止绕过域名限制。
+        if (
+          typeof cached.finalUrl === "string" &&
+          cached.finalUrl !== inspected.normalizedUrl
+        ) {
+          await this.urlGuard.inspect(cached.finalUrl);
+        }
         return {
           ...cached,
           schemaVersion: SCHEMA_VERSION,
@@ -180,6 +187,7 @@ export class WebExplorer {
 
     const fetched = await this.httpClient.fetchText(inspected.normalizedUrl, {
       allowHttpErrors: true,
+      preInspected: inspected,
       signal: options?.signal,
     });
 
@@ -242,6 +250,7 @@ export class WebExplorer {
 
     const fetched = await this.httpClient.fetchText(inspected.normalizedUrl, {
       allowHttpErrors: true,
+      preInspected: inspected,
       signal: options?.signal,
     });
 
@@ -293,6 +302,7 @@ export class WebExplorer {
       accept:
         "application/rss+xml,application/atom+xml,application/xml;q=0.9,text/xml;q=0.8,*/*;q=0.1",
       allowHttpErrors: true,
+      preInspected: inspected,
       signal: options?.signal,
     });
 

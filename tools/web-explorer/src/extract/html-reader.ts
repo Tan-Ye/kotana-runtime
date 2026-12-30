@@ -170,6 +170,17 @@ function cleanPreCodeText(raw: string): string {
     .replace(/\n+$/u, "");
 }
 
+/** 计算不与代码正文冲突的 Markdown 围栏（至少 3 个反引号）。 */
+function buildCodeFence(codeText: string): string {
+  let maxRun = 0;
+  for (const match of codeText.matchAll(/`+/gu)) {
+    if (match[0].length > maxRun) {
+      maxRun = match[0].length;
+    }
+  }
+  return "`".repeat(Math.max(3, maxRun + 1));
+}
+
 /** 从 class 属性提取 language-* / lang-* 语言标识。 */
 function extractLanguageFromClass(value: string | null): string {
   if (!value) {
@@ -224,11 +235,25 @@ function stripNonContentUiNodes(root: DomElementLike): void {
     if (!extractLanguageFromClass(div.getAttribute("class"))) {
       continue;
     }
-    if (!div.querySelector("pre")) {
+    const hasDirectPre = [...div.childNodes].some(
+      (child) =>
+        child.nodeType === 1 && (child as DomElementLike).tagName.toLowerCase() === "pre",
+    );
+    if (!hasDirectPre) {
       continue;
     }
-    for (const langSpan of [...div.querySelectorAll("span.lang")]) {
-      langSpan.remove();
+    for (const child of [...div.childNodes]) {
+      if (child.nodeType !== 1) {
+        continue;
+      }
+      const childEl = child as DomElementLike;
+      if (childEl.tagName.toLowerCase() !== "span") {
+        continue;
+      }
+      const classes = (childEl.getAttribute("class") ?? "").split(/\s+/u);
+      if (classes.includes("lang")) {
+        childEl.remove();
+      }
     }
   }
 
@@ -467,7 +492,8 @@ function renderBlockMarkdown(node: DomNodeLike, baseUrl: string): string {
           continue;
         }
         const lang = detectCodeLanguage(codeEl, el);
-        blocks.push(`\`\`\`${lang}\n${codeText}\n\`\`\``);
+        const fence = buildCodeFence(codeText);
+        blocks.push(`${fence}${lang}\n${codeText}\n${fence}`);
       }
       return blocks.length > 0 ? `${blocks.join("\n\n")}\n\n` : "";
     }
@@ -476,7 +502,8 @@ function renderBlockMarkdown(node: DomNodeLike, baseUrl: string): string {
       return "";
     }
     const lang = detectCodeLanguage(null, el);
-    return `\`\`\`${lang}\n${codeText}\n\`\`\`\n\n`;
+    const fence = buildCodeFence(codeText);
+    return `${fence}${lang}\n${codeText}\n${fence}\n\n`;
   }
   if (tag === "ul" || tag === "ol") {
     const listMd = renderListMarkdown(el, baseUrl, tag === "ol", 0);
@@ -595,7 +622,7 @@ function renderListText(el: DomElementLike, ordered: boolean, depth: number): st
 
     const marker = ordered ? `${index}.` : "-";
     index += 1;
-    const itemText = collapseSpaces(textParts.join(" "));
+    const itemText = collapseSpaces(textParts.join(""));
     if (itemText.length > 0) {
       lines.push(`${indent}${marker} ${itemText}`);
     }
@@ -607,6 +634,26 @@ function renderListText(el: DomElementLike, ordered: boolean, depth: number): st
   }
 
   return lines.join("\n");
+}
+
+/** 提取单个 <tr> 中直接 <th>/<td> 单元格的纯文本行。 */
+function renderTableRowText(tr: DomElementLike): string | null {
+  const cells: string[] = [];
+  for (const child of tr.childNodes) {
+    if (child.nodeType !== 1) {
+      continue;
+    }
+    const cellEl = child as DomElementLike;
+    const cellTag = cellEl.tagName.toLowerCase();
+    if (cellTag === "th" || cellTag === "td") {
+      let cellText = "";
+      for (const grandChild of cellEl.childNodes) {
+        cellText += renderInlineText(grandChild, true);
+      }
+      cells.push(collapseSpaces(cellText));
+    }
+  }
+  return cells.length > 0 ? cells.join(" | ") : null;
 }
 
 /** 渲染保留段落/标题/列表编号与缩进/代码缩进的干净纯文本。 */
@@ -655,42 +702,16 @@ function renderBlockText(node: DomNodeLike): string {
   if (tag === "table") {
     const rows: string[] = [];
     for (const tr of el.querySelectorAll("tr")) {
-      const cells: string[] = [];
-      for (const child of tr.childNodes) {
-        if (child.nodeType === 1) {
-          const cellEl = child as DomElementLike;
-          const cellTag = cellEl.tagName.toLowerCase();
-          if (cellTag === "th" || cellTag === "td") {
-            let cellText = "";
-            for (const grandChild of cellEl.childNodes) {
-              cellText += renderInlineText(grandChild, true);
-            }
-            cells.push(collapseSpaces(cellText));
-          }
-        }
-      }
-      if (cells.length > 0) {
-        rows.push(cells.join(" | "));
+      const rowText = renderTableRowText(tr);
+      if (rowText !== null) {
+        rows.push(rowText);
       }
     }
     return rows.length > 0 ? `\n\n${rows.join("\n")}\n\n` : "";
   }
   if (tag === "tr") {
-    const cells: string[] = [];
-    for (const child of el.childNodes) {
-      if (child.nodeType === 1) {
-        const cellEl = child as DomElementLike;
-        const cellTag = cellEl.tagName.toLowerCase();
-        if (cellTag === "th" || cellTag === "td") {
-          let cellText = "";
-          for (const grandChild of cellEl.childNodes) {
-            cellText += renderInlineText(grandChild, true);
-          }
-          cells.push(collapseSpaces(cellText));
-        }
-      }
-    }
-    return cells.length > 0 ? `\n${cells.join(" | ")}` : "";
+    const rowText = renderTableRowText(el);
+    return rowText !== null ? `\n${rowText}` : "";
   }
 
   let inner = "";
@@ -705,7 +726,6 @@ function renderBlockText(node: DomNodeLike): string {
     tag === "article" ||
     tag === "main" ||
     tag === "blockquote" ||
-    tag === "table" ||
     tag === "summary" ||
     tag === "dl" ||
     tag === "dt" ||

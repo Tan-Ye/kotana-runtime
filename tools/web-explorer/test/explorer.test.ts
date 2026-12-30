@@ -264,4 +264,76 @@ describe("WebExplorer", () => {
       assert.equal(files.length, 0);
     }
   });
+
+  it("缓存命中重定向结果时必须按当前策略重验 finalUrl 防止绕过 blockedDomains", async () => {
+    const cacheDir = await makeTempDir("web-explorer-cache-redirect-");
+    const fetchImpl: FetchFn = async (input) => {
+      const url = String(input);
+      if (url === "https://start.example/go") {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://target.example/page" },
+        });
+      }
+      return new Response(
+        "<!doctype html><html><head><title>Redirected</title></head><body><article><p>Redirected content for policy check.</p></article></body></html>",
+        { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+      );
+    };
+
+    const permissive = new WebExplorer({
+      cacheDir,
+      minDomainIntervalMs: 0,
+      dnsLookup: publicDns,
+      fetchImpl,
+    });
+    const first = await permissive.readPage("https://start.example/go");
+    assert.equal(first.finalUrl, "https://target.example/page");
+    assert.equal(first.fromCache, false);
+
+    const restricted = new WebExplorer({
+      cacheDir,
+      blockedDomains: ["target.example"],
+      minDomainIntervalMs: 0,
+      dnsLookup: publicDns,
+      fetchImpl,
+    });
+    await assertErrorCode(() => restricted.readPage("https://start.example/go"), "SSRF_BLOCKED");
+  });
+
+  it("无重定向的 readPage / extractLinks / readFeed 单次请求仅执行 1 次 DNS 查询", async () => {
+    let dnsCalls = 0;
+    const countingDns: DnsLookupFn = async () => {
+      dnsCalls += 1;
+      return [{ address: "93.184.216.34", family: 4 }];
+    };
+    const fetchImpl: FetchFn = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/feed.xml")) {
+        return new Response(
+          '<rss version="2.0"><channel><title>F</title><link>https://example.com/</link></channel></rss>',
+          { status: 200, headers: { "content-type": "application/rss+xml" } },
+        );
+      }
+      return new Response('<html><body><a href="/a">A</a><p>Body</p></body></html>', {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    };
+
+    const explorer = new WebExplorer({
+      minDomainIntervalMs: 0,
+      dnsLookup: countingDns,
+      fetchImpl,
+    });
+
+    await explorer.readPage("https://example.com/page");
+    assert.equal(dnsCalls, 1);
+
+    await explorer.extractLinks("https://example.com/links");
+    assert.equal(dnsCalls, 2);
+
+    await explorer.readFeed("https://example.com/feed.xml");
+    assert.equal(dnsCalls, 3);
+  });
 });

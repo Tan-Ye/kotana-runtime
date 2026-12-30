@@ -394,4 +394,70 @@ function inc() {
     const page = extractHtmlPage(html, "https://cn.vuejs.org/guide/introduction");
     assert.equal(page.title, "简介 | Vue.js");
   });
+
+  it("纯文本列表项行内标点前不应出现多余空格且多段落不粘连", () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head><title>List Punctuation</title></head>
+        <body>
+          <article>
+            <h1>List Punctuation</h1>
+            <ul>
+              <li>an object such as <code>URL</code>, or a <code>Request</code>.</li>
+              <li><p>First paragraph.</p><p>Second paragraph.</p></li>
+            </ul>
+            <p>Trailing paragraph ensures reliable extraction of the list above.</p>
+          </article>
+        </body>
+      </html>
+    `;
+    const page = extractHtmlPage(html, "https://example.com/list-punct");
+    assert.ok(page.text.includes("- an object such as URL, or a Request."));
+    assert.ok(!page.text.includes("URL ,"));
+    assert.ok(page.text.includes("- First paragraph. Second paragraph."));
+  });
+
+  it("<pre> 内含三重反引号时应自动升级围栏避免破坏 Markdown", () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head><title>Fence Escape</title></head>
+        <body>
+          <article>
+            <h1>Fence Escape</h1>
+            <p>Below is a Markdown example containing triple backticks inside a pre code block.</p>
+            <pre><code class="language-markdown">\`\`\`js
+const x = 1;
+\`\`\`</code></pre>
+            <p>The outer fence must be longer than the inner backtick run so Markdown remains valid.</p>
+          </article>
+        </body>
+      </html>
+    `;
+    const page = extractHtmlPage(html, "https://example.com/fence");
+    assert.ok(page.markdown.includes("````markdown\n```js\nconst x = 1;\n```\n````"));
+  });
+
+  it("外层语言容器下非直接子 <pre> 时不应误删正文中的 span.lang", () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head><title>Scoped Span Lang</title></head>
+        <body>
+          <article>
+            <h1>Scoped Span Lang</h1>
+            <div class="language-en">
+              <p>Written in <span class="lang">English</span> for readers.</p>
+              <section><pre><code>console.log("ok");</code></pre></section>
+            </div>
+            <p>Only direct code-block containers should strip direct span.lang badges.</p>
+          </article>
+        </body>
+      </html>
+    `;
+    const page = extractHtmlPage(html, "https://example.com/scoped-lang");
+    assert.ok(page.text.includes("Written in English for readers."));
+    assert.ok(page.markdown.includes("Written in English for readers."));
+  });
 });

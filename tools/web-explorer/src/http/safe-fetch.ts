@@ -1,7 +1,7 @@
 import { WEB_EXPLORER_ERROR_CODES, WebExplorerError, isWebExplorerError } from "../errors.ts";
 import { DomainRateLimiter } from "../security/rate-limiter.ts";
 import { UrlGuard } from "../security/url-guard.ts";
-import type { FetchFn, NowFn } from "../types.ts";
+import type { FetchFn, InspectUrlResult, NowFn } from "../types.ts";
 
 const REDIRECT_STATUSES = new Set<number>([301, 302, 303, 307, 308]);
 
@@ -29,6 +29,8 @@ export interface SafeFetchOptions {
    * 但 3xx 重定向仍由客户端手动重验 SSRF。
    */
   readonly allowHttpErrors?: boolean;
+  /** 可选已校验的初始 URL 结果（仅在第 0 跳复用以避免重复 DNS 解析，重定向跳仍全量重验）。 */
+  readonly preInspected?: InspectUrlResult;
   readonly signal?: AbortSignal;
 }
 
@@ -194,8 +196,11 @@ export class SafeHttpClient {
     let redirectCount = 0;
 
     while (true) {
-      // 每一跳开始前都重新校验 URL 与 DNS 全量 IP，绝不信任重定向目标。
-      const inspected = await this.urlGuard.inspect(currentUrl);
+      // 第 0 跳可复用调用方刚完成的校验结果避免重复 DNS 查询；每一跳重定向均必须重新校验。
+      const inspected =
+        redirectCount === 0 && options?.preInspected?.normalizedUrl === currentUrl
+          ? options.preInspected
+          : await this.urlGuard.inspect(currentUrl);
       const remainingBeforeWait = deadlineMs - this.now();
       if (remainingBeforeWait <= 0) {
         throw new WebExplorerError(

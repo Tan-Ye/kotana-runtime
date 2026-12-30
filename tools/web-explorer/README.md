@@ -152,6 +152,7 @@ node tools/web-explorer/src/main.ts search --query "kotana" --provider tavily --
 
 - **SSRF 防护**：默认拦截 `0.0.0.0/8`、`10.0.0.0/8`、`100.64.0.0/10`、`127.0.0.0/8`、`169.254.0.0/16`、`172.16.0.0/12`、`192.168.0.0/16`、`198.18.0.0/15`、`224.0.0.0/4`、`240.0.0.0/4`、`::/128`、`::1/128`、`::ffff:*`、`fc00::/7`、`fe80::/10`、`fec0::/10`、`ff00::/8`、zone ID 及 NAT64/6to4 内嵌受禁 IP，并检查 DNS 返回的全部 IP 记录；`redirect: "manual"` 每跳重新校验。
 - **TUN Fake-IP 代理兼容边界**：默认仍拦截 `198.18.0.0/15`；仅在显式开启 `allowProxyFakeIp` / `--allow-proxy-fake-ip` 时，才放行**域名经 DNS 解析**到 `198.18.0.0/15`（兼容 Clash/Mihomo/sing-box 等本机 Fake-IP 模式）。URL 字面量 IP（如 `http://198.18.0.1/`）、`localhost`/`.local`、IPv6 映射/NAT64/6to4 地址及所有其他受禁网段仍硬拦截。开启该开关后，若代理端未将内网域名加入 `fake-ip-filter`，`UrlGuard` 无法透视 Fake-IP 背后的真实目标 IP。
+- **DNS Rebinding 与搜索端点边界**：由于底层使用标准 `fetch` 发起连接（未做 socket 级 IP 固定），极端情况下 `TTL=0` 的恶意域名存在校验与建连之间的 DNS Rebinding TOCTOU 窗口；此外，为兼容本地自托管 SearXNG，搜索 `endpoint` 不经过 `UrlGuard`，宿主接入时须保证 `endpoint` 仅来自可信配置，绝不由模型参数动态传入。
 - **密钥卫生**：`apiKey` 严禁写入缓存目录、打印到 `stderr` 或出现在返回 JSON 中；搜索适配器拒绝 3xx 重定向以防凭据转发。
 - **已知限制**：
   - 不执行客户端 JavaScript，依赖纯前端渲染（CSR）的 SPA 页面可能正文为空；
