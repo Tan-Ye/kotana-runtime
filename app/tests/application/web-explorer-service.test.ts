@@ -439,4 +439,71 @@ describe("WebExplorerService（急停与预算门禁）", () => {
       message: "缺少搜索凭据",
     });
   });
+
+  it("updateConfig 串行热替换端口与配置、保留累计计数并硬拒绝密钥字段", async () => {
+    const initial = createFakePort({ searchProvider: null });
+    const next = createFakePort({ searchProvider: "searxng" });
+    const order: string[] = [];
+
+    const service = new WebExplorerService({
+      port: initial.port,
+      config: { allowProxyFakeIp: false, cacheEnabled: true },
+      applyConfigUpdate: async (patch) => {
+        order.push(`start:${String(patch.allowProxyFakeIp)}`);
+        await Promise.resolve();
+        order.push(`end:${String(patch.allowProxyFakeIp)}`);
+        const allow = patch.allowProxyFakeIp ?? false;
+        const cfg: WebExplorerConfig = {
+          allowProxyFakeIp: allow,
+          cacheEnabled: true,
+          search: { provider: "searxng", endpoint: "http://127.0.0.1:8080" },
+        };
+        return {
+          config: cfg,
+          port: next.port,
+          snapshot: {
+            persisted: {
+              allowProxyFakeIp: allow,
+              cacheEnabled: true,
+              searchProvider: "searxng",
+              searchEndpoint: "http://127.0.0.1:8080",
+              searchDepth: null,
+            },
+            effective: {
+              allowProxyFakeIp: allow,
+              cacheEnabled: true,
+              cacheDir: null,
+              searchConfigured: true,
+              searchProvider: "searxng",
+              searchEndpoint: "http://127.0.0.1:8080",
+              searchDepth: null,
+              searchApiKeyConfigured: false,
+              searchConfigError: null,
+            },
+            envOverrides: [],
+          },
+        };
+      },
+    });
+
+    await service.inspectUrl("https://example.com/");
+    await expect(
+      service.updateConfig({ apiKey: "forbidden" } as never),
+    ).rejects.toMatchObject({
+      code: WEB_EXPLORER_PORT_ERROR_CODES.INVALID_CONFIG,
+    });
+
+    await Promise.all([
+      service.updateConfig({ allowProxyFakeIp: true }),
+      service.updateConfig({ allowProxyFakeIp: false }),
+    ]);
+    expect(order).toEqual(["start:true", "end:true", "start:false", "end:false"]);
+
+    const status = await service.getStatus();
+    expect(status.allowProxyFakeIp).toBe(false);
+    expect(status.searchConfigured).toBe(true);
+    expect(status.searchProvider).toBe("searxng");
+    // 累计计数热更新后不重置。
+    expect(status.counters.inspect).toBe(1);
+  });
 });

@@ -1682,6 +1682,54 @@ export interface LifeCheckpointView {
 /** 网络探索搜索源类型。 */
 export type WebExplorerSearchProviderKind = "searxng" | "brave" | "tavily";
 
+/** Tavily 搜索深度。 */
+export type WebExplorerSearchDepthView = "basic" | "advanced";
+
+/** 主界面搜索源选项（含关闭）。 */
+export type WebExplorerSearchSelectionView =
+  | WebExplorerSearchProviderKind
+  | "none";
+
+/** 可被环境变量覆写的宿主级配置字段。 */
+export type WebExplorerEnvOverrideKeyView =
+  | "allowProxyFakeIp"
+  | "cacheEnabled"
+  | "searchProvider"
+  | "searchEndpoint"
+  | "searchDepth";
+
+/** 网络探索宿主配置快照（web.config.get，绝不含任何密钥原文）。 */
+export interface WebExplorerConfigSnapshotView {
+  readonly persisted: {
+    readonly allowProxyFakeIp: boolean;
+    readonly cacheEnabled: boolean;
+    readonly searchProvider: WebExplorerSearchSelectionView;
+    readonly searchEndpoint: string | null;
+    readonly searchDepth: WebExplorerSearchDepthView | null;
+  };
+  readonly effective: {
+    readonly allowProxyFakeIp: boolean;
+    readonly cacheEnabled: boolean;
+    readonly cacheDir: string | null;
+    readonly searchConfigured: boolean;
+    readonly searchProvider: WebExplorerSearchProviderKind | null;
+    readonly searchEndpoint: string | null;
+    readonly searchDepth: WebExplorerSearchDepthView | null;
+    readonly searchApiKeyConfigured: boolean;
+    readonly searchConfigError: string | null;
+  };
+  readonly envOverrides: readonly WebExplorerEnvOverrideKeyView[];
+}
+
+/** 更新网络探索宿主非敏感配置的请求体（web.config.update，禁止包含密钥）。 */
+export interface UpdateWebExplorerConfigInputView {
+  readonly allowProxyFakeIp?: boolean;
+  readonly cacheEnabled?: boolean;
+  readonly searchProvider?: WebExplorerSearchSelectionView | null;
+  readonly searchEndpoint?: string | null;
+  readonly searchDepth?: WebExplorerSearchDepthView | null;
+}
+
 /** 网络探索运行计数快照。 */
 export interface WebExplorerCountersView {
   readonly inspect: number;

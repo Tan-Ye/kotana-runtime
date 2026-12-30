@@ -18,6 +18,11 @@ import type { PetSettingsPatch } from "../adapters/pet/kotana-pet-process.js";
 import { isHomeSubdirectory } from "../domain/life.js";
 import type { PersonalWorkStatus, ReflectionPeriod } from "../domain/growth.js";
 import type { ControlledBodyAction } from "../domain/multimodal.js";
+import type {
+  UpdateWebExplorerConfigInput,
+  WebExplorerSearchDepth,
+  WebExplorerSearchSelection,
+} from "../ports/web-explorer.js";
 
 /** 处理一条主界面请求；source 由传输层给出，用于来源限流与审计。 */
 export type WebConsoleRequestHandler = (
@@ -115,6 +120,12 @@ export function createWebConsoleService(
         return runtime.expressionRouter.getStatus();
       case "web.status":
         return runtime.webExplorerService.getStatus();
+      case "web.config.get":
+        return runtime.webExplorerService.getConfig();
+      case "web.config.update":
+        return runtime.webExplorerService.updateConfig(
+          readWebExplorerConfigPatch(payload),
+        );
       case "web.inspect":
         return runtime.webExplorerService.inspectUrl(
           readString(payload, "url"),
@@ -1644,4 +1655,103 @@ function parseControlledBodyAction(raw: unknown): ControlledBodyAction {
     default:
       throw new Error(`不支持的受控空间动作类型：${kind}`);
   }
+}
+
+/** 严格按白名单校验网络探索宿主配置更新请求，硬拒绝任何密钥字段。 */
+function readWebExplorerConfigPatch(
+  payload: unknown,
+): UpdateWebExplorerConfigInput {
+  const object = readObject(payload);
+  if (
+    Object.hasOwn(object, "apiKey") ||
+    Object.hasOwn(object, "searchApiKey") ||
+    (isPlainObject(object["search"]) &&
+      Object.hasOwn(object["search"], "apiKey"))
+  ) {
+    throw new Error(
+      "禁止通过主界面写入搜索密钥，请改用环境变量 KOTANA_WEB_EXPLORER_SEARCH_API_KEY。",
+    );
+  }
+
+  let allowProxyFakeIp: boolean | undefined;
+  if (object["allowProxyFakeIp"] !== undefined) {
+    if (typeof object["allowProxyFakeIp"] !== "boolean") {
+      throw new Error("allowProxyFakeIp 必须是布尔值");
+    }
+    allowProxyFakeIp = object["allowProxyFakeIp"];
+  }
+
+  let cacheEnabled: boolean | undefined;
+  if (object["cacheEnabled"] !== undefined) {
+    if (typeof object["cacheEnabled"] !== "boolean") {
+      throw new Error("cacheEnabled 必须是布尔值");
+    }
+    cacheEnabled = object["cacheEnabled"];
+  }
+
+  let searchProvider: WebExplorerSearchSelection | null | undefined;
+  if (object["searchProvider"] !== undefined) {
+    const raw = object["searchProvider"];
+    if (raw === null) {
+      searchProvider = null;
+    } else if (
+      raw === "none" ||
+      raw === "searxng" ||
+      raw === "brave" ||
+      raw === "tavily"
+    ) {
+      searchProvider = raw;
+    } else {
+      throw new Error(
+        "搜索源必须是 none、searxng、brave、tavily 或 null。",
+      );
+    }
+  }
+
+  let searchEndpoint: string | null | undefined;
+  if (object["searchEndpoint"] !== undefined) {
+    const raw = object["searchEndpoint"];
+    if (raw === null) {
+      searchEndpoint = null;
+    } else if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (trimmed !== "") {
+        let parsed: URL;
+        try {
+          parsed = new URL(trimmed);
+        } catch {
+          throw new Error("搜索服务地址必须是有效的 http:// 或 https:// 地址。");
+        }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          throw new Error("搜索服务地址仅支持 http:// 或 https:// 协议。");
+        }
+        if (parsed.username !== "" || parsed.password !== "") {
+          throw new Error("搜索服务地址不允许包含账号或密码凭据。");
+        }
+      }
+      searchEndpoint = trimmed === "" ? null : trimmed;
+    } else {
+      throw new Error("搜索服务地址必须是字符串或 null。");
+    }
+  }
+
+  let searchDepth: WebExplorerSearchDepth | null | undefined;
+  if (object["searchDepth"] !== undefined) {
+    const raw = object["searchDepth"];
+    if (raw === null) {
+      searchDepth = null;
+    } else if (raw === "basic" || raw === "advanced") {
+      searchDepth = raw;
+    } else {
+      throw new Error("搜索深度必须是 basic、advanced 或 null。");
+    }
+  }
+
+  return {
+    ...(allowProxyFakeIp === undefined ? {} : { allowProxyFakeIp }),
+    ...(cacheEnabled === undefined ? {} : { cacheEnabled }),
+    ...(searchProvider === undefined ? {} : { searchProvider }),
+    ...(searchEndpoint === undefined ? {} : { searchEndpoint }),
+    ...(searchDepth === undefined ? {} : { searchDepth }),
+  };
 }

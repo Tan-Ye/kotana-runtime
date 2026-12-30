@@ -209,9 +209,12 @@ import {
   loadProviderSettings,
   loadWebExplorerSettings,
   saveCognitionSettings,
+  saveWebExplorerSettings,
 } from "./settings.js";
 import {
+  buildWebExplorerConfigSnapshot,
   loadWebExplorerConfig,
+  mergeWebExplorerSettingsPatch,
   validateWebExplorerConfig,
 } from "./web-explorer-config.js";
 import { resolveToolPaths, type ToolPaths } from "./tool-paths.js";
@@ -684,26 +687,66 @@ export function createRuntime(
     now,
   });
   // web-explorer 仅做同步配置解析与延迟加载组装（零网络、零磁盘写入）。
-  const webExplorerConfig = validateWebExplorerConfig(
+  let currentWebExplorerConfig = validateWebExplorerConfig(
     options.webExplorerConfig ??
       loadWebExplorerConfig({
         file: loadWebExplorerSettings(config.dataDir),
         defaultCacheDir: toolPaths.webExplorerCacheDir,
       }),
   );
-  const webExplorerPort =
+  let currentWebExplorerPort: WebExplorerPort =
     options.webExplorerPort ??
     new WebExplorerAdapter({
       libPath: toolPaths.webExplorerLib,
-      config: webExplorerConfig,
+      config: currentWebExplorerConfig,
     });
   const webExplorerService =
     options.webExplorerService ??
     new WebExplorerService({
-      port: webExplorerPort,
-      config: webExplorerConfig,
+      port: currentWebExplorerPort,
+      config: currentWebExplorerConfig,
       executionControl: executionControlService,
       cognitionGateway,
+      getConfigSnapshot: () =>
+        buildWebExplorerConfigSnapshot({
+          file: loadWebExplorerSettings(config.dataDir),
+          effective: currentWebExplorerConfig,
+          searchConfigured: currentWebExplorerPort.isSearchConfigured(),
+          searchProvider: currentWebExplorerPort.getSearchProviderName(),
+        }),
+      applyConfigUpdate: async (patch) => {
+        const currentFile = loadWebExplorerSettings(config.dataDir);
+        const nextFile = mergeWebExplorerSettingsPatch(currentFile, patch);
+        // 先校验再落盘，避免非法配置污染 config.json。
+        const nextConfig = validateWebExplorerConfig(
+          loadWebExplorerConfig({
+            file: nextFile,
+            defaultCacheDir: toolPaths.webExplorerCacheDir,
+          }),
+        );
+        const persisted = await saveWebExplorerSettings(
+          config.dataDir,
+          nextFile,
+        );
+        const nextPort =
+          options.webExplorerPort ??
+          new WebExplorerAdapter({
+            libPath: toolPaths.webExplorerLib,
+            config: nextConfig,
+          });
+        currentWebExplorerConfig = nextConfig;
+        currentWebExplorerPort = nextPort;
+        return {
+          config: nextConfig,
+          port: nextPort,
+          snapshot: buildWebExplorerConfigSnapshot({
+            file: persisted,
+            effective: nextConfig,
+            searchConfigured: nextPort.isSearchConfigured(),
+            searchProvider: nextPort.getSearchProviderName(),
+          }),
+        };
+      },
     });
 
   // 4. 人格、对话上下文、记忆抽取、活动摘要、主动关心、自主生活引擎与主对话循环。
@@ -866,7 +909,9 @@ export function createRuntime(
     messageIntentClassifier: tooling.messageIntentClassifier,
     softwareScanner: tooling.softwareScanner,
     hostActionExecutor: tooling.hostActionExecutor,
-    webExplorerConfig,
+    get webExplorerConfig() {
+      return currentWebExplorerConfig;
+    },
     webExplorerService,
     chatWebResearchService: companion.chatWebResearchService,
     dispatchService: execution.dispatchService,

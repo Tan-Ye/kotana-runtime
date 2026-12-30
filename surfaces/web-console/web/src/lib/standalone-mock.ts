@@ -71,6 +71,9 @@ import type {
   FactLogId,
   StorageHealthReport,
   StorageLogsClearResult,
+  WebExplorerConfigSnapshotView,
+  WebExplorerSearchDepthView,
+  WebExplorerSearchSelectionView,
   WebExplorerStatusView,
 } from "./types.ts";
 
@@ -142,6 +145,54 @@ export function createStandaloneMockResponder(
 
   let executionControl: ExecutionControlView = {
     paused: false,
+  };
+
+  let webConfigState: {
+    allowProxyFakeIp: boolean;
+    cacheEnabled: boolean;
+    searchProvider: WebExplorerSearchSelectionView;
+    searchEndpoint: string | null;
+    searchDepth: WebExplorerSearchDepthView | null;
+  } = {
+    allowProxyFakeIp: false,
+    cacheEnabled: true,
+    searchProvider: "none",
+    searchEndpoint: null,
+    searchDepth: null,
+  };
+
+  const buildWebConfigSnapshot = (): WebExplorerConfigSnapshotView => {
+    const provider =
+      webConfigState.searchProvider === "none"
+        ? null
+        : webConfigState.searchProvider;
+    const searchConfigured =
+      provider === "searxng" && webConfigState.searchEndpoint !== null;
+    const searchConfigError =
+      provider === null
+        ? "尚未配置搜索源，可直接读取用户提供的网页链接。"
+        : provider === "searxng" && webConfigState.searchEndpoint === null
+          ? "使用自托管 SearXNG 时必须填写搜索服务地址。"
+          : provider === "brave" || provider === "tavily"
+            ? `搜索源 ${provider} 缺少 KOTANA_WEB_EXPLORER_SEARCH_API_KEY，请通过环境变量注入密钥。`
+            : null;
+    return {
+      persisted: { ...webConfigState },
+      effective: {
+        allowProxyFakeIp: webConfigState.allowProxyFakeIp,
+        cacheEnabled: webConfigState.cacheEnabled,
+        cacheDir: webConfigState.cacheEnabled
+          ? `${dataDir}/cache/web-explorer`
+          : null,
+        searchConfigured,
+        searchProvider: searchConfigured ? provider : null,
+        searchEndpoint: webConfigState.searchEndpoint,
+        searchDepth: provider === "tavily" ? webConfigState.searchDepth : null,
+        searchApiKeyConfigured: false,
+        searchConfigError,
+      },
+      envOverrides: [],
+    };
   };
 
   let activeSessionId = "kotana-companion";
@@ -2282,15 +2333,16 @@ export function createStandaloneMockResponder(
         return lifeSettings;
       }
       case "web.status": {
+        const snapshot = buildWebConfigSnapshot();
         const status: WebExplorerStatusView = {
           paused: executionControl.paused,
           waterline: "normal",
-          allowProxyFakeIp: false,
-          cacheEnabled: true,
-          cacheDir: `${dataDir}/cache/web-explorer`,
-          searchConfigured: false,
-          searchProvider: null,
-          searchConfigError: "尚未配置搜索源，可直接读取用户提供的网页链接。",
+          allowProxyFakeIp: snapshot.effective.allowProxyFakeIp,
+          cacheEnabled: snapshot.effective.cacheEnabled,
+          cacheDir: snapshot.effective.cacheDir,
+          searchConfigured: snapshot.effective.searchConfigured,
+          searchProvider: snapshot.effective.searchProvider,
+          searchConfigError: snapshot.effective.searchConfigError,
           counters: {
             inspect: 2,
             read: 5,
@@ -2302,6 +2354,99 @@ export function createStandaloneMockResponder(
           },
         };
         return status;
+      }
+      case "web.config.get": {
+        return buildWebConfigSnapshot();
+      }
+      case "web.config.update": {
+        if (
+          Object.hasOwn(args, "apiKey") ||
+          Object.hasOwn(args, "searchApiKey") ||
+          (typeof args["search"] === "object" &&
+            args["search"] !== null &&
+            Object.hasOwn(args["search"] as Record<string, unknown>, "apiKey"))
+        ) {
+          throw new Error(
+            "禁止通过主界面写入搜索密钥，请改用环境变量 KOTANA_WEB_EXPLORER_SEARCH_API_KEY。",
+          );
+        }
+        const nextAllowFakeIp =
+          args["allowProxyFakeIp"] !== undefined
+            ? Boolean(args["allowProxyFakeIp"])
+            : webConfigState.allowProxyFakeIp;
+        const nextCacheEnabled =
+          args["cacheEnabled"] !== undefined
+            ? Boolean(args["cacheEnabled"])
+            : webConfigState.cacheEnabled;
+        const hasProvider = args["searchProvider"] !== undefined;
+        let nextProvider = webConfigState.searchProvider;
+        if (hasProvider) {
+          const raw = args["searchProvider"];
+          if (raw === null || raw === "none") {
+            nextProvider = "none";
+          } else if (raw === "searxng" || raw === "brave" || raw === "tavily") {
+            nextProvider = raw;
+          } else {
+            throw new Error("搜索源必须是 none、searxng、brave、tavily 或 null。");
+          }
+        }
+        const switched = hasProvider && nextProvider !== webConfigState.searchProvider;
+        let nextEndpoint = switched ? null : webConfigState.searchEndpoint;
+        if (args["searchEndpoint"] !== undefined) {
+          const raw = args["searchEndpoint"];
+          if (raw === null) {
+            nextEndpoint = null;
+          } else if (typeof raw === "string") {
+            const trimmed = raw.trim();
+            if (trimmed) {
+              let parsed: URL;
+              try {
+                parsed = new URL(trimmed);
+              } catch {
+                throw new Error("搜索服务地址必须是有效的 http:// 或 https:// 地址。");
+              }
+              if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+                throw new Error("搜索服务地址仅支持 http:// 或 https:// 协议。");
+              }
+              if (parsed.username !== "" || parsed.password !== "") {
+                throw new Error("搜索服务地址不允许包含账号或密码凭据。");
+              }
+              nextEndpoint = trimmed;
+            } else {
+              nextEndpoint = null;
+            }
+          }
+        }
+        if (nextProvider === "none") {
+          nextEndpoint = null;
+        }
+        let nextDepth: WebExplorerSearchDepthView | null =
+          nextProvider !== "tavily"
+            ? null
+            : switched
+              ? null
+              : webConfigState.searchDepth;
+        if (nextProvider === "tavily" && args["searchDepth"] !== undefined) {
+          const raw = args["searchDepth"];
+          if (raw === null) {
+            nextDepth = null;
+          } else if (raw === "basic" || raw === "advanced") {
+            nextDepth = raw;
+          } else {
+            throw new Error("搜索深度必须是 basic、advanced 或 null。");
+          }
+        }
+        if (nextProvider === "searxng" && !nextEndpoint) {
+          throw new Error("使用自托管 SearXNG 时必须填写搜索服务地址。");
+        }
+        webConfigState = {
+          allowProxyFakeIp: nextAllowFakeIp,
+          cacheEnabled: nextCacheEnabled,
+          searchProvider: nextProvider,
+          searchEndpoint: nextEndpoint,
+          searchDepth: nextDepth,
+        };
+        return buildWebConfigSnapshot();
       }
       case "life.tick": {
         const allowActivity = args["allowActivity"] !== false;

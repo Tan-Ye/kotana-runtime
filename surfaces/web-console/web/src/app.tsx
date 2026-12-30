@@ -363,6 +363,10 @@ export function App({
         confirm: boolean,
       ) => store.executeBodyAction(action, confirm),
       getWebStatus: () => store.getWebStatus(),
+      getWebConfig: () => store.getWebConfig(),
+      updateWebConfig: (
+        patch: Parameters<typeof store.updateWebConfig>[0],
+      ) => store.updateWebConfig(patch),
     }),
     [store],
   );
@@ -1033,6 +1037,8 @@ export function App({
                   onOpenDoctor={
                     isDeveloperLayer ? () => setTab("doctor") : undefined
                   }
+                  getWebConfig={() => store.getWebConfig()}
+                  updateWebConfig={(patch) => store.updateWebConfig(patch)}
                 />
               ) : systemTab === "usage" && isDeveloperLayer ? (
                 <UsageView

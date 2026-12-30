@@ -18,7 +18,12 @@ import {
 } from "@/lib/launcher-transport";
 import { PageHeader } from "@/components/page-header";
 import { NoticeBanner, StateView, StatusChip } from "@/components/desk-ui";
+import { WebExplorerConfigCard } from "@/components/web-explorer-config-card";
 import { mergeSettingsFormOnRefresh } from "@/lib/view-helpers";
+import type {
+  UpdateWebExplorerConfigInputView,
+  WebExplorerConfigSnapshotView,
+} from "@/lib/types";
 
 /** 模型服务下拉选项。 */
 const PROVIDERS: readonly { readonly value: string; readonly label: string }[] = [
@@ -51,10 +56,16 @@ export function SettingsView({
   onOpenAgents,
   onOpenOnboarding,
   onOpenDoctor,
+  getWebConfig,
+  updateWebConfig,
 }: {
   onOpenAgents?: () => void;
   onOpenOnboarding: () => void;
   onOpenDoctor?: () => void;
+  getWebConfig?: () => Promise<WebExplorerConfigSnapshotView>;
+  updateWebConfig?: (
+    patch: UpdateWebExplorerConfigInputView,
+  ) => Promise<WebExplorerConfigSnapshotView>;
 }) {
   const launcher = useMemo(() => createLauncherTransport(), []);
   const [status, setStatus] = useState<LauncherStatus | null>(null);
@@ -436,6 +447,17 @@ export function SettingsView({
             busy={busy !== null}
             onToggle={(enabled) => void toggleAutostart(enabled)}
           />
+          {getWebConfig && updateWebConfig ? (
+            <WebExplorerConfigCard
+              getWebConfig={getWebConfig}
+              updateWebConfig={updateWebConfig}
+              disabledReason={
+                runtimeRunning
+                  ? null
+                  : "Kotana 主程序尚未运行，启动后可读取和修改联网探索设置。"
+              }
+            />
+          ) : null}
 
           <div
             className={

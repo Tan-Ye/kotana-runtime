@@ -1199,6 +1199,8 @@ describe("createWebConsoleService", () => {
     );
     for (const method of [
       "web.status",
+      "web.config.get",
+      "web.config.update",
       "web.inspect",
       "web.read",
       "web.links",
@@ -1207,6 +1209,96 @@ describe("createWebConsoleService", () => {
     ]) {
       expect(tauriLib).toContain(`"${method}"`);
     }
+  });
+
+  it("web.config.get / web.config.update 校验参数并硬拒绝密钥字段", async () => {
+    const dataDir = makeDataDir();
+    const { runtime } = fakeRuntime(dataDir);
+    const getConfig = vi.fn(async () => ({
+      persisted: {
+        allowProxyFakeIp: false,
+        cacheEnabled: true,
+        searchProvider: "none" as const,
+        searchEndpoint: null,
+        searchDepth: null,
+      },
+      effective: {
+        allowProxyFakeIp: false,
+        cacheEnabled: true,
+        cacheDir: null,
+        searchConfigured: false,
+        searchProvider: null,
+        searchEndpoint: null,
+        searchDepth: null,
+        searchApiKeyConfigured: false,
+        searchConfigError: null,
+      },
+      envOverrides: [],
+    }));
+    const updateConfig = vi.fn(async (patch: Record<string, unknown>) => ({
+      persisted: {
+        allowProxyFakeIp: Boolean(patch["allowProxyFakeIp"]),
+        cacheEnabled: true,
+        searchProvider: (patch["searchProvider"] ?? "none") as "searxng" | "none",
+        searchEndpoint: (patch["searchEndpoint"] ?? null) as string | null,
+        searchDepth: null,
+      },
+      effective: {
+        allowProxyFakeIp: Boolean(patch["allowProxyFakeIp"]),
+        cacheEnabled: true,
+        cacheDir: null,
+        searchConfigured: patch["searchProvider"] === "searxng",
+        searchProvider:
+          patch["searchProvider"] === "searxng" ? ("searxng" as const) : null,
+        searchEndpoint: (patch["searchEndpoint"] ?? null) as string | null,
+        searchDepth: null,
+        searchApiKeyConfigured: false,
+        searchConfigError: null,
+      },
+      envOverrides: [],
+    }));
+    (runtime as unknown as Record<string, unknown>)["webExplorerService"] = {
+      getConfig,
+      updateConfig,
+    };
+
+    const service = createWebConsoleService(runtime);
+    expect(await service.handle("web.config.get", {})).toMatchObject({
+      persisted: { allowProxyFakeIp: false, searchProvider: "none" },
+    });
+
+    await service.handle("web.config.update", {
+      allowProxyFakeIp: true,
+      searchProvider: "searxng",
+      searchEndpoint: "http://127.0.0.1:8080",
+    });
+    expect(updateConfig).toHaveBeenCalledWith({
+      allowProxyFakeIp: true,
+      searchProvider: "searxng",
+      searchEndpoint: "http://127.0.0.1:8080",
+    });
+
+    await expect(
+      service.handle("web.config.update", { apiKey: "secret" }),
+    ).rejects.toThrow("禁止通过主界面写入搜索密钥");
+    await expect(
+      service.handle("web.config.update", { search: { apiKey: "secret" } }),
+    ).rejects.toThrow("禁止通过主界面写入搜索密钥");
+    await expect(
+      service.handle("web.config.update", {
+        searchProvider: "searxng",
+        searchEndpoint: "ftp://example.com",
+      }),
+    ).rejects.toThrow("仅支持 http:// 或 https:// 协议");
+    await expect(
+      service.handle("web.config.update", {
+        searchProvider: "searxng",
+        searchEndpoint: "http://user:pw@127.0.0.1:8080",
+      }),
+    ).rejects.toThrow("不允许包含账号或密码凭据");
+    await expect(
+      service.handle("web.config.update", { allowProxyFakeIp: "true" }),
+    ).rejects.toThrow("allowProxyFakeIp 必须是布尔值");
   });
 
   it("life.settings.update 支持网页自主探索配置并拒绝非法 URL", async () => {

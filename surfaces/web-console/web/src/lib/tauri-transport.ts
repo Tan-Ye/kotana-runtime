@@ -54,7 +54,9 @@ import type {
   ResolveConflictResultView,
   UpdateExpressionStyleInput,
   UpdateLifeSettingsInput,
+  UpdateWebExplorerConfigInputView,
   VerifiedSkillView,
+  WebExplorerConfigSnapshotView,
   WebExplorerStatusView,
   ApprovalRespondResult,
   BackupInspectionView,
@@ -179,6 +181,10 @@ export interface ReadOnlyRuntimeTransport {
   updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView>;
   tickLife(allowActivity?: boolean): Promise<LifeTickResultView>;
   getWebStatus(): Promise<WebExplorerStatusView>;
+  getWebConfig(): Promise<WebExplorerConfigSnapshotView>;
+  updateWebConfig(
+    patch: UpdateWebExplorerConfigInputView,
+  ): Promise<WebExplorerConfigSnapshotView>;
   getGrowthSummary(): Promise<GrowthSummaryView>;
   listGrowthInterests(): Promise<readonly InterestItemView[]>;
   listGrowthGoals(): Promise<readonly LongTermGoalView[]>;
@@ -618,6 +624,16 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
 
   getWebStatus(): Promise<WebExplorerStatusView> {
     return this.request("web.status", null);
+  }
+
+  getWebConfig(): Promise<WebExplorerConfigSnapshotView> {
+    return this.request("web.config.get", null);
+  }
+
+  updateWebConfig(
+    patch: UpdateWebExplorerConfigInputView,
+  ): Promise<WebExplorerConfigSnapshotView> {
+    return this.request("web.config.update", patch);
   }
 
   getPersona(): Promise<Persona> {

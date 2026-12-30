@@ -12,6 +12,8 @@ import {
   RELATIONSHIP_METRIC_ORDER,
   USER_ACTIVITY_CATEGORY_LABELS,
   USER_PRESENCE_LABELS,
+  WEB_ENV_OVERRIDE_LABELS,
+  WEB_SEARCH_DEPTH_LABELS,
   WEB_SEARCH_PROVIDER_LABELS,
   WEB_WATERLINE_LABELS,
   buildPersonalityComparison,
@@ -21,6 +23,7 @@ import {
   groupHomeFilesBySubdir,
   resolveMemoryExperience,
   validateWebExploreUrl,
+  validateWebSearchEndpoint,
 } from "../web/src/lib/observer-helpers.ts";
 import type {
   HomeFileEntryView,
@@ -232,4 +235,28 @@ test("模块 5 网络探索标签映射与 URL 校验", () => {
   assert.equal(validateWebExploreUrl("ftp://example.com/a").ok, false);
   assert.equal(validateWebExploreUrl("https://user:pass@example.com").ok, false);
   assert.equal(validateWebExploreUrl("not-a-url").ok, false);
+
+  assert.equal(WEB_SEARCH_DEPTH_LABELS.advanced, "深度检索");
+  assert.equal(WEB_ENV_OVERRIDE_LABELS.allowProxyFakeIp, "代理 Fake-IP 放行");
+  assert.deepEqual(validateWebSearchEndpoint("", "none"), {
+    ok: true,
+    endpoint: null,
+  });
+  assert.equal(validateWebSearchEndpoint("", "searxng").ok, false);
+  assert.deepEqual(
+    validateWebSearchEndpoint("http://127.0.0.1:8080", "searxng"),
+    { ok: true, endpoint: "http://127.0.0.1:8080" },
+  );
+  assert.deepEqual(validateWebSearchEndpoint("", "brave"), {
+    ok: true,
+    endpoint: null,
+  });
+  assert.equal(
+    validateWebSearchEndpoint("https://user:pw@example.com", "tavily").ok,
+    false,
+  );
+  assert.equal(
+    validateWebSearchEndpoint("file:///etc/passwd", "searxng").ok,
+    false,
+  );
 });

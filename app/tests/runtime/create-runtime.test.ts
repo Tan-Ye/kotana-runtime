@@ -419,6 +419,55 @@ describe("createRuntime", () => {
     const files = await collectFileContents(dataDir);
     expect(files.join("\n")).not.toContain(searchApiKey);
   });
+
+  it("webExplorerService.updateConfig 持久化非敏感配置至 config.json 并实时热生效", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-runtime-web-cfg-"));
+    temporaryDirectories.push(dataDir);
+    const runtime = createRuntime({
+      config: {
+        environment: "development",
+        mode: "development",
+        dataDir,
+        installDir: dataDir,
+      },
+      provider: new FakeProvider(),
+      now: () => "2026-12-30T08:00:00.000Z",
+    });
+
+    const saved = await runtime.webExplorerService.updateConfig({
+      allowProxyFakeIp: true,
+      cacheEnabled: false,
+      searchProvider: "searxng",
+      searchEndpoint: "http://127.0.0.1:8080",
+    });
+    expect(saved.persisted).toMatchObject({
+      allowProxyFakeIp: true,
+      cacheEnabled: false,
+      searchProvider: "searxng",
+      searchEndpoint: "http://127.0.0.1:8080",
+    });
+    expect(runtime.webExplorerConfig.allowProxyFakeIp).toBe(true);
+    expect(runtime.webExplorerConfig.cacheEnabled).toBe(false);
+    expect(await runtime.webExplorerService.getStatus()).toMatchObject({
+      allowProxyFakeIp: true,
+      cacheEnabled: false,
+      searchConfigured: true,
+      searchProvider: "searxng",
+    });
+
+    const rawConfig = await readFile(join(dataDir, "config.json"), "utf8");
+    const parsed = JSON.parse(rawConfig) as {
+      webExplorer?: Record<string, unknown>;
+    };
+    expect(parsed.webExplorer).toEqual({
+      allowProxyFakeIp: true,
+      cacheEnabled: false,
+      search: {
+        provider: "searxng",
+        endpoint: "http://127.0.0.1:8080",
+      },
+    });
+  });
 });
 
 /** 递归读取测试数据目录，用于确认敏感配置没有进入持久化文件。 */

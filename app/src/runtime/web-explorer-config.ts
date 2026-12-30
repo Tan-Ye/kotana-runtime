@@ -1,11 +1,17 @@
 import path from "node:path";
 import type {
+  UpdateWebExplorerConfigInput,
   WebExplorerConfig,
+  WebExplorerConfigSnapshot,
+  WebExplorerEnvOverrideKey,
   WebExplorerSearchConfig,
   WebExplorerSearchDepth,
   WebExplorerSearchProviderKind,
 } from "../ports/web-explorer.js";
-import type { WebExplorerSettings } from "./settings.js";
+import type {
+  WebExplorerSearchSettings,
+  WebExplorerSettings,
+} from "./settings.js";
 
 /** 解析 web-explorer 配置时的输入选项。 */
 export interface LoadWebExplorerConfigOptions {
@@ -595,4 +601,256 @@ export function loadWebExplorerConfig(
     ...(search === undefined ? {} : { search }),
     ...(searchConfigError === undefined ? {} : { searchConfigError }),
   });
+}
+
+/** 构造配置快照所需的输入。 */
+export interface BuildWebExplorerConfigSnapshotOptions {
+  readonly file: WebExplorerSettings;
+  readonly effective: WebExplorerConfig;
+  readonly searchConfigured: boolean;
+  readonly searchProvider: WebExplorerSearchProviderKind | null;
+  readonly env?: NodeJS.ProcessEnv;
+}
+
+const ENV_OVERRIDE_MAP: readonly {
+  readonly key: WebExplorerEnvOverrideKey;
+  readonly envName: string;
+}[] = [
+  { key: "allowProxyFakeIp", envName: "KOTANA_WEB_EXPLORER_ALLOW_PROXY_FAKE_IP" },
+  { key: "cacheEnabled", envName: "KOTANA_WEB_EXPLORER_CACHE_ENABLED" },
+  { key: "searchProvider", envName: "KOTANA_WEB_EXPLORER_SEARCH_PROVIDER" },
+  { key: "searchEndpoint", envName: "KOTANA_WEB_EXPLORER_SEARCH_ENDPOINT" },
+  { key: "searchDepth", envName: "KOTANA_WEB_EXPLORER_SEARCH_DEPTH" },
+];
+
+/** 检测当前进程环境变量覆写了哪些 web-explorer 可视化配置字段。 */
+export function detectWebExplorerEnvOverrides(
+  env: NodeJS.ProcessEnv = process.env,
+): readonly WebExplorerEnvOverrideKey[] {
+  const overrides: WebExplorerEnvOverrideKey[] = [];
+  for (const item of ENV_OVERRIDE_MAP) {
+    if (nonEmpty(env[item.envName]) !== undefined) {
+      overrides.push(item.key);
+    }
+  }
+  return Object.freeze(overrides);
+}
+
+/**
+ * 将主界面提交的非敏感配置补丁合并到当前 `WebExplorerSettings`。
+ *
+ * - 严拒任何 `apiKey` / `searchApiKey` / 嵌套 `search.apiKey` 字段；
+ * - 保留表单未暴露的高级设置（缓存 TTL、超时、字节上限、域名黑白名单等）；
+ * - 切换搜索源且未显式传入新地址时禁止继承旧地址，防止密钥误发往旧端点。
+ */
+export function mergeWebExplorerSettingsPatch(
+  current: WebExplorerSettings,
+  patch: UpdateWebExplorerConfigInput,
+): WebExplorerSettings {
+  if (typeof patch !== "object" || patch === null || Array.isArray(patch)) {
+    throw new WebExplorerConfigValidationError(
+      "webExplorer",
+      "web-explorer 配置更新参数必须是对象",
+    );
+  }
+
+  const raw = patch as unknown as Record<string, unknown>;
+  if (Object.hasOwn(raw, "apiKey") || Object.hasOwn(raw, "searchApiKey")) {
+    throw new WebExplorerConfigValidationError(
+      "search.apiKey",
+      "禁止通过主界面配置接口写入搜索密钥，请改用环境变量 KOTANA_WEB_EXPLORER_SEARCH_API_KEY。",
+    );
+  }
+  if (
+    typeof raw["search"] === "object" &&
+    raw["search"] !== null &&
+    Object.hasOwn(raw["search"], "apiKey")
+  ) {
+    throw new WebExplorerConfigValidationError(
+      "search.apiKey",
+      "禁止通过主界面配置接口写入搜索密钥，请改用环境变量 KOTANA_WEB_EXPLORER_SEARCH_API_KEY。",
+    );
+  }
+
+  let allowProxyFakeIp = current.allowProxyFakeIp;
+  if (patch.allowProxyFakeIp !== undefined) {
+    if (typeof patch.allowProxyFakeIp !== "boolean") {
+      throw new WebExplorerConfigValidationError(
+        "allowProxyFakeIp",
+        "allowProxyFakeIp 必须是布尔值",
+      );
+    }
+    allowProxyFakeIp = patch.allowProxyFakeIp;
+  }
+
+  let cacheEnabled = current.cacheEnabled;
+  if (patch.cacheEnabled !== undefined) {
+    if (typeof patch.cacheEnabled !== "boolean") {
+      throw new WebExplorerConfigValidationError(
+        "cacheEnabled",
+        "cacheEnabled 必须是布尔值",
+      );
+    }
+    cacheEnabled = patch.cacheEnabled;
+  }
+
+  const currentSearch = current.search;
+  let nextSearch: WebExplorerSearchSettings | undefined = currentSearch;
+
+  const hasProviderPatch = patch.searchProvider !== undefined;
+  const hasEndpointPatch = patch.searchEndpoint !== undefined;
+  const hasDepthPatch = patch.searchDepth !== undefined;
+
+  if (hasProviderPatch || hasEndpointPatch || hasDepthPatch) {
+    let nextProvider: WebExplorerSearchProviderKind | undefined;
+    if (hasProviderPatch) {
+      if (patch.searchProvider === null || patch.searchProvider === "none") {
+        nextProvider = undefined;
+      } else if (typeof patch.searchProvider === "string") {
+        nextProvider = validateSearchProviderKind(
+          patch.searchProvider.trim().toLowerCase(),
+          "searchProvider",
+        );
+      } else {
+        throw new WebExplorerConfigValidationError(
+          "searchProvider",
+          "searchProvider 必须是 searxng、brave、tavily、none 或 null",
+        );
+      }
+    } else {
+      nextProvider = currentSearch?.provider;
+    }
+
+    if (nextProvider === undefined) {
+      nextSearch = undefined;
+    } else {
+      const switchedProvider =
+        hasProviderPatch && nextProvider !== currentSearch?.provider;
+
+      let nextEndpoint: string | undefined;
+      if (hasEndpointPatch) {
+        if (patch.searchEndpoint === null) {
+          nextEndpoint = undefined;
+        } else if (typeof patch.searchEndpoint === "string") {
+          const trimmed = patch.searchEndpoint.trim();
+          nextEndpoint =
+            trimmed === ""
+              ? undefined
+              : validateHttpUrl(trimmed, "searchEndpoint");
+        } else {
+          throw new WebExplorerConfigValidationError(
+            "searchEndpoint",
+            "searchEndpoint 必须是字符串或 null",
+          );
+        }
+      } else if (!switchedProvider) {
+        nextEndpoint = currentSearch?.endpoint;
+      } else {
+        // 切换搜索源时禁止沿用旧搜索源地址。
+        nextEndpoint = undefined;
+      }
+
+      let nextDepth: WebExplorerSearchDepth | undefined;
+      if (nextProvider !== "tavily") {
+        nextDepth = undefined;
+      } else if (hasDepthPatch) {
+        if (patch.searchDepth === null) {
+          nextDepth = undefined;
+        } else if (typeof patch.searchDepth === "string") {
+          nextDepth = validateSearchDepth(
+            patch.searchDepth.trim().toLowerCase(),
+            "searchDepth",
+          );
+        } else {
+          throw new WebExplorerConfigValidationError(
+            "searchDepth",
+            'searchDepth 必须是 "basic"、"advanced" 或 null',
+          );
+        }
+      } else if (!switchedProvider) {
+        nextDepth = currentSearch?.searchDepth;
+      } else {
+        nextDepth = undefined;
+      }
+
+      nextSearch = {
+        provider: nextProvider,
+        ...(nextEndpoint === undefined ? {} : { endpoint: nextEndpoint }),
+        ...(nextDepth === undefined ? {} : { searchDepth: nextDepth }),
+      };
+    }
+  }
+
+  return {
+    ...(allowProxyFakeIp === undefined ? {} : { allowProxyFakeIp }),
+    ...(cacheEnabled === undefined ? {} : { cacheEnabled }),
+    ...(current.cacheTtlMs === undefined
+      ? {}
+      : { cacheTtlMs: current.cacheTtlMs }),
+    ...(current.timeoutMs === undefined
+      ? {}
+      : { timeoutMs: current.timeoutMs }),
+    ...(current.maxBytes === undefined ? {} : { maxBytes: current.maxBytes }),
+    ...(current.maxRedirects === undefined
+      ? {}
+      : { maxRedirects: current.maxRedirects }),
+    ...(current.maxTextChars === undefined
+      ? {}
+      : { maxTextChars: current.maxTextChars }),
+    ...(current.minDomainIntervalMs === undefined
+      ? {}
+      : { minDomainIntervalMs: current.minDomainIntervalMs }),
+    ...(current.allowedDomains === undefined
+      ? {}
+      : { allowedDomains: current.allowedDomains }),
+    ...(current.blockedDomains === undefined
+      ? {}
+      : { blockedDomains: current.blockedDomains }),
+    ...(current.userAgent === undefined
+      ? {}
+      : { userAgent: current.userAgent }),
+    ...(nextSearch === undefined ? {} : { search: nextSearch }),
+  };
+}
+
+/** 组装不含密钥的配置快照，区分已持久化值、当前生效值与环境变量覆写项。 */
+export function buildWebExplorerConfigSnapshot(
+  options: BuildWebExplorerConfigSnapshotOptions,
+): WebExplorerConfigSnapshot {
+  const env = options.env ?? process.env;
+  const { file, effective } = options;
+  const searchApiKeyConfigured =
+    nonEmpty(effective.search?.apiKey) !== undefined ||
+    nonEmpty(env.KOTANA_WEB_EXPLORER_SEARCH_API_KEY) !== undefined;
+
+  return {
+    persisted: {
+      allowProxyFakeIp: file.allowProxyFakeIp ?? false,
+      cacheEnabled: file.cacheEnabled ?? true,
+      searchProvider: file.search?.provider ?? "none",
+      searchEndpoint: file.search?.endpoint ?? null,
+      searchDepth:
+        file.search?.provider === "tavily"
+          ? (file.search.searchDepth ?? null)
+          : null,
+    },
+    effective: {
+      allowProxyFakeIp: effective.allowProxyFakeIp,
+      cacheEnabled: effective.cacheEnabled,
+      cacheDir:
+        effective.cacheEnabled && effective.cacheDir !== undefined
+          ? effective.cacheDir
+          : null,
+      searchConfigured: options.searchConfigured,
+      searchProvider: options.searchProvider,
+      searchEndpoint: effective.search?.endpoint ?? null,
+      searchDepth:
+        options.searchProvider === "tavily"
+          ? (effective.search?.searchDepth ?? null)
+          : null,
+      searchApiKeyConfigured,
+      searchConfigError: effective.searchConfigError ?? null,
+    },
+    envOverrides: detectWebExplorerEnvOverrides(env),
+  };
 }

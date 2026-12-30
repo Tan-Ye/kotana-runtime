@@ -34,7 +34,10 @@ import type {
   ReflectionPeriod,
   RelationshipMetricKey,
   ResolvedExperienceMeta,
+  WebExplorerEnvOverrideKeyView,
+  WebExplorerSearchDepthView,
   WebExplorerSearchProviderKind,
+  WebExplorerSearchSelectionView,
 } from "./types.ts";
 
 /** 14 维人格特质有序键名与中文标签。 */
@@ -745,6 +748,60 @@ export const WEB_SEARCH_PROVIDER_LABELS: Readonly<
   brave: "Brave Search",
   tavily: "Tavily",
 };
+
+/** Tavily 搜索深度中文标签。 */
+export const WEB_SEARCH_DEPTH_LABELS: Readonly<
+  Record<WebExplorerSearchDepthView, string>
+> = {
+  basic: "基础检索",
+  advanced: "深度检索",
+};
+
+/** 被环境变量覆写的配置字段中文标签。 */
+export const WEB_ENV_OVERRIDE_LABELS: Readonly<
+  Record<WebExplorerEnvOverrideKeyView, string>
+> = {
+  allowProxyFakeIp: "代理 Fake-IP 放行",
+  cacheEnabled: "本地网页缓存",
+  searchProvider: "联网搜索源",
+  searchEndpoint: "搜索服务地址",
+  searchDepth: "搜索深度",
+};
+
+/** 校验搜索服务地址（SearXNG 必填，Brave/Tavily 可留空使用默认地址）。 */
+export function validateWebSearchEndpoint(
+  raw: string,
+  provider: WebExplorerSearchSelectionView,
+):
+  | { readonly ok: true; readonly endpoint: string | null }
+  | { readonly ok: false; readonly error: string } {
+  if (provider === "none") {
+    return { ok: true, endpoint: null };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    if (provider === "searxng") {
+      return {
+        ok: false,
+        error: "使用自托管 SearXNG 时必须填写搜索服务地址。",
+      };
+    }
+    return { ok: true, endpoint: null };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: "请输入完整的 http:// 或 https:// 地址。" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: "仅支持 http:// 或 https:// 协议地址。" };
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    return { ok: false, error: "出于安全限制，不允许包含内嵌账号或密码。" };
+  }
+  return { ok: true, endpoint: trimmed };
+}
 
 /** 校验自主网页探索 URL（非空、仅 http/https、拒绝内嵌账号密码）。 */
 export function validateWebExploreUrl(

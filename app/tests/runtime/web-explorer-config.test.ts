@@ -2,7 +2,10 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   WebExplorerConfigValidationError,
+  buildWebExplorerConfigSnapshot,
+  detectWebExplorerEnvOverrides,
   loadWebExplorerConfig,
+  mergeWebExplorerSettingsPatch,
   validateWebExplorerConfig,
 } from "../../src/runtime/web-explorer-config.js";
 
@@ -156,5 +159,90 @@ describe("web-explorer 配置解析", () => {
         cacheDir: "relative/cache",
       }),
     ).toThrow("必须是绝对路径");
+  });
+
+  it("mergeWebExplorerSettingsPatch 保留高级字段、切换搜索源清旧地址并拒收密钥", () => {
+    const base = {
+      allowProxyFakeIp: false,
+      cacheEnabled: true,
+      cacheTtlMs: 30_000,
+      timeoutMs: 8_000,
+      maxBytes: 1_048_576,
+      maxRedirects: 3,
+      maxTextChars: 10_000,
+      minDomainIntervalMs: 500,
+      allowedDomains: ["example.com"],
+      blockedDomains: ["blocked.example.com"],
+      userAgent: "KotanaTest/1.0",
+      search: {
+        provider: "searxng" as const,
+        endpoint: "http://127.0.0.1:8080",
+      },
+    };
+
+    const switched = mergeWebExplorerSettingsPatch(base, {
+      allowProxyFakeIp: true,
+      searchProvider: "tavily",
+      searchDepth: "advanced",
+    });
+    expect(switched.allowProxyFakeIp).toBe(true);
+    expect(switched.cacheTtlMs).toBe(30_000);
+    expect(switched.allowedDomains).toEqual(["example.com"]);
+    expect(switched.blockedDomains).toEqual(["blocked.example.com"]);
+    expect(switched.userAgent).toBe("KotanaTest/1.0");
+    // 切换搜索源时不得沿用旧 searxng 地址。
+    expect(switched.search).toEqual({
+      provider: "tavily",
+      searchDepth: "advanced",
+    });
+
+    const cleared = mergeWebExplorerSettingsPatch(switched, {
+      searchProvider: "none",
+    });
+    expect(cleared.search).toBeUndefined();
+
+    expect(() =>
+      mergeWebExplorerSettingsPatch(base, {
+        apiKey: "secret",
+      } as never),
+    ).toThrow("禁止通过主界面配置接口写入搜索密钥");
+    expect(() =>
+      mergeWebExplorerSettingsPatch(base, {
+        searchEndpoint: "https://user:pw@example.com",
+      }),
+    ).toThrow("禁止包含 URL 用户名或密码凭据");
+  });
+
+  it("detectWebExplorerEnvOverrides 与 buildWebExplorerConfigSnapshot 不泄漏 apiKey", () => {
+    const overrides = detectWebExplorerEnvOverrides({
+      KOTANA_WEB_EXPLORER_ALLOW_PROXY_FAKE_IP: "true",
+      KOTANA_WEB_EXPLORER_SEARCH_PROVIDER: "brave",
+    });
+    expect(overrides).toEqual(["allowProxyFakeIp", "searchProvider"]);
+
+    const snapshot = buildWebExplorerConfigSnapshot({
+      file: {
+        allowProxyFakeIp: false,
+        cacheEnabled: true,
+        search: { provider: "searxng", endpoint: "http://127.0.0.1:8080" },
+      },
+      effective: {
+        allowProxyFakeIp: true,
+        cacheEnabled: true,
+        cacheDir: path.resolve("tmp-cache"),
+        search: { provider: "brave", apiKey: "secret-should-not-leak" },
+      },
+      searchConfigured: true,
+      searchProvider: "brave",
+      env: {
+        KOTANA_WEB_EXPLORER_ALLOW_PROXY_FAKE_IP: "true",
+        KOTANA_WEB_EXPLORER_SEARCH_PROVIDER: "brave",
+        KOTANA_WEB_EXPLORER_SEARCH_API_KEY: "secret-should-not-leak",
+      },
+    });
+    expect(snapshot.persisted.searchProvider).toBe("searxng");
+    expect(snapshot.effective.searchApiKeyConfigured).toBe(true);
+    expect(snapshot.envOverrides).toEqual(["allowProxyFakeIp", "searchProvider"]);
+    expect(JSON.stringify(snapshot)).not.toContain("secret-should-not-leak");
   });
 });

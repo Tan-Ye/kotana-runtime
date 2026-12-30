@@ -17,7 +17,9 @@ import type { ExecutionControl } from "../ports/execution-control.js";
 import {
   WEB_EXPLORER_PORT_ERROR_CODES,
   WebExplorerPortError,
+  type UpdateWebExplorerConfigInput,
   type WebExplorerConfig,
+  type WebExplorerConfigSnapshot,
   type WebExplorerPort,
   type WebExplorerSearchProviderKind,
   type WebExtractLinksOptions,
@@ -90,6 +92,13 @@ export interface WebExplorerServiceStatus {
   readonly counters: WebExplorerServiceCounters;
 }
 
+/** 配置热更新回调返回的新端口、生效配置与快照。 */
+export interface WebExplorerConfigUpdateResult {
+  readonly config: WebExplorerConfig;
+  readonly port: WebExplorerPort;
+  readonly snapshot: WebExplorerConfigSnapshot;
+}
+
 export interface WebExplorerServiceOptions {
   readonly port: WebExplorerPort;
   readonly config: WebExplorerConfig;
@@ -98,6 +107,14 @@ export interface WebExplorerServiceOptions {
     CognitionGateway,
     "evaluateAccess" | "runLocal" | "getStatus"
   >;
+  /** 可选：读取包含已持久化配置、生效状态与环境变量覆写清单的快照。 */
+  readonly getConfigSnapshot?: () =>
+    | Promise<WebExplorerConfigSnapshot>
+    | WebExplorerConfigSnapshot;
+  /** 可选：校验、落盘并构造新端口实现（严禁在应用层直接读写 config.json）。 */
+  readonly applyConfigUpdate?: (
+    patch: UpdateWebExplorerConfigInput,
+  ) => Promise<WebExplorerConfigUpdateResult>;
 }
 
 const PAUSED_ERROR_MESSAGE = "已急停：已停止网络探索与网页读取，请先恢复执行。";
@@ -124,14 +141,23 @@ type GateDecision =
  * web-explorer 门禁应用服务。
  */
 export class WebExplorerService {
-  private readonly port: WebExplorerPort;
-  private readonly config: WebExplorerConfig;
+  private port: WebExplorerPort;
+  private config: WebExplorerConfig;
   private readonly executionControl:
     | Pick<ExecutionControl, "isPaused" | "registerRun">
     | undefined;
   private readonly cognitionGateway:
     | Pick<CognitionGateway, "evaluateAccess" | "runLocal" | "getStatus">
     | undefined;
+  private readonly getConfigSnapshot:
+    | (() => Promise<WebExplorerConfigSnapshot> | WebExplorerConfigSnapshot)
+    | undefined;
+  private readonly applyConfigUpdate:
+    | ((
+        patch: UpdateWebExplorerConfigInput,
+      ) => Promise<WebExplorerConfigUpdateResult>)
+    | undefined;
+  private configUpdateQueue: Promise<void> = Promise.resolve();
 
   private readonly counters = {
     inspect: 0,
@@ -148,6 +174,95 @@ export class WebExplorerService {
     this.config = options.config;
     this.executionControl = options.executionControl;
     this.cognitionGateway = options.cognitionGateway;
+    this.getConfigSnapshot = options.getConfigSnapshot;
+    this.applyConfigUpdate = options.applyConfigUpdate;
+  }
+
+  /** 读取当前网络探索宿主配置快照（不含密钥原文）。 */
+  async getConfig(): Promise<WebExplorerConfigSnapshot> {
+    if (this.getConfigSnapshot !== undefined) {
+      return this.getConfigSnapshot();
+    }
+    const provider = this.port.getSearchProviderName();
+    return {
+      persisted: {
+        allowProxyFakeIp: this.config.allowProxyFakeIp,
+        cacheEnabled: this.config.cacheEnabled,
+        searchProvider: provider ?? "none",
+        searchEndpoint: this.config.search?.endpoint ?? null,
+        searchDepth:
+          provider === "tavily"
+            ? (this.config.search?.searchDepth ?? null)
+            : null,
+      },
+      effective: {
+        allowProxyFakeIp: this.config.allowProxyFakeIp,
+        cacheEnabled: this.config.cacheEnabled,
+        cacheDir:
+          this.config.cacheEnabled && this.config.cacheDir !== undefined
+            ? this.config.cacheDir
+            : null,
+        searchConfigured: this.port.isSearchConfigured(),
+        searchProvider: provider,
+        searchEndpoint: this.config.search?.endpoint ?? null,
+        searchDepth:
+          provider === "tavily"
+            ? (this.config.search?.searchDepth ?? null)
+            : null,
+        searchApiKeyConfigured:
+          this.config.search?.apiKey !== undefined &&
+          this.config.search.apiKey.trim() !== "",
+        searchConfigError: this.config.searchConfigError ?? null,
+      },
+      envOverrides: [],
+    };
+  }
+
+  /**
+   * 串行校验、持久化并热更新非敏感宿主配置。
+   * 保留当前运行周期累计计数，硬拒绝任何搜索密钥字段。
+   */
+  async updateConfig(
+    patch: UpdateWebExplorerConfigInput,
+  ): Promise<WebExplorerConfigSnapshot> {
+    if (typeof patch !== "object" || patch === null || Array.isArray(patch)) {
+      throw new WebExplorerPortError(
+        WEB_EXPLORER_PORT_ERROR_CODES.INVALID_CONFIG,
+        "网络探索配置更新参数必须是对象",
+      );
+    }
+    const raw = patch as unknown as Record<string, unknown>;
+    if (
+      Object.hasOwn(raw, "apiKey") ||
+      Object.hasOwn(raw, "searchApiKey") ||
+      (typeof raw["search"] === "object" &&
+        raw["search"] !== null &&
+        Object.hasOwn(raw["search"], "apiKey"))
+    ) {
+      throw new WebExplorerPortError(
+        WEB_EXPLORER_PORT_ERROR_CODES.INVALID_CONFIG,
+        "禁止通过主界面配置接口写入搜索密钥，请改用环境变量 KOTANA_WEB_EXPLORER_SEARCH_API_KEY。",
+      );
+    }
+    if (this.applyConfigUpdate === undefined) {
+      throw new WebExplorerPortError(
+        WEB_EXPLORER_PORT_ERROR_CODES.INVALID_CONFIG,
+        "当前运行环境未启用网络探索配置写入能力。",
+      );
+    }
+
+    const apply = this.applyConfigUpdate;
+    const run = this.configUpdateQueue.then(async () => {
+      const updated = await apply(patch);
+      this.config = updated.config;
+      this.port = updated.port;
+      return updated.snapshot;
+    });
+    this.configUpdateQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   /** 无副作用预检当前是否允许执行指定操作。 */

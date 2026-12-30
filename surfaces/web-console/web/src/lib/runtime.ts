@@ -97,7 +97,9 @@ import type {
   UpdateLifeSettingsInput,
   UsageExportResult,
   UsagePricingUpdateInput,
+  UpdateWebExplorerConfigInputView,
   UsagePricingView,
+  WebExplorerConfigSnapshotView,
   WebExplorerStatusView,
   UsageSummaryView,
   VerifiedSkillView,
@@ -228,6 +230,12 @@ export interface RuntimeBridge {
   tickLife(allowActivity?: boolean): Promise<LifeTickResultView>;
   /** 读取网络探索只读诊断状态（不含密钥）。 */
   getWebStatus(): Promise<WebExplorerStatusView>;
+  /** 读取网络探索宿主配置快照（不含密钥原文）。 */
+  getWebConfig(): Promise<WebExplorerConfigSnapshotView>;
+  /** 保存并热生效网络探索非敏感宿主配置。 */
+  updateWebConfig(
+    patch: UpdateWebExplorerConfigInputView,
+  ): Promise<WebExplorerConfigSnapshotView>;
   /** 读取成长与反思汇总指标。 */
   getGrowthSummary(): Promise<GrowthSummaryView>;
   /** 列出兴趣状态机条目。 */
@@ -477,6 +485,8 @@ export function createRuntimeBridge(customInvoke?: TauriInvoke): RuntimeBridge {
     updateLifeSettings: (patch) => transport.updateLifeSettings(patch),
     tickLife: (allowActivity) => transport.tickLife(allowActivity),
     getWebStatus: () => transport.getWebStatus(),
+    getWebConfig: () => transport.getWebConfig(),
+    updateWebConfig: (patch) => transport.updateWebConfig(patch),
     getGrowthSummary: () => transport.getGrowthSummary(),
     listGrowthInterests: () => transport.listGrowthInterests(),
     listGrowthGoals: () => transport.listGrowthGoals(),

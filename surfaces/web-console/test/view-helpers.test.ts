@@ -173,6 +173,7 @@ test("已完成 v2 改造的页面不再包含破坏夜班深色主题的硬编�
     "memory-view.tsx",
     "observer-view.tsx",
     "observer-web-panel.tsx",
+    "web-explorer-config-card.tsx",
     "onboarding-view.tsx",
     "orders-view.tsx",
     "page-header.tsx",

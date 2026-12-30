@@ -9,6 +9,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { EmptyState, PanelHead, StatusChip } from "@/components/desk-ui";
+import { WebExplorerConfigCard } from "@/components/web-explorer-config-card";
 import {
   MAX_WEB_BOOKMARK_URLS,
   MAX_WEB_FEED_URLS,
@@ -20,12 +21,18 @@ import type {
   LifeSettingsView,
   LifeSnapshotView,
   UpdateLifeSettingsInput,
+  UpdateWebExplorerConfigInputView,
+  WebExplorerConfigSnapshotView,
   WebExplorerStatusView,
 } from "@/lib/types";
 
 /** 网络探索页签依赖的操作面。 */
 export interface ObserverWebActions {
   readonly getWebStatus: () => Promise<WebExplorerStatusView>;
+  readonly getWebConfig: () => Promise<WebExplorerConfigSnapshotView>;
+  readonly updateWebConfig: (
+    patch: UpdateWebExplorerConfigInputView,
+  ) => Promise<WebExplorerConfigSnapshotView>;
   readonly getLife: () => Promise<LifeSnapshotView>;
   readonly updateLifeSettings: (
     patch: UpdateLifeSettingsInput,
@@ -340,6 +347,19 @@ export function WebExploreTab({
           ))}
         </div>
       </div>
+
+      {/* 宿主侧网络探索与搜索源配置（非敏感项写入 config.json，热生效） */}
+      <WebExplorerConfigCard
+        getWebConfig={actions.getWebConfig}
+        updateWebConfig={actions.updateWebConfig}
+        onUpdated={async () => {
+          const refreshedStatus = await actions.getWebStatus().catch(() => null);
+          if (refreshedStatus) {
+            setStatus(refreshedStatus);
+          }
+          await onReload?.().catch(() => undefined);
+        }}
+      />
 
       {/* 自主网页探索与订阅配置 */}
       <div

@@ -11,6 +11,52 @@ export type WebExplorerSearchProviderKind = "searxng" | "brave" | "tavily";
 /** Tavily 搜索深度。 */
 export type WebExplorerSearchDepth = "basic" | "advanced";
 
+/** 配置界面中可选的搜索源值（含关闭）。 */
+export type WebExplorerSearchSelection = WebExplorerSearchProviderKind | "none";
+
+/** 可被环境变量覆写的宿主级配置键。 */
+export type WebExplorerEnvOverrideKey =
+  | "allowProxyFakeIp"
+  | "cacheEnabled"
+  | "searchProvider"
+  | "searchEndpoint"
+  | "searchDepth";
+
+/** web-explorer 配置快照（严禁包含 apiKey 原文）。 */
+export interface WebExplorerConfigSnapshot {
+  /** 已持久化到 `<dataDir>/config.json` 的非敏感设置。 */
+  readonly persisted: {
+    readonly allowProxyFakeIp: boolean;
+    readonly cacheEnabled: boolean;
+    readonly searchProvider: WebExplorerSearchSelection;
+    readonly searchEndpoint: string | null;
+    readonly searchDepth: WebExplorerSearchDepth | null;
+  };
+  /** 合并环境变量与默认值后的当前生效状态。 */
+  readonly effective: {
+    readonly allowProxyFakeIp: boolean;
+    readonly cacheEnabled: boolean;
+    readonly cacheDir: string | null;
+    readonly searchConfigured: boolean;
+    readonly searchProvider: WebExplorerSearchProviderKind | null;
+    readonly searchEndpoint: string | null;
+    readonly searchDepth: WebExplorerSearchDepth | null;
+    readonly searchApiKeyConfigured: boolean;
+    readonly searchConfigError: string | null;
+  };
+  /** 当前被环境变量覆写、保存文件不会立即改变生效值的字段。 */
+  readonly envOverrides: readonly WebExplorerEnvOverrideKey[];
+}
+
+/** 更新 web-explorer 非敏感宿主配置的输入（禁止包含 apiKey）。 */
+export interface UpdateWebExplorerConfigInput {
+  readonly allowProxyFakeIp?: boolean;
+  readonly cacheEnabled?: boolean;
+  readonly searchProvider?: WebExplorerSearchSelection | null;
+  readonly searchEndpoint?: string | null;
+  readonly searchDepth?: WebExplorerSearchDepth | null;
+}
+
 /** 搜索源配置（apiKey 仅在内存中持有，绝不写入持久配置文件）。 */
 export interface WebExplorerSearchConfig {
   readonly provider: WebExplorerSearchProviderKind;

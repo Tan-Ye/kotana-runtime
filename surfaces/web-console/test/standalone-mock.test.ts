@@ -252,4 +252,38 @@ test("独立检视桩走通 web.status 与 life.settings.update 自主网页订�
       webBookmarkUrls: ["file:///C:/secret.txt"],
     }),
   );
+
+  // web.config.get / web.config.update 与 web.status 联动
+  const initialCfg = await store.getWebConfig();
+  assert.equal(initialCfg.persisted.allowProxyFakeIp, false);
+  assert.equal(initialCfg.persisted.searchProvider, "none");
+
+  const updatedCfg = await store.updateWebConfig({
+    allowProxyFakeIp: true,
+    cacheEnabled: false,
+    searchProvider: "searxng",
+    searchEndpoint: "http://127.0.0.1:8080",
+  });
+  assert.equal(updatedCfg.persisted.allowProxyFakeIp, true);
+  assert.equal(updatedCfg.effective.cacheEnabled, false);
+  assert.equal(updatedCfg.effective.searchConfigured, true);
+  assert.equal(updatedCfg.effective.searchProvider, "searxng");
+
+  const refreshedStatus = await store.getWebStatus();
+  assert.equal(refreshedStatus.allowProxyFakeIp, true);
+  assert.equal(refreshedStatus.cacheEnabled, false);
+  assert.equal(refreshedStatus.searchConfigured, true);
+  assert.equal(refreshedStatus.searchProvider, "searxng");
+
+  await assert.rejects(
+    store.updateWebConfig({
+      apiKey: "should-reject",
+    } as never),
+  );
+  await assert.rejects(
+    store.updateWebConfig({
+      searchProvider: "searxng",
+      searchEndpoint: "",
+    }),
+  );
 });

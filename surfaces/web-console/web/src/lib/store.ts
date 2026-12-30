@@ -56,7 +56,9 @@ import type {
   ResolveConflictResultView,
   UpdateExpressionStyleInput,
   UpdateLifeSettingsInput,
+  UpdateWebExplorerConfigInputView,
   VerifiedSkillView,
+  WebExplorerConfigSnapshotView,
   WebExplorerStatusView,
   ApprovalRespondResult,
   BackupInspectionView,
@@ -854,6 +856,16 @@ export class KotanaStore {
 
   getWebStatus(): Promise<WebExplorerStatusView> {
     return this.bridge.getWebStatus();
+  }
+
+  getWebConfig(): Promise<WebExplorerConfigSnapshotView> {
+    return this.bridge.getWebConfig();
+  }
+
+  updateWebConfig(
+    patch: UpdateWebExplorerConfigInputView,
+  ): Promise<WebExplorerConfigSnapshotView> {
+    return this.bridge.updateWebConfig(patch);
   }
 
   getGrowthSummary(): Promise<GrowthSummaryView> {

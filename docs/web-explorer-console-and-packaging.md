@@ -19,8 +19,12 @@
   - RSS / Atom 订阅源列表增删（`webFeedUrls`，上限 `20`）；
   - 待读网页书签列表增删（`webBookmarkUrls`，上限 `30`）；
   - 前端保存前通过 `validateWebExploreUrl` 校验非空、仅 `http://` / `https://`、拒绝内嵌账号或密码并自动去重；后端 `LifeEngineService` 仍保留二次权威校验。
+- 中间区「联网探索与搜索源」宿主配置卡片（共享组件 `surfaces/web-console/web/src/components/web-explorer-config-card.tsx`，同步嵌入「设置中心」与「生命观测 → 网络探索」页签）：
+  - 对接控制面新增接口 `web.config.get` / `web.config.update`（同步登记于 `app/src/control-plane/method-policy.ts` 与 `surfaces/web-console/src-tauri/src/lib.rs` `ALLOWED_METHODS`）；
+  - 可可视化编辑并热生效 `allowProxyFakeIp`（代理 Fake-IP 放行）、`cacheEnabled`（本地网页缓存）、`searchProvider`（关闭 / `searxng` / `brave` / `tavily`）、`searchEndpoint`（SearXNG 必填，Brave/Tavily 可选自定义地址）与 `searchDepth`（仅 Tavily），保存至 `<dataDir>/config.json` 并保留高级字段（TTL、超时、黑白名单等）；
+  - 切换搜索源且未指定新地址时禁止继承旧地址；硬拒绝任何 `apiKey` / `searchApiKey` 落盘，仅以布尔 `searchApiKeyConfigured` 回显环境变量 `KOTANA_WEB_EXPLORER_SEARCH_API_KEY` 是否就绪；若字段被环境变量覆写则在界面明确列出 `envOverrides`。
 - `VitalsTab` 检查点展示区同步支持显示 `checkpoint.webTarget`（网页阅读中断断点）。
-- 离线检视桩 `standalone-mock.ts` 已补齐 `web.status` 与 `life.settings.update` 的订阅源/待读网页校验，无需启动主程序即可在 `pnpm console:preview` 中完整交互检视。
+- 离线检视桩 `standalone-mock.ts` 已补齐 `web.status`、`web.config.get` / `web.config.update` 与 `life.settings.update` 的订阅源/待读网页校验，无需启动主程序即可在 `pnpm console:preview` 中完整交互检视。
 
 ### 类型与传输层变更
 - `types.ts`：新增 `WebExplorerSearchProviderKind`、`WebExplorerCountersView`、`WebExplorerStatusView`；为 `LifeSettingsView`、`UpdateLifeSettingsInput` 补齐 `webExploreEnabled` / `webFeedUrls` / `webBookmarkUrls`；为 `LifeCheckpointView` 补齐 `webTarget`。
