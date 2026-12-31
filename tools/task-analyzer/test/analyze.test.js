@@ -175,6 +175,26 @@ describe("analyzeTask", () => {
 
     assert.equal(result.analyzedAt, "2026-11-30T00:00:00.000Z");
   });
+
+  it("输出 actionable 字段并在纯键值或无动作信号时提示风险", () => {
+    const coding = analyzeTask("修复登录页面的 bug");
+    assert.equal(coding.actionable, true);
+
+    const doc = analyzeTask("写一份产品使用说明");
+    assert.equal(doc.actionable, true);
+
+    const kv = analyzeTask("qq:3908296207,password:ds123456");
+    assert.equal(kv.actionable, false);
+    assert.ok(
+      kv.risks.some((risk) => risk.includes("未识别出明确的动作或交付目标")),
+    );
+
+    const plainId = analyzeTask("3908296207");
+    assert.equal(plainId.actionable, false);
+    assert.ok(
+      plainId.risks.some((risk) => risk.includes("未识别出明确的动作或交付目标")),
+    );
+  });
 });
 
 describe("formatAnalysis", () => {

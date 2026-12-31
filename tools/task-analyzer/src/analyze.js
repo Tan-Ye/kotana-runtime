@@ -145,6 +145,14 @@ const MULTI_STEP_SIGNALS = ["并", "以及", "同时", "支持", "包含", "分�
 /** 多步骤/多交付物的分隔符。 */
 const MULTI_STEP_SEPARATORS = ["、", "，", ",", "；", ";"];
 
+/** 明确的动作词（用于判断文本是否包含可执行任务意图）。 */
+const ACTION_VERB_PATTERN =
+  /打开|启动|运行|执行|写|编写|实现|修复|修改|重构|创建|新建|生成|整理|清理|总结|汇总|翻译|润色|分析|调研|对比|检查|测试|部署|备份|导出|打包|下载|转换|计算|统计|处理/u;
+
+/** 纯键值数据项（如 `qq:3908296207`、`id=1001`）。 */
+const PURE_KV_ENTRY_PATTERN =
+  /^[a-zA-Z0-9_\u4e00-\u9fff.-]{1,24}\s*[:=：]\s*\S+$/u;
+
 /** 高复杂度信号词。 */
 const COMPLEXITY_SIGNALS = [
   "架构",
@@ -192,8 +200,13 @@ export function analyzeTask(text, options = {}) {
   const { type, matchedTypeKeywords } = detectTaskType(normalized);
   const { skills, matchedSkillKeywords } = detectSkills(normalized);
   const complexity = detectComplexity(text, matchedTypeKeywords.length, skills);
+  const actionable =
+    (matchedTypeKeywords.length > 0 ||
+      skills.length > 0 ||
+      ACTION_VERB_PATTERN.test(text)) &&
+    !isPureKvPayload(text);
   const keywords = unique([...matchedTypeKeywords, ...matchedSkillKeywords]).slice(0, 8);
-  const risks = buildRisks({ text, type, complexity });
+  const risks = buildRisks({ text, type, complexity, actionable });
   const acceptanceCriteria = ACCEPTANCE_BY_TYPE[type.id] ?? ACCEPTANCE_BY_TYPE.other;
 
   return {
@@ -203,6 +216,7 @@ export function analyzeTask(text, options = {}) {
     taskType: { id: type.id, name: type.name },
     complexity,
     suggestedRole: type.role,
+    actionable,
     skills,
     keywords,
     risks,
@@ -334,9 +348,26 @@ function countOccurrences(text, keyword) {
   return text.split(keyword).length - 1;
 }
 
+/** 判断文本是否为纯键值数据负载（非网址且不含任务动作）。 */
+function isPureKvPayload(text) {
+  const trimmed = text.trim();
+  if (!trimmed || /https?:\/\//iu.test(trimmed)) {
+    return false;
+  }
+  const parts = trimmed
+    .split(/[,，;；\n]+/u)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return parts.length > 0 && parts.every((part) => PURE_KV_ENTRY_PATTERN.test(part));
+}
+
 /** 生成风险提示，最多三条。 */
-function buildRisks({ text, type, complexity }) {
+function buildRisks({ text, type, complexity, actionable }) {
   const risks = [];
+
+  if (!actionable) {
+    risks.push("未识别出明确的动作或交付目标，可能属于对话上下文而非独立任务");
+  }
 
   if (text.trim().length < 20) {
     risks.push("任务描述较短，验收标准可能不明确");
