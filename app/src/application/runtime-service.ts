@@ -374,6 +374,7 @@ export class RuntimeService {
         response,
         memoryResults: prepared.memoryResults,
         streaming: false,
+        allowGuiProposalTool: prepared.allowGuiProposalTool,
       });
       session = finalized.session;
       succeeded = true;
@@ -504,6 +505,7 @@ export class RuntimeService {
         response,
         memoryResults: prepared.memoryResults,
         streaming: true,
+        allowGuiProposalTool: prepared.allowGuiProposalTool,
       });
       session = finalized.session;
       terminalLogged = true;
@@ -620,6 +622,7 @@ export class RuntimeService {
     readonly window: ReturnType<RuntimeService["buildConversationWindow"]>;
     readonly systemPrompt: string | undefined;
     readonly tools?: PreparedChatGuiProposal["tools"];
+    readonly allowGuiProposalTool: boolean;
   }> {
     const {
       runId,
@@ -802,6 +805,13 @@ export class RuntimeService {
       },
     );
 
+    const allowGuiProposalTool =
+      !isExternalContact &&
+      (preparedGuiProposal?.tools.some(
+        (tool) => tool.name === CHAT_GUI_PROPOSAL_TOOL_NAME,
+      ) ??
+        false);
+
     return {
       session,
       userMessageId: userMessage.id,
@@ -809,6 +819,7 @@ export class RuntimeService {
       memoryResults,
       window,
       systemPrompt,
+      allowGuiProposalTool,
       ...(preparedGuiProposal?.tools.length
         ? { tools: preparedGuiProposal.tools }
         : {}),
@@ -826,8 +837,16 @@ export class RuntimeService {
     readonly response: ProviderResponse;
     readonly memoryResults: readonly Memory[];
     readonly streaming: boolean;
+    readonly allowGuiProposalTool: boolean;
   }): Promise<RuntimeRunResult> {
-    const { runId, input, response, memoryResults, streaming } = params;
+    const {
+      runId,
+      input,
+      response,
+      memoryResults,
+      streaming,
+      allowGuiProposalTool,
+    } = params;
     let session = params.session;
     const commandResults: RuntimeCommandExecutionResult[] = [];
 
@@ -852,6 +871,30 @@ export class RuntimeService {
       let guiProposalCount = 0;
       for (const toolCall of response.toolCalls) {
         if (toolCall.name === CHAT_GUI_PROPOSAL_TOOL_NAME) {
+          if (!allowGuiProposalTool) {
+            const disallowed: ChatGuiProposalOutcome = {
+              status: "blocked",
+              toolCallId: toolCall.id,
+              code: "TOOL_NOT_ENABLED_FOR_TURN",
+              reason: "本轮对话未启用受控桌面操作提案工具，已拒绝该调用。",
+            };
+            guiProposals.push(disallowed);
+            toolResultMessages.push({
+              toolCallId: toolCall.id,
+              content: formatChatGuiProposalToolMessage(disallowed),
+            });
+            await this.appendLog(runId, {
+              eventType: "tool.failed",
+              level: "warn",
+              sessionId: session.id,
+              payload: {
+                tool: CHAT_GUI_PROPOSAL_TOOL_NAME,
+                status: "blocked",
+                errorCode: disallowed.code,
+              },
+            });
+            continue;
+          }
           if (guiProposalCount >= MAX_CHAT_GUI_PROPOSALS_PER_TURN) {
             const capped: ChatGuiProposalOutcome = {
               status: "blocked",
@@ -935,8 +978,10 @@ export class RuntimeService {
     }
 
     const assistantContent =
-      response.content.trim().length === 0 && guiProposals.length > 0
-        ? formatChatGuiProposalFallbackReply(guiProposals)
+      response.content.trim().length === 0 && toolResultMessages.length > 0
+        ? guiProposals.length > 0
+          ? formatChatGuiProposalFallbackReply(guiProposals)
+          : "本轮未执行任何操作：收到了不受支持的工具调用请求。"
         : response.content;
     const finalResponse: ProviderResponse =
       assistantContent === response.content

@@ -17,6 +17,7 @@ import { DesktopOperatorAdapter } from "../adapters/desktop/desktop-operator-ada
 import { FileDesktopOperatorStore } from "../adapters/persistence/file-desktop-operator-store.js";
 import { DesktopOperatorService } from "../application/desktop-operator-service.js";
 import { ChatGuiProposalService } from "../application/chat-gui-proposal-service.js";
+import { filterChatProposableGrants } from "../domain/chat-gui-proposal.js";
 import { MAX_GUI_MAX_TEXT_LENGTH } from "../domain/desktop-operator.js";
 import { ChatWebResearchService } from "../application/chat-web-research-service.js";
 import { RiskAssessmentService } from "../application/risk-assessment-service.js";
@@ -1576,10 +1577,9 @@ function assembleCompanionSystem(input: {
           activeBindings.length > 0
             ? `按强绑定只读观察已授权桌面窗口（当前绑定：${activeBindings.map((b) => b.label).join("、")}；云端视觉精读${desktopSnap?.settings.visionOutboundEnabled ? "已开启" : "未开启"}）`
             : "支持显式强绑定后的只读桌面窗口观察（当前尚未绑定任何窗口，可通过 /desktop 或观测中心绑定）";
-        const activeGuiGrants =
-          operatorSnap?.grants.filter(
-            (g) => g.enabled && g.health === "active",
-          ) ?? [];
+        const activeGuiGrants = filterChatProposableGrants(
+          operatorSnap?.grants ?? [],
+        );
         const chatProposalReady =
           operatorSnap?.settings.enabled === true &&
           operatorSnap.settings.allowChatProposals &&

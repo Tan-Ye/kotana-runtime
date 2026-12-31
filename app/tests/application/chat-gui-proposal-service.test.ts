@@ -10,9 +10,11 @@ import { ChatGuiProposalService } from "../../src/application/chat-gui-proposal-
 import { DesktopOperatorService } from "../../src/application/desktop-operator-service.js";
 import { ExecutionControlService } from "../../src/application/execution-control-service.js";
 import type { GuiWindowTarget } from "../../src/domain/desktop-operator.js";
-import type {
-  DesktopOperatorPort,
-  DesktopOperatorPreflightResult,
+import {
+  DESKTOP_OPERATOR_PORT_ERROR_CODES,
+  DesktopOperatorPortError,
+  type DesktopOperatorPort,
+  type DesktopOperatorPreflightResult,
 } from "../../src/ports/desktop-operator.js";
 
 const TARGET: GuiWindowTarget = {
@@ -232,15 +234,104 @@ describe("Module 5 application: ChatGuiProposalService & non-blocking queue", ()
     expect(receipt.status).toBe("completed");
     expect(receipt.tier).toBe("T1");
     expect(receipt.approvalStatus).toBe("approved");
-    // 审批通过后必须在锁内再次执行 preflight 二次复验并传递点位
-    expect((h.port.preflight as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(
-      preflightCallsBeforeApprove,
-    );
+    // 审批通过后必须在锁内再次执行 preflight 二次复验并传递精确点位
+    const preflightCalls = (h.port.preflight as ReturnType<typeof vi.fn>).mock.calls;
+    expect(preflightCalls.length).toBeGreaterThan(preflightCallsBeforeApprove);
+    const reverifyCall = preflightCalls[preflightCalls.length - 1];
+    expect(reverifyCall?.[1]).toMatchObject({
+      point: { unit: "normalized", x: 0.5, y: 0.8 },
+    });
     expect(h.port.click).toHaveBeenCalledTimes(1);
 
     const snap = await h.operatorService.getSnapshot();
     expect(snap.counters.chatProposalsQueued).toBe(1);
     expect(snap.recentAudits.some((a) => a.kind === "chat_proposal.queued")).toBe(true);
+  });
+
+  it("blocks T1 proposal on lock reverify failure (not foreground / occluded) and disarms on binding mismatch", async () => {
+    const h = await createHarness();
+    await h.operatorService.updateSettings({ enabled: true, allowChatProposals: true });
+
+    const queued = await h.operatorService.queueChatProposal({
+      grantId: h.grant.id,
+      action: {
+        kind: "click",
+        point: { unit: "normalized", x: 0.5, y: 0.8 },
+        intentSummary: "点击输入框",
+      },
+      origin: "web",
+      taskText: "点击输入框",
+    });
+    expect(queued.status).toBe("queued");
+    if (queued.status !== "queued") return;
+
+    // 审批前窗口退到后台并被遮挡
+    (h.port.preflight as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      makePreflight({
+        operable: false,
+        isForeground: false,
+        occluded: true,
+        blockers: ["WINDOW_NOT_FOREGROUND", "TARGET_OCCLUDED"],
+      }),
+    );
+    await h.approvalService.respond(queued.approvalRequest.id, true, { origin: "web" });
+    const blockedReceipt = await queued.whenSettled;
+    expect(blockedReceipt.status).toBe("blocked_reverify_failed");
+    expect(blockedReceipt.errorCode).toBe("WINDOW_NOT_FOREGROUND");
+    expect(h.port.click).not.toHaveBeenCalled();
+
+    // 第二次：审批后发现三元组失配 -> 立即自动禁用许可
+    const queued2 = await h.operatorService.queueChatProposal({
+      grantId: h.grant.id,
+      action: {
+        kind: "click",
+        point: { unit: "normalized", x: 0.5, y: 0.8 },
+        intentSummary: "再次点击输入框",
+      },
+      origin: "web",
+      taskText: "再次点击输入框",
+    });
+    expect(queued2.status).toBe("queued");
+    if (queued2.status !== "queued") return;
+
+    (h.port.preflight as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new DesktopOperatorPortError(
+        DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_BINDING_MISMATCH,
+        "processStartTime changed",
+      ),
+    );
+    await h.approvalService.respond(queued2.approvalRequest.id, true, { origin: "web" });
+    const mismatchReceipt = await queued2.whenSettled;
+    expect(mismatchReceipt.status).toBe("binding_mismatch");
+    expect(h.port.click).not.toHaveBeenCalled();
+
+    const grants = await h.operatorService.listGrants();
+    expect(grants[0]?.enabled).toBe(false);
+    expect(grants[0]?.health).toBe("binding_mismatch");
+  });
+
+  it("records approval_rejected and never invokes port when owner rejects proposal", async () => {
+    const h = await createHarness();
+    await h.operatorService.updateSettings({ enabled: true, allowChatProposals: true });
+
+    const queued = await h.operatorService.queueChatProposal({
+      grantId: h.grant.id,
+      action: {
+        kind: "type_text",
+        text: "测试拒绝",
+        intentSummary: "输入草稿",
+      },
+      origin: "web",
+      taskText: "输入测试拒绝",
+    });
+    expect(queued.status).toBe("queued");
+    if (queued.status !== "queued") return;
+
+    await h.approvalService.respond(queued.approvalRequest.id, false, { origin: "web" });
+    const receipt = await queued.whenSettled;
+    expect(receipt.status).toBe("approval_rejected");
+    expect(receipt.approvalStatus).toBe("rejected");
+    expect(h.port.typeText).not.toHaveBeenCalled();
   });
 
   it("blocks queued proposal in lock if allowChatProposals is turned off before approval", async () => {

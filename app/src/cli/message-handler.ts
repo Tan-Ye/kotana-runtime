@@ -567,6 +567,10 @@ async function dispatchMessage(
         .listGrants()
         .catch(() => []);
       if (isChatGuiProposalIntent(line, filterChatProposableGrants(grants))) {
+        if (runtime.executionControlService.isPaused()) {
+          write("已急停：当前已暂停受控桌面操作，请先用 /resume 恢复。\n");
+          return sessionId;
+        }
         return runChatTurn(options, line, sessionId);
       }
     }

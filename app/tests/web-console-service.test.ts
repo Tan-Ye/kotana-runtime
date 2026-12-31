@@ -1485,6 +1485,12 @@ describe("createWebConsoleService", () => {
     }
 
     // 严格校验可选字段，拒绝静默忽略或降级默认
+    expect(
+      await service.handle("gui.settings.update", { allowChatProposals: true }),
+    ).toEqual({ allowChatProposals: true });
+    await expect(
+      service.handle("gui.settings.update", { allowChatProposals: "true" }),
+    ).rejects.toThrow("allowChatProposals 必须是布尔值");
     await expect(
       service.handle("gui.settings.update", { enabled: "true" }),
     ).rejects.toThrow("enabled 必须是布尔值");

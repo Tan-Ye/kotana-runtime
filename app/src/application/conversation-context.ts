@@ -222,7 +222,8 @@ export class ConversationContextService {
     messages: readonly Message[],
   ): string {
     const recent = messages
-      .slice(Math.max(0, messages.length - this.retrievalRecent))
+      .filter((message) => message.role === "user" || message.role === "assistant")
+      .slice(-this.retrievalRecent)
       .map((message) => clip(message.content.replace(/\s+/gu, " ").trim()))
       .filter(Boolean);
 

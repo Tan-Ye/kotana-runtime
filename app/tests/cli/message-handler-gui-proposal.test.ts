@@ -8,10 +8,12 @@ import { FileExecutionControlStore } from "../../src/adapters/persistence/file-e
 import { FileActiveSessionStore } from "../../src/adapters/persistence/file-active-session-store.js";
 import { FileSessionStore } from "../../src/adapters/persistence/file-session-store.js";
 import { ApprovalService } from "../../src/application/approval-service.js";
+import { ChatGuiProposalService } from "../../src/application/chat-gui-proposal-service.js";
 import { DesktopOperatorService } from "../../src/application/desktop-operator-service.js";
 import { ExecutionControlService } from "../../src/application/execution-control-service.js";
 import { RuntimeService } from "../../src/application/runtime-service.js";
 import { SessionService } from "../../src/application/session-service.js";
+import { CHAT_GUI_PROPOSAL_TOOL_NAME } from "../../src/domain/chat-gui-proposal.js";
 import {
   handleMessage,
   type MessageHandlerRuntime,
@@ -41,7 +43,9 @@ afterEach(async () => {
   }
 });
 
-async function createRuntime() {
+async function createRuntime(options?: {
+  readonly returnToolCall?: boolean;
+}) {
   const dataDir = await makeTempDir();
   const sessionStore = new FileSessionStore({ dataDir });
   const activeSessionStore = new FileActiveSessionStore({ dataDir });
@@ -93,16 +97,34 @@ async function createRuntime() {
     approvalService,
     executionControl: executionControlService,
   });
+  const chatGuiProposalService = new ChatGuiProposalService({
+    getDesktopOperatorService: () => desktopOperatorService,
+  });
+  const providerComplete = vi.fn(async () => ({
+    content: "已收到请求并进入对话层处理。",
+    toolCalls: options?.returnToolCall
+      ? [
+          {
+            id: "cli-tc-1",
+            name: CHAT_GUI_PROPOSAL_TOOL_NAME,
+            arguments: {
+              grantId: (await desktopOperatorService.listGrants())[0]!.id,
+              actionKind: "click",
+              point: { unit: "normalized", x: 0.5, y: 0.8 },
+              intentSummary: "点击输入框",
+            },
+          },
+        ]
+      : [],
+    finishReason: options?.returnToolCall ? ("tool_call" as const) : ("stop" as const),
+  }));
   const runtimeService = new RuntimeService({
     sessionStore,
     sessionService,
+    guiProposalObserver: chatGuiProposalService,
     provider: {
       name: "fake",
-      complete: async () => ({
-        content: "已收到请求并进入对话层处理。",
-        toolCalls: [],
-        finishReason: "stop",
-      }),
+      complete: providerComplete,
     },
   });
   const classifyMock = vi.fn(async () => ({
@@ -128,7 +150,16 @@ async function createRuntime() {
     },
   } as unknown as MessageHandlerRuntime;
 
-  return { runtime, sessionId: active.id, desktopOperatorService, classifyMock, dispatchRunMock };
+  return {
+    runtime,
+    sessionId: active.id,
+    desktopOperatorService,
+    executionControlService,
+    approvalService,
+    providerComplete,
+    classifyMock,
+    dispatchRunMock,
+  };
 }
 
 describe("Module 5 CLI & message-handler routing", () => {
@@ -195,5 +226,62 @@ describe("Module 5 CLI & message-handler routing", () => {
       write: (text) => out.push(text),
     });
     expect(out.join("")).toContain("这个操作我不会代做");
+  });
+
+  it("wires full CLI flow with [待审批] hint, pauses before calling provider on e-stop, and ignores qq origin", async () => {
+    const h = await createRuntime({ returnToolCall: true });
+    await h.desktopOperatorService.updateSettings({
+      enabled: true,
+      allowChatProposals: true,
+    });
+    await h.desktopOperatorService.addGrant({
+      label: "QQ测试小号",
+      target: TARGET,
+      allowedActions: ["click", "type_text"],
+      allowedRegions: [
+        { unit: "normalized", x: 0.3, y: 0.7, width: 0.65, height: 0.2 },
+      ],
+      confirm: true,
+    });
+
+    // 1. 完整端到端：正文未含 approvalId 时，runChatTurn 自动追加 [待审批] id=...
+    const out: string[] = [];
+    await handleMessage({
+      line: "帮我在 QQ测试小号 里点击输入框 (0.5, 0.8)",
+      runtime: h.runtime,
+      sessionId: h.sessionId,
+      origin: "cli",
+      write: (text) => out.push(text),
+    });
+    expect(out.join("")).toContain("[待审批] id=");
+    expect(h.approvalService.list()).toHaveLength(1);
+
+    // 2. origin="qq" 不得进入对话提案分流
+    h.classifyMock.mockClear();
+    out.length = 0;
+    await handleMessage({
+      line: "帮我在 QQ测试小号 里点击输入框 (0.5, 0.8)",
+      runtime: h.runtime,
+      sessionId: h.sessionId,
+      origin: "qq",
+      write: (text) => out.push(text),
+    });
+    expect(h.classifyMock).toHaveBeenCalledTimes(1);
+
+    // 3. 急停态直接拦截提示，不调用 classifyMock 也不调用 provider
+    await h.executionControlService.pause("测试急停");
+    h.classifyMock.mockClear();
+    h.providerComplete.mockClear();
+    out.length = 0;
+    await handleMessage({
+      line: "帮我在 QQ测试小号 里点击输入框 (0.5, 0.8)",
+      runtime: h.runtime,
+      sessionId: h.sessionId,
+      origin: "cli",
+      write: (text) => out.push(text),
+    });
+    expect(out.join("")).toContain("已急停");
+    expect(h.classifyMock).not.toHaveBeenCalled();
+    expect(h.providerComplete).not.toHaveBeenCalled();
   });
 });

@@ -163,6 +163,65 @@ describe("Module 5 domain: chat-gui-proposal", () => {
         intentSummary: "组合回车",
       }),
     ).toMatchObject({ ok: false, code: "CHAT_PROPOSAL_T3_FORBIDDEN" });
+
+    // scroll 合法与非法
+    expect(
+      parseChatGuiProposalToolArgs({
+        grantId: "gui-test-01",
+        actionKind: "scroll",
+        point: { unit: "normalized", x: 0.5, y: 0.8 },
+        deltaY: -120,
+        intentSummary: "向下滚动",
+      }),
+    ).toMatchObject({
+      ok: true,
+      action: { kind: "scroll", deltaY: -120, deltaX: 0 },
+    });
+    expect(
+      parseChatGuiProposalToolArgs({
+        grantId: "gui-test-01",
+        actionKind: "scroll",
+        point: { unit: "normalized", x: 0.5, y: 0.8 },
+        deltaY: 0,
+        deltaX: 0,
+        intentSummary: "零滚动",
+      }),
+    ).toMatchObject({ ok: false, code: "INVALID_ARGS" });
+
+    // click 越界点位、非法 button/clickCount 与缺 intentSummary
+    expect(
+      parseChatGuiProposalToolArgs({
+        grantId: "gui-test-01",
+        actionKind: "click",
+        point: { unit: "normalized", x: 1.2, y: 0.8 },
+        intentSummary: "越界点击",
+      }),
+    ).toMatchObject({ ok: false, code: "INVALID_ARGS" });
+    expect(
+      parseChatGuiProposalToolArgs({
+        grantId: "gui-test-01",
+        actionKind: "click",
+        point: { unit: "normalized", x: 0.5, y: 0.8 },
+        button: "middle",
+        intentSummary: "中键点击",
+      }),
+    ).toMatchObject({ ok: false, code: "INVALID_ARGS" });
+    expect(
+      parseChatGuiProposalToolArgs({
+        grantId: "gui-test-01",
+        actionKind: "click",
+        point: { unit: "normalized", x: 0.5, y: 0.8 },
+        clickCount: 3,
+        intentSummary: "三连击",
+      }),
+    ).toMatchObject({ ok: false, code: "INVALID_ARGS" });
+    expect(
+      parseChatGuiProposalToolArgs({
+        grantId: "gui-test-01",
+        actionKind: "click",
+        point: { unit: "normalized", x: 0.5, y: 0.8 },
+      }),
+    ).toMatchObject({ ok: false, code: "INVALID_ARGS" });
   });
 
   it("checks normalized region bounds upfront when all grant regions are normalized", () => {
@@ -208,5 +267,16 @@ describe("Module 5 domain: chat-gui-proposal", () => {
     const json = JSON.parse(formatChatGuiProposalToolMessage(queued)) as Record<string, unknown>;
     expect(json["status"]).toBe("queued_for_approval");
     expect(json["executed"]).toBe(false);
+
+    const blockedReply = formatChatGuiProposalFallbackReply([
+      {
+        status: "blocked",
+        toolCallId: "tc-2",
+        code: "CHAT_PROPOSAL_T3_FORBIDDEN",
+        reason: "禁止提案提交动作。",
+      },
+    ]);
+    expect(blockedReply).toContain("没有进入审批");
+    expect(blockedReply).toContain("禁止提案提交动作。");
   });
 });

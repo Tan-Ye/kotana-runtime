@@ -243,4 +243,170 @@ describe("Module 5 runtime & conversation window: tool pairing and single-propos
     expect(prepareSpy).not.toHaveBeenCalled();
     expect(seenToolsCount).toBe(0);
   });
+
+  it("blocks spoofed propose_gui_action toolCalls when tool was not enabled for the turn (read-only / external)", async () => {
+    const dataDir = await makeTempDir();
+    const sessionStore = new FileSessionStore({ dataDir });
+    const submitSpy = vi.fn();
+    const runtime = new RuntimeService({
+      sessionStore,
+      provider: {
+        name: "fake",
+        complete: async () => ({
+          content: "",
+          toolCalls: [
+            {
+              id: "spoof-1",
+              name: CHAT_GUI_PROPOSAL_TOOL_NAME,
+              arguments: {
+                grantId: "gui-1",
+                actionKind: "click",
+                point: { unit: "normalized", x: 0.5, y: 0.8 },
+                intentSummary: "伪造调用",
+              },
+            },
+          ],
+          finishReason: "tool_call",
+        }),
+      },
+      guiProposalObserver: {
+        prepareForTurn: async () => undefined,
+        submitToolProposal: submitSpy,
+      },
+    });
+
+    const res = await runtime.run({
+      content: "帮我看看窗口里说了什么",
+      origin: "web",
+    });
+    expect(submitSpy).not.toHaveBeenCalled();
+    expect(res.guiProposals).toEqual([
+      expect.objectContaining({
+        status: "blocked",
+        toolCallId: "spoof-1",
+        code: "TOOL_NOT_ENABLED_FOR_TURN",
+      }),
+    ]);
+    expect(res.response.content).toContain("未启用受控桌面操作提案工具");
+    expect(res.session.messages.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+    ]);
+  });
+
+  it("synthesizes non-empty fallback text when provider returns empty content with only unknown tool call", async () => {
+    const dataDir = await makeTempDir();
+    const sessionStore = new FileSessionStore({ dataDir });
+    const runtime = new RuntimeService({
+      sessionStore,
+      provider: {
+        name: "fake",
+        complete: async () => ({
+          content: "",
+          toolCalls: [
+            {
+              id: "unk-1",
+              name: "non_existent_tool",
+              arguments: {},
+            },
+          ],
+          finishReason: "tool_call",
+        }),
+      },
+    });
+
+    const res = await runtime.run({
+      content: "测试未知工具",
+      origin: "web",
+    });
+    expect(res.response.content.trim().length).toBeGreaterThan(0);
+    expect(res.response.content).toContain("不受支持的工具调用");
+    expect(res.session.messages.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+    ]);
+  });
+
+  it("preserves complete assistant(toolCalls)+tool pairs, avoids splitting them in summarizeIfNeeded, and excludes tool JSON from retrieval query", async () => {
+    const context = new ConversationContextService({ windowSize: 4, summaryBatch: 1 });
+    const validPairSession = {
+      ...createSession({ id: "s-valid", createdAt: "2027-01-01T00:00:00.000Z" }),
+      messages: [
+        createMessage({
+          role: "user",
+          content: "帮我点击",
+          createdAt: "2027-01-01T00:00:01.000Z",
+        }),
+        createMessage({
+          role: "assistant",
+          content: "已提交待审批",
+          toolCalls: [{ id: "tc-ok", name: CHAT_GUI_PROPOSAL_TOOL_NAME, arguments: {} }],
+          createdAt: "2027-01-01T00:00:02.000Z",
+        }),
+        createMessage({
+          role: "tool",
+          toolCallId: "tc-ok",
+          content: '{"status":"queued_for_approval","approvalId":"a-1"}',
+          createdAt: "2027-01-01T00:00:03.000Z",
+        }),
+        createMessage({
+          role: "user",
+          content: "谢谢",
+          createdAt: "2027-01-01T00:00:04.000Z",
+        }),
+      ],
+    };
+
+    const window = context.buildWindow(validPairSession);
+    expect(window.messages.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+      "user",
+    ]);
+    expect(window.messages[1]?.toolCalls?.[0]?.id).toBe("tc-ok");
+
+    // buildRetrievalQuery 必须过滤 role="tool" JSON
+    const query = context.buildRetrievalQuery("接下来呢", validPairSession.messages);
+    expect(query).not.toContain("queued_for_approval");
+    expect(query).toContain("谢谢");
+
+    // summarizeIfNeeded 切分点恰好落在 assistant(toolCalls) 与 tool 之间时必须退避而不拆散
+    const splitSession = {
+      ...createSession({ id: "s-split", createdAt: "2027-01-01T00:00:00.000Z" }),
+      messages: [
+        createMessage({ id: "m0", role: "user", content: "开头", createdAt: "2027-01-01T00:00:00.000Z" }),
+        createMessage({ id: "m1", role: "assistant", content: "好的", createdAt: "2027-01-01T00:00:01.000Z" }),
+        createMessage({
+          id: "m2",
+          role: "assistant",
+          content: "发起提案",
+          toolCalls: [{ id: "tc-s", name: CHAT_GUI_PROPOSAL_TOOL_NAME, arguments: {} }],
+          createdAt: "2027-01-01T00:00:02.000Z",
+        }),
+        createMessage({
+          id: "m3",
+          role: "tool",
+          toolCallId: "tc-s",
+          content: '{"status":"queued_for_approval"}',
+          createdAt: "2027-01-01T00:00:03.000Z",
+        }),
+        createMessage({ id: "m4", role: "user", content: "后1", createdAt: "2027-01-01T00:00:04.000Z" }),
+        createMessage({ id: "m5", role: "assistant", content: "答1", createdAt: "2027-01-01T00:00:05.000Z" }),
+        createMessage({ id: "m6", role: "user", content: "后2", createdAt: "2027-01-01T00:00:06.000Z" }),
+      ],
+    };
+    let summarizedIds: string[] = [];
+    await context.summarizeIfNeeded(splitSession, {
+      summarize: async ({ messages }) => {
+        summarizedIds = messages.map((m) => m.id);
+        return "测试摘要";
+      },
+    });
+    // raw splitIndex = 7 - 4 = 3（正好切在 m2 assistant(toolCalls) 与 m3 tool 之间）
+    // 退避后只总结 m0, m1，保证 m2+m3 完整留在窗口内
+    expect(summarizedIds).toEqual(["m0", "m1"]);
+  });
 });
