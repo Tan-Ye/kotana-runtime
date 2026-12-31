@@ -1483,5 +1483,48 @@ describe("createWebConsoleService", () => {
     ]) {
       expect(tauriLib).toContain(`"${method}"`);
     }
+
+    // 严格校验可选字段，拒绝静默忽略或降级默认
+    await expect(
+      service.handle("gui.settings.update", { enabled: "true" }),
+    ).rejects.toThrow("enabled 必须是布尔值");
+    await expect(
+      service.handle("gui.settings.update", { maxTextLength: "800" }),
+    ).rejects.toThrow("maxTextLength 必须是有限数字");
+    await expect(
+      service.handle("gui.grant.add", {
+        label: "测试",
+        target: { hwnd: "0x10", pid: 100, processStartTime: "123" },
+        allowedActions: ["click"],
+        allowedRegions: [{ unit: "normalized", x: 0.1, y: 0.6, width: 0.8, height: 0.3 }],
+        coordinateSpace: "screen",
+        confirm: true,
+      }),
+    ).rejects.toThrow("coordinateSpace");
+    await expect(
+      service.handle("gui.action.execute", {
+        grantId: "gui-1",
+        action: {
+          kind: "click",
+          point: { unit: "normalized", x: 0.5, y: 0.8 },
+          button: "middle",
+        },
+        confirm: true,
+      }),
+    ).rejects.toThrow("button");
+    await expect(
+      service.handle("gui.action.execute", {
+        grantId: "gui-1",
+        action: {
+          kind: "click",
+          point: { unit: "normalized", x: 0.5, y: 0.8 },
+          clickCount: 3,
+        },
+        confirm: true,
+      }),
+    ).rejects.toThrow("clickCount");
+    await expect(
+      service.handle("gui.receipts.list", { status: "bogus_status" }),
+    ).rejects.toThrow("不支持的 GUI 回执状态");
   });
 });

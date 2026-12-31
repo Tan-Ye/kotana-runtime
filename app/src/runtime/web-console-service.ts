@@ -1178,25 +1178,35 @@ export function createWebConsoleService(
         return runtime.desktopOperatorService.getSnapshot();
       case "gui.settings.update": {
         const object = readObject(payload);
+        const enabled = readOptionalBooleanField(object, "enabled");
+        const maxActionsPerMinute = readOptionalNumberStrict(
+          object,
+          "maxActionsPerMinute",
+        );
+        const maxConsecutiveFailures = readOptionalNumberStrict(
+          object,
+          "maxConsecutiveFailures",
+        );
+        const maxTextLength = readOptionalNumberStrict(object, "maxTextLength");
+        const captureFrameFingerprints = readOptionalBooleanField(
+          object,
+          "captureFrameFingerprints",
+        );
+        const approvalTimeoutMs = readOptionalNumberStrict(
+          object,
+          "approvalTimeoutMs",
+        );
         const patch: UpdateDesktopOperatorSettingsInput = {
-          ...(typeof object.enabled === "boolean"
-            ? { enabled: object.enabled }
-            : {}),
-          ...(typeof object.maxActionsPerMinute === "number"
-            ? { maxActionsPerMinute: object.maxActionsPerMinute }
-            : {}),
-          ...(typeof object.maxConsecutiveFailures === "number"
-            ? { maxConsecutiveFailures: object.maxConsecutiveFailures }
-            : {}),
-          ...(typeof object.maxTextLength === "number"
-            ? { maxTextLength: object.maxTextLength }
-            : {}),
-          ...(typeof object.captureFrameFingerprints === "boolean"
-            ? { captureFrameFingerprints: object.captureFrameFingerprints }
-            : {}),
-          ...(typeof object.approvalTimeoutMs === "number"
-            ? { approvalTimeoutMs: object.approvalTimeoutMs }
-            : {}),
+          ...(enabled === undefined ? {} : { enabled }),
+          ...(maxActionsPerMinute === undefined ? {} : { maxActionsPerMinute }),
+          ...(maxConsecutiveFailures === undefined
+            ? {}
+            : { maxConsecutiveFailures }),
+          ...(maxTextLength === undefined ? {} : { maxTextLength }),
+          ...(captureFrameFingerprints === undefined
+            ? {}
+            : { captureFrameFingerprints }),
+          ...(approvalTimeoutMs === undefined ? {} : { approvalTimeoutMs }),
         };
         return runtime.desktopOperatorService.updateSettings(patch);
       }
@@ -1211,55 +1221,64 @@ export function createWebConsoleService(
         }
         const allowedActions = parseGuiActionKinds(object.allowedActions);
         const allowedRegions = parseGuiRegions(object.allowedRegions);
-        const coordinateSpace: GuiCoordinateSpace =
-          object.coordinateSpace === "window" ? "window" : "client";
+        const coordinateSpace =
+          parseOptionalGuiCoordinateSpace(object.coordinateSpace) ?? "client";
+        const allowActivate = readOptionalBooleanField(object, "allowActivate");
+        const enabled = readOptionalBooleanField(object, "enabled");
+        let observerBindingId: string | undefined;
+        if (object.observerBindingId !== undefined) {
+          if (typeof object.observerBindingId !== "string") {
+            throw new Error("observerBindingId 必须是字符串");
+          }
+          const trimmed = object.observerBindingId.trim();
+          observerBindingId = trimmed || undefined;
+        }
         return runtime.desktopOperatorService.addGrant({
           label: readString(payload, "label"),
           target: { hwnd, pid, processStartTime },
           allowedActions,
           allowedRegions,
           coordinateSpace,
-          ...(typeof object.allowActivate === "boolean"
-            ? { allowActivate: object.allowActivate }
-            : {}),
-          ...(typeof object.observerBindingId === "string" &&
-          object.observerBindingId.trim()
-            ? { observerBindingId: object.observerBindingId.trim() }
-            : {}),
-          ...(typeof object.enabled === "boolean"
-            ? { enabled: object.enabled }
-            : {}),
+          ...(allowActivate === undefined ? {} : { allowActivate }),
+          ...(observerBindingId === undefined ? {} : { observerBindingId }),
+          ...(enabled === undefined ? {} : { enabled }),
           confirm: object.confirm === true,
         });
       }
       case "gui.grant.update": {
         const object = readObject(payload);
         const grantId = readString(payload, "grantId");
+        if (object.label !== undefined && typeof object.label !== "string") {
+          throw new Error("label 必须是字符串");
+        }
+        const coordinateSpace = parseOptionalGuiCoordinateSpace(
+          object.coordinateSpace,
+        );
+        const allowActivate = readOptionalBooleanField(object, "allowActivate");
+        const enabled = readOptionalBooleanField(object, "enabled");
+        let observerBindingId: string | null | undefined;
+        if (object.observerBindingId === null) {
+          observerBindingId = null;
+        } else if (object.observerBindingId !== undefined) {
+          if (typeof object.observerBindingId !== "string") {
+            throw new Error("observerBindingId 必须是字符串或 null");
+          }
+          observerBindingId = object.observerBindingId;
+        }
         return runtime.desktopOperatorService.updateGrant(
           grantId,
           {
-            ...(typeof object.label === "string" ? { label: object.label } : {}),
+            ...(object.label === undefined ? {} : { label: object.label }),
             ...(object.allowedActions === undefined
               ? {}
               : { allowedActions: parseGuiActionKinds(object.allowedActions) }),
             ...(object.allowedRegions === undefined
               ? {}
               : { allowedRegions: parseGuiRegions(object.allowedRegions) }),
-            ...(object.coordinateSpace === "client" ||
-            object.coordinateSpace === "window"
-              ? { coordinateSpace: object.coordinateSpace }
-              : {}),
-            ...(typeof object.allowActivate === "boolean"
-              ? { allowActivate: object.allowActivate }
-              : {}),
-            ...(object.observerBindingId === null
-              ? { observerBindingId: null }
-              : typeof object.observerBindingId === "string"
-                ? { observerBindingId: object.observerBindingId }
-                : {}),
-            ...(typeof object.enabled === "boolean"
-              ? { enabled: object.enabled }
-              : {}),
+            ...(coordinateSpace === undefined ? {} : { coordinateSpace }),
+            ...(allowActivate === undefined ? {} : { allowActivate }),
+            ...(observerBindingId === undefined ? {} : { observerBindingId }),
+            ...(enabled === undefined ? {} : { enabled }),
           },
           { confirm: object.confirm === true },
         );
@@ -1272,15 +1291,15 @@ export function createWebConsoleService(
         };
       case "gui.preflight": {
         const object = readObject(payload);
+        const coordinateSpace = parseOptionalGuiCoordinateSpace(
+          object.coordinateSpace,
+        );
         const point =
           object.point === undefined ? undefined : parseGuiPoint(object.point);
         return runtime.desktopOperatorService.preflightGrant(
           readString(payload, "grantId"),
           {
-            ...(object.coordinateSpace === "client" ||
-            object.coordinateSpace === "window"
-              ? { coordinateSpace: object.coordinateSpace }
-              : {}),
+            ...(coordinateSpace === undefined ? {} : { coordinateSpace }),
             ...(point === undefined ? {} : { point }),
           },
         );
@@ -1288,24 +1307,33 @@ export function createWebConsoleService(
       case "gui.action.execute": {
         const object = readObject(payload);
         const action = parseGuiAction(object.action);
+        const confirm = readOptionalBooleanField(object, "confirm");
         return runtime.desktopOperatorService.executeAction({
           grantId: readString(payload, "grantId"),
           action,
-          confirm: object.confirm === true,
+          confirm: confirm === true,
           origin: "web",
         });
       }
       case "gui.receipts.list": {
         const object = readObject(payload);
         const limit = readOptionalPositiveInteger(payload, "limit");
-        const status =
-          typeof object.status === "string" && object.status.trim()
-            ? (object.status.trim() as GuiActionReceiptStatus)
-            : undefined;
+        let grantId: string | undefined;
+        if (object.grantId !== undefined) {
+          if (typeof object.grantId !== "string") {
+            throw new Error("grantId 必须是字符串");
+          }
+          grantId = object.grantId.trim() || undefined;
+        }
+        let status: GuiActionReceiptStatus | undefined;
+        if (object.status !== undefined) {
+          if (typeof object.status !== "string" || !isGuiReceiptStatus(object.status)) {
+            throw new Error(`不支持的 GUI 回执状态：${String(object.status)}`);
+          }
+          status = object.status;
+        }
         return runtime.desktopOperatorService.listReceipts({
-          ...(typeof object.grantId === "string" && object.grantId.trim()
-            ? { grantId: object.grantId.trim() }
-            : {}),
+          ...(grantId === undefined ? {} : { grantId }),
           ...(status === undefined ? {} : { status }),
           ...(limit === undefined ? {} : { limit }),
         });
@@ -2207,27 +2235,84 @@ function parseGuiRegions(raw: unknown): readonly GuiRegionRect[] {
   });
 }
 
-/** 严格按白名单解析受控 GUI 动作。 */
+const VALID_GUI_RECEIPT_STATUSES: ReadonlySet<string> = new Set<GuiActionReceiptStatus>([
+  "completed",
+  "blocked_paused",
+  "blocked_disabled",
+  "blocked_grant_disabled",
+  "blocked_action_not_allowed",
+  "blocked_confirm_required",
+  "blocked_t4",
+  "blocked_credential",
+  "blocked_rate_limited",
+  "approval_rejected",
+  "approval_expired",
+  "blocked_reverify_failed",
+  "binding_mismatch",
+  "failed",
+]);
+
+function isGuiReceiptStatus(value: string): value is GuiActionReceiptStatus {
+  return VALID_GUI_RECEIPT_STATUSES.has(value);
+}
+
+function readOptionalNumberStrict(
+  payload: Record<string, unknown>,
+  field: string,
+): number | undefined {
+  if (payload[field] === undefined) {
+    return undefined;
+  }
+  const value = payload[field];
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error(`${field} 必须是有限数字`);
+  }
+  return value;
+}
+
+function parseOptionalGuiCoordinateSpace(
+  raw: unknown,
+): GuiCoordinateSpace | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (raw === "client" || raw === "window") {
+    return raw;
+  }
+  throw new Error(`coordinateSpace 必须是 client 或 window，收到：${String(raw)}`);
+}
+
+/** 严格按白名单解析受控 GUI 动作（任何非法可选字段直接抛错，严禁静默降级）。 */
 function parseGuiAction(raw: unknown): GuiAction {
   const obj = readObject(raw);
   const kind = obj.kind;
-  const intentSummary =
-    typeof obj.intentSummary === "string" && obj.intentSummary.trim()
-      ? obj.intentSummary.trim()
-      : undefined;
-  const coordinateSpace: GuiCoordinateSpace | undefined =
-    obj.coordinateSpace === "client" || obj.coordinateSpace === "window"
-      ? obj.coordinateSpace
-      : undefined;
+  let intentSummary: string | undefined;
+  if (obj.intentSummary !== undefined) {
+    if (typeof obj.intentSummary !== "string") {
+      throw new Error("intentSummary 必须是字符串");
+    }
+    intentSummary = obj.intentSummary.trim() || undefined;
+  }
+  const coordinateSpace = parseOptionalGuiCoordinateSpace(obj.coordinateSpace);
 
   switch (kind) {
     case "click":
     case "submit_click": {
       const point = parseGuiPoint(obj.point);
-      const button =
-        obj.button === "left" || obj.button === "right" ? obj.button : undefined;
-      const clickCount =
-        obj.clickCount === 1 || obj.clickCount === 2 ? obj.clickCount : undefined;
+      let button: "left" | "right" | undefined;
+      if (obj.button !== undefined) {
+        if (obj.button !== "left" && obj.button !== "right") {
+          throw new Error(`${kind}.button 仅支持 left 或 right，收到：${String(obj.button)}`);
+        }
+        button = obj.button;
+      }
+      let clickCount: 1 | 2 | undefined;
+      if (obj.clickCount !== undefined) {
+        if (obj.clickCount !== 1 && obj.clickCount !== 2) {
+          throw new Error(`${kind}.clickCount 仅支持 1 或 2，收到：${String(obj.clickCount)}`);
+        }
+        clickCount = obj.clickCount;
+      }
       return {
         kind,
         point,

@@ -162,6 +162,8 @@ export class DesktopOperatorService {
   private readonly grantLocks = new Map<string, Promise<void>>();
   /** 全局 GUI 写串行锁（避免多窗口同时争抢前台焦点与键鼠输入）。 */
   private globalWriteLock: Promise<void> = Promise.resolve();
+  /** grants.json 读-改-写叶子锁（绝不包裹外部端口调用或审批等待，防多 grant 并发覆盖）。 */
+  private grantsMutationLock: Promise<void> = Promise.resolve();
   /** 滑动窗口内已发起的写操作时间戳（毫秒）。 */
   private actionTimestamps: number[] = [];
 
@@ -242,6 +244,9 @@ export class DesktopOperatorService {
 
   /** 新增显式确认的强绑定写授权（与只读绑定彻底解耦）。 */
   async addGrant(input: AddGuiGrantInput): Promise<GuiWriteGrant> {
+    if (this.executionControl?.isPaused()) {
+      throw new ExecutionPausedError(PAUSED_MESSAGE);
+    }
     if (input.confirm !== true) {
       throw new Error("新增桌面 GUI 写授权需要显式确认（confirm=true）");
     }
@@ -264,30 +269,18 @@ export class DesktopOperatorService {
       }),
     );
 
-    const existing = await this.store.listGrants();
-    const duplicate = existing.find(
-      (item) =>
-        item.target.hwnd.toLowerCase() === target.hwnd.toLowerCase() &&
-        item.target.pid === target.pid &&
-        item.target.processStartTime === target.processStartTime,
-    );
-    if (duplicate !== undefined) {
-      throw new Error(
-        `该窗口三元组已存在写授权（grantId=${duplicate.id}, label=${duplicate.label}）`,
-      );
-    }
-
-    const nowIso = this.now();
     const win = preflight.window;
+    const normalizedTarget: GuiWindowTarget = {
+      hwnd: win.hwnd,
+      pid: win.pid,
+      processStartTime: win.processStartTime,
+    };
+    const nowIso = this.now();
     const observerBindingId = input.observerBindingId?.trim() || undefined;
     const grant: GuiWriteGrant = {
       id: `gui-${createDomainId().slice(0, 8)}`,
       label,
-      target: {
-        hwnd: win.hwnd,
-        pid: win.pid,
-        processStartTime: win.processStartTime,
-      },
+      target: normalizedTarget,
       allowedActions,
       allowedRegions,
       coordinateSpace,
@@ -302,7 +295,22 @@ export class DesktopOperatorService {
       updatedAt: nowIso,
     };
 
-    await this.store.saveGrants([...existing, grant]);
+    await this.withGrantsMutationLock(async () => {
+      const existing = await this.store.listGrants();
+      const duplicate = existing.find(
+        (item) =>
+          item.target.hwnd.toLowerCase() === normalizedTarget.hwnd.toLowerCase() &&
+          item.target.pid === normalizedTarget.pid &&
+          item.target.processStartTime === normalizedTarget.processStartTime,
+      );
+      if (duplicate !== undefined) {
+        throw new Error(
+          `该窗口三元组已存在写授权（grantId=${duplicate.id}, label=${duplicate.label}）`,
+        );
+      }
+      await this.store.saveGrants([...existing, grant]);
+    });
+
     await this.appendAudit(
       "grant.added",
       `新增 GUI 写授权：${grant.label}（${win.processName} ${win.hwnd} pid=${win.pid}, allowActivate=${grant.allowActivate}, actions=${allowedActions.join(",")}）`,
@@ -318,90 +326,99 @@ export class DesktopOperatorService {
     options?: UpdateGuiGrantOptions,
   ): Promise<GuiWriteGrant> {
     return this.withGrantLock(grantId, async () => {
-      const grants = await this.store.listGrants();
-      const index = grants.findIndex((item) => item.id === grantId);
-      if (index === -1) {
-        throw new Error(`未找到 GUI 写授权：${grantId}`);
-      }
-      const current = grants[index]!;
-      const label = patch.label === undefined ? current.label : patch.label.trim();
-      if (!label) {
-        throw new Error("写授权标签 label 不能为空");
-      }
+      const { next, resettingCircuit } = await this.withGrantsMutationLock(
+        async () => {
+          const grants = await this.store.listGrants();
+          const index = grants.findIndex((item) => item.id === grantId);
+          if (index === -1) {
+            throw new Error(`未找到 GUI 写授权：${grantId}`);
+          }
+          const current = grants[index]!;
+          const label =
+            patch.label === undefined ? current.label : patch.label.trim();
+          if (!label) {
+            throw new Error("写授权标签 label 不能为空");
+          }
 
-      if (patch.enabled === true && current.health === "binding_mismatch") {
-        throw new Error(
-          "该写授权已因窗口三元组失配被永久禁用，禁止原地重新启用；请移除后对目标窗口重新授权。",
-        );
-      }
+          if (patch.enabled === true && current.health === "binding_mismatch") {
+            throw new Error(
+              "该写授权已因窗口三元组失配被永久禁用，禁止原地重新启用；请移除后对目标窗口重新授权。",
+            );
+          }
 
-      const enablingAllowActivate =
-        patch.allowActivate === true && !current.allowActivate;
-      if (enablingAllowActivate && options?.confirm !== true) {
-        throw new Error(
-          "开启 allowActivate（允许主动置前窗口）必须显式确认（confirm=true）",
-        );
-      }
+          const enablingAllowActivate =
+            patch.allowActivate === true && !current.allowActivate;
+          if (enablingAllowActivate && options?.confirm !== true) {
+            throw new Error(
+              "开启 allowActivate（允许主动置前窗口）必须显式确认（confirm=true）",
+            );
+          }
 
-      const resettingCircuit =
-        patch.enabled === true && current.health === "circuit_open";
-      if (resettingCircuit && options?.confirm !== true) {
-        throw new Error(
-          "重新启用已熔断（circuit_open）的写授权必须显式确认（confirm=true）",
-        );
-      }
+          const isResettingCircuit =
+            patch.enabled === true && current.health === "circuit_open";
+          if (isResettingCircuit && options?.confirm !== true) {
+            throw new Error(
+              "重新启用已熔断（circuit_open）的写授权必须显式确认（confirm=true）",
+            );
+          }
 
-      const allowedActions =
-        patch.allowedActions === undefined
-          ? current.allowedActions
-          : validateGuiAllowedActions(patch.allowedActions);
-      const allowedRegions =
-        patch.allowedRegions === undefined
-          ? current.allowedRegions
-          : validateGuiAllowedRegions(patch.allowedRegions);
-      const coordinateSpace = patch.coordinateSpace ?? current.coordinateSpace;
-      const allowActivate = patch.allowActivate ?? current.allowActivate;
-      const enabled = patch.enabled ?? current.enabled;
-      const nowIso = this.now();
+          const allowedActions =
+            patch.allowedActions === undefined
+              ? current.allowedActions
+              : validateGuiAllowedActions(patch.allowedActions);
+          const allowedRegions =
+            patch.allowedRegions === undefined
+              ? current.allowedRegions
+              : validateGuiAllowedRegions(patch.allowedRegions);
+          const coordinateSpace =
+            patch.coordinateSpace ?? current.coordinateSpace;
+          const allowActivate = patch.allowActivate ?? current.allowActivate;
+          const enabled = patch.enabled ?? current.enabled;
+          const nowIso = this.now();
 
-      const nextBase: GuiWriteGrant = {
-        ...current,
-        label,
-        allowedActions,
-        allowedRegions,
-        coordinateSpace,
-        allowActivate,
-        enabled,
-        ...(resettingCircuit
-          ? { health: "active" as const, consecutiveFailures: 0 }
-          : {}),
-        updatedAt: nowIso,
-      };
+          const nextBase: GuiWriteGrant = {
+            ...current,
+            label,
+            allowedActions,
+            allowedRegions,
+            coordinateSpace,
+            allowActivate,
+            enabled,
+            ...(isResettingCircuit
+              ? { health: "active" as const, consecutiveFailures: 0 }
+              : {}),
+            updatedAt: nowIso,
+          };
 
-      let next: GuiWriteGrant;
-      if (resettingCircuit) {
-        const { lastFailureReason: _cleared, ...withoutReason } = nextBase;
-        next = withoutReason;
-      } else {
-        next = nextBase;
-      }
+          let updatedGrant: GuiWriteGrant;
+          if (isResettingCircuit) {
+            const { lastFailureReason: _cleared, ...withoutReason } = nextBase;
+            updatedGrant = withoutReason;
+          } else {
+            updatedGrant = nextBase;
+          }
 
-      if (patch.observerBindingId === null) {
-        const { observerBindingId: _removed, ...withoutObs } = next;
-        next = withoutObs;
-      } else if (patch.observerBindingId !== undefined) {
-        const trimmedObs = patch.observerBindingId.trim();
-        if (trimmedObs) {
-          next = { ...next, observerBindingId: trimmedObs };
-        } else {
-          const { observerBindingId: _removed, ...withoutObs } = next;
-          next = withoutObs;
-        }
-      }
+          if (patch.observerBindingId === null) {
+            const { observerBindingId: _removed, ...withoutObs } = updatedGrant;
+            updatedGrant = withoutObs;
+          } else if (patch.observerBindingId !== undefined) {
+            const trimmedObs = patch.observerBindingId.trim();
+            if (trimmedObs) {
+              updatedGrant = { ...updatedGrant, observerBindingId: trimmedObs };
+            } else {
+              const { observerBindingId: _removed, ...withoutObs } =
+                updatedGrant;
+              updatedGrant = withoutObs;
+            }
+          }
 
-      const updated = [...grants];
-      updated[index] = next;
-      await this.store.saveGrants(updated);
+          const updated = [...grants];
+          updated[index] = updatedGrant;
+          await this.store.saveGrants(updated);
+          return { next: updatedGrant, resettingCircuit: isResettingCircuit };
+        },
+      );
+
       await this.appendAudit(
         "grant.updated",
         `更新 GUI 写授权：${next.label}（enabled=${next.enabled}, allowActivate=${next.allowActivate}${resettingCircuit ? ", 已重置熔断" : ""}）`,
@@ -414,15 +431,23 @@ export class DesktopOperatorService {
   /** 移除写授权（与同 grantId 操作串行）。 */
   async removeGrant(grantId: string): Promise<boolean> {
     return this.withGrantLock(grantId, async () => {
-      const grants = await this.store.listGrants();
-      const target = grants.find((item) => item.id === grantId);
-      if (target === undefined) {
+      const removed = await this.withGrantsMutationLock(async () => {
+        const grants = await this.store.listGrants();
+        const target = grants.find((item) => item.id === grantId);
+        if (target === undefined) {
+          return undefined;
+        }
+        await this.store.saveGrants(
+          grants.filter((item) => item.id !== grantId),
+        );
+        return target;
+      });
+      if (removed === undefined) {
         return false;
       }
-      await this.store.saveGrants(grants.filter((item) => item.id !== grantId));
       await this.appendAudit(
         "grant.removed",
-        `移除 GUI 写授权：${target.label}`,
+        `移除 GUI 写授权：${removed.label}`,
         grantId,
       );
       return true;
@@ -740,7 +765,10 @@ export class DesktopOperatorService {
             auditKind: "action.blocked",
           });
         }
-        const latestFocusPolicy: GuiFocusPolicy = latestGrant.allowActivate
+        // 防止审批等待期间把 require_foreground 静默升权为 allow_activate
+        const effectiveAllowActivate =
+          grant.allowActivate && latestGrant.allowActivate;
+        const latestFocusPolicy: GuiFocusPolicy = effectiveAllowActivate
           ? "allow_activate"
           : "require_foreground";
 
@@ -806,6 +834,7 @@ export class DesktopOperatorService {
           if (classification.tier === "T3") {
             const reverifyError = await this.reverifyForT3(
               latestGrant,
+              effectiveAllowActivate,
               action,
               signal,
             );
@@ -969,6 +998,7 @@ export class DesktopOperatorService {
 
   private async reverifyForT3(
     grant: GuiWriteGrant,
+    effectiveAllowActivate: boolean,
     action: GuiAction,
     signal: AbortSignal,
   ): Promise<
@@ -1006,22 +1036,6 @@ export class DesktopOperatorService {
       };
     }
 
-    const fatalStateBlockers = preflight.blockers.filter(
-      (b) =>
-        b === DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_MINIMIZED ||
-        b === DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_HIDDEN ||
-        b === DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_CLOAKED ||
-        b === DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_EMPTY_BOUNDS ||
-        b === DESKTOP_OPERATOR_PORT_ERROR_CODES.OUT_OF_ALLOWED_REGION,
-    );
-    if (fatalStateBlockers.length > 0) {
-      return {
-        kind: "blocked",
-        code: fatalStateBlockers[0]!,
-        message: `窗口状态或区域校验未通过：${fatalStateBlockers.join(", ")}`,
-      };
-    }
-
     if (preflight.inAllowedRegion === false) {
       return {
         kind: "blocked",
@@ -1030,7 +1044,7 @@ export class DesktopOperatorService {
       };
     }
 
-    if (!grant.allowActivate) {
+    if (!effectiveAllowActivate) {
       if (!preflight.isForeground) {
         return {
           kind: "blocked",
@@ -1052,11 +1066,34 @@ export class DesktopOperatorService {
           message: `预检不可操作：${preflight.blockers.join(", ") || "unknown"}`,
         };
       }
-    } else if (preflight.isForeground && preflight.occluded === true) {
+      return null;
+    }
+
+    // allow_activate 模式使用白名单放行 blocker：仅允许非前台（以及未置前前的遮挡提示）
+    if (preflight.isForeground && preflight.occluded === true) {
       return {
         kind: "blocked",
         code: DESKTOP_OPERATOR_PORT_ERROR_CODES.TARGET_OCCLUDED,
         message: "目标坐标点被其他窗口遮挡",
+      };
+    }
+    const disallowedBlockers = preflight.blockers.filter((b) => {
+      if (b === DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_NOT_FOREGROUND) {
+        return false;
+      }
+      if (
+        !preflight.isForeground &&
+        b === DESKTOP_OPERATOR_PORT_ERROR_CODES.TARGET_OCCLUDED
+      ) {
+        return false;
+      }
+      return true;
+    });
+    if (disallowedBlockers.length > 0) {
+      return {
+        kind: "blocked",
+        code: disallowedBlockers[0]!,
+        message: `窗口状态或预检未通过：${disallowedBlockers.join(", ")}`,
       };
     }
 
@@ -1151,25 +1188,29 @@ export class DesktopOperatorService {
     grantId: string,
     reason: string,
   ): Promise<void> {
-    const grants = await this.store.listGrants();
-    const index = grants.findIndex((item) => item.id === grantId);
-    if (index === -1) return;
-    const current = grants[index]!;
-    const nowIso = this.now();
-    const next: GuiWriteGrant = {
-      ...current,
-      enabled: false,
-      health: "binding_mismatch",
-      lastFailureReason: sanitizeGuiAuditText(reason, 200),
-      updatedAt: nowIso,
-    };
-    const updated = [...grants];
-    updated[index] = next;
-    await this.store.saveGrants(updated);
+    const label = await this.withGrantsMutationLock(async () => {
+      const grants = await this.store.listGrants();
+      const index = grants.findIndex((item) => item.id === grantId);
+      if (index === -1) return undefined;
+      const current = grants[index]!;
+      const nowIso = this.now();
+      const next: GuiWriteGrant = {
+        ...current,
+        enabled: false,
+        health: "binding_mismatch",
+        lastFailureReason: sanitizeGuiAuditText(reason, 200),
+        updatedAt: nowIso,
+      };
+      const updated = [...grants];
+      updated[index] = next;
+      await this.store.saveGrants(updated);
+      return current.label;
+    });
+    if (label === undefined) return;
     this.counters.mismatchDisarmed += 1;
     await this.appendAudit(
       "grant.mismatch_disarmed",
-      `窗口三元组失配，已自动禁用写授权：${current.label}（${sanitizeGuiAuditText(reason, 120)}）`,
+      `窗口三元组失配，已自动禁用写授权：${label}（${sanitizeGuiAuditText(reason, 120)}）`,
       grantId,
     );
   }
@@ -1180,54 +1221,61 @@ export class DesktopOperatorService {
     errorCode: string,
     reason: string,
   ): Promise<void> {
-    const grants = await this.store.listGrants();
-    const index = grants.findIndex((item) => item.id === grantId);
-    if (index === -1) return;
-    const current = grants[index]!;
-    const consecutiveFailures = current.consecutiveFailures + 1;
-    const shouldTripCircuit = consecutiveFailures >= maxConsecutiveFailures;
-    const nextHealth: GuiGrantHealth = shouldTripCircuit
-      ? "circuit_open"
-      : errorCodeToHealth(errorCode, current.health);
-    const nowIso = this.now();
-    const next: GuiWriteGrant = {
-      ...current,
-      enabled: shouldTripCircuit ? false : current.enabled,
-      health: nextHealth,
-      consecutiveFailures,
-      lastFailureReason: sanitizeGuiAuditText(reason, 200),
-      updatedAt: nowIso,
-    };
-    const updated = [...grants];
-    updated[index] = next;
-    await this.store.saveGrants(updated);
-    if (shouldTripCircuit) {
+    const tripped = await this.withGrantsMutationLock(async () => {
+      const grants = await this.store.listGrants();
+      const index = grants.findIndex((item) => item.id === grantId);
+      if (index === -1) return undefined;
+      const current = grants[index]!;
+      const consecutiveFailures = current.consecutiveFailures + 1;
+      const shouldTripCircuit = consecutiveFailures >= maxConsecutiveFailures;
+      const nextHealth: GuiGrantHealth = shouldTripCircuit
+        ? "circuit_open"
+        : errorCodeToHealth(errorCode, current.health);
+      const nowIso = this.now();
+      const next: GuiWriteGrant = {
+        ...current,
+        enabled: shouldTripCircuit ? false : current.enabled,
+        health: nextHealth,
+        consecutiveFailures,
+        lastFailureReason: sanitizeGuiAuditText(reason, 200),
+        updatedAt: nowIso,
+      };
+      const updated = [...grants];
+      updated[index] = next;
+      await this.store.saveGrants(updated);
+      return shouldTripCircuit
+        ? { label: current.label, consecutiveFailures }
+        : undefined;
+    });
+    if (tripped !== undefined) {
       this.counters.circuitOpened += 1;
       await this.appendAudit(
         "grant.circuit_opened",
-        `连续失败 ${consecutiveFailures} 次，已自动熔断禁用写授权：${current.label}`,
+        `连续失败 ${tripped.consecutiveFailures} 次，已自动熔断禁用写授权：${tripped.label}`,
         grantId,
       );
     }
   }
 
   private async recordGrantSuccess(grantId: string): Promise<void> {
-    const grants = await this.store.listGrants();
-    const index = grants.findIndex((item) => item.id === grantId);
-    if (index === -1) return;
-    const current = grants[index]!;
-    const nowIso = this.now();
-    const { lastFailureReason: _cleared, ...withoutReason } = current;
-    const next: GuiWriteGrant = {
-      ...withoutReason,
-      health: "active",
-      consecutiveFailures: 0,
-      lastExecutedAt: nowIso,
-      updatedAt: nowIso,
-    };
-    const updated = [...grants];
-    updated[index] = next;
-    await this.store.saveGrants(updated);
+    await this.withGrantsMutationLock(async () => {
+      const grants = await this.store.listGrants();
+      const index = grants.findIndex((item) => item.id === grantId);
+      if (index === -1) return;
+      const current = grants[index]!;
+      const nowIso = this.now();
+      const { lastFailureReason: _cleared, ...withoutReason } = current;
+      const next: GuiWriteGrant = {
+        ...withoutReason,
+        health: "active",
+        consecutiveFailures: 0,
+        lastExecutedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const updated = [...grants];
+      updated[index] = next;
+      await this.store.saveGrants(updated);
+    });
   }
 
   private async recordReceipt(input: {
@@ -1371,6 +1419,21 @@ export class DesktopOperatorService {
       release = resolve;
     });
     this.globalWriteLock = prev.then(() => current);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  private async withGrantsMutationLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.grantsMutationLock;
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.grantsMutationLock = prev.then(() => current);
     await prev;
     try {
       return await fn();

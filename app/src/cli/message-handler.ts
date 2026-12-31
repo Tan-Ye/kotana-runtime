@@ -2732,6 +2732,12 @@ async function handleGuiCommand(
     return;
   }
 
+  // 桌面写操作只允许本机 CLI 或主界面发起，禁止通过远程 QQ 通道触发
+  if (options.origin === "qq") {
+    write("安全限制：受控 GUI 操作仅支持在本机 CLI 或主界面执行，请勿通过 QQ 远程触发。\n");
+    return;
+  }
+
   const service = runtime.desktopOperatorService;
   if (!service) {
     throw new Error("当前环境未接入受控 GUI 操作服务。");
@@ -2842,7 +2848,7 @@ async function handleGuiCommand(
       for (let i = 1; i < gArgs.length; i += 1) {
         const token = gArgs[i];
         if (token === "--hwnd") hwnd = gArgs[++i];
-        else if (token === "--pid") pid = Number.parseInt(gArgs[++i] ?? "", 10);
+        else if (token === "--pid") pid = parseStrictPosIntArg(gArgs[++i], "--pid");
         else if (token === "--start") processStartTime = gArgs[++i];
         else if (token === "--actions") actionsRaw = gArgs[++i];
         else if (token === "--region-norm") {
@@ -2914,29 +2920,80 @@ async function handleGuiCommand(
       const grantId = gArgs[0];
       if (!grantId) {
         throw new Error(
-          "用法：/gui grant update <grantId> [--enabled on|off] [--allow-activate on|off] [--label <名称>] [--confirm]",
+          "用法：/gui grant update <grantId> [--label <名称>] [--enabled on|off] [--allow-activate on|off] [--actions <a,b>] [--region-norm <x,y,w,h>|--region-px <x,y,w,h>] [--space <client|window>] [--confirm]",
         );
       }
       const patch: {
         label?: string;
         enabled?: boolean;
         allowActivate?: boolean;
+        coordinateSpace?: "client" | "window";
+        allowedActions?: Parameters<typeof service.addGrant>[0]["allowedActions"];
+        allowedRegions?: (
+          | { unit: "normalized"; x: number; y: number; width: number; height: number }
+          | { unit: "pixels"; x: number; y: number; width: number; height: number }
+        )[];
       } = {};
+      const nextRegions: (
+        | { unit: "normalized"; x: number; y: number; width: number; height: number }
+        | { unit: "pixels"; x: number; y: number; width: number; height: number }
+      )[] = [];
       let confirm = false;
       for (let i = 1; i < gArgs.length; i += 1) {
         const token = gArgs[i];
         if (token === "--label") {
           const val = gArgs[++i];
-          if (val !== undefined) patch.label = val;
+          if (!val || !val.trim()) {
+            throw new Error("参数 --label 需要非空名称");
+          }
+          patch.label = val;
         } else if (token === "--enabled") {
           patch.enabled = parseStrictToggleArg(gArgs[++i], "--enabled");
         } else if (token === "--allow-activate") {
           patch.allowActivate = parseStrictToggleArg(gArgs[++i], "--allow-activate");
+        } else if (token === "--actions") {
+          const rawActions = gArgs[++i];
+          if (!rawActions) throw new Error("--actions 缺少动作列表");
+          patch.allowedActions = rawActions
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean) as Parameters<typeof service.addGrant>[0]["allowedActions"];
+        } else if (token === "--region-norm") {
+          const raw = gArgs[++i];
+          if (!raw) throw new Error("--region-norm 缺少 x,y,w,h");
+          const parts = parseExactNumericCsv(raw, 4, "--region-norm");
+          nextRegions.push({
+            unit: "normalized",
+            x: parts[0]!,
+            y: parts[1]!,
+            width: parts[2]!,
+            height: parts[3]!,
+          });
+        } else if (token === "--region-px") {
+          const raw = gArgs[++i];
+          if (!raw) throw new Error("--region-px 缺少 x,y,w,h");
+          const parts = parseExactNumericCsv(raw, 4, "--region-px");
+          nextRegions.push({
+            unit: "pixels",
+            x: parts[0]!,
+            y: parts[1]!,
+            width: parts[2]!,
+            height: parts[3]!,
+          });
+        } else if (token === "--space") {
+          const sp = gArgs[++i];
+          if (sp !== "client" && sp !== "window") {
+            throw new Error(`无效的 --space 参数：${sp ?? "(空)"}`);
+          }
+          patch.coordinateSpace = sp;
         } else if (token === "--confirm") {
           confirm = true;
         } else {
           throw new Error(`未知参数：${token}`);
         }
+      }
+      if (nextRegions.length > 0) {
+        patch.allowedRegions = nextRegions;
       }
       const next = await service.updateGrant(grantId, patch, { confirm });
       write(
@@ -2961,10 +3018,43 @@ async function handleGuiCommand(
   if (sub === "preflight") {
     const grantId = args[0];
     if (!grantId) {
-      throw new Error("用法：/gui preflight <grantId> [--point-norm x,y | --point-px x,y]");
+      throw new Error(
+        "用法：/gui preflight <grantId> [--point-norm x,y | --point-px x,y] [--space client|window]",
+      );
     }
-    const point = parseOptionalGuiPointArgs(args.slice(1));
-    const res = await service.preflightGrant(grantId, point ? { point } : undefined);
+    let point:
+      | { readonly unit: "normalized"; readonly x: number; readonly y: number }
+      | { readonly unit: "pixels"; readonly x: number; readonly y: number }
+      | undefined;
+    let coordinateSpace: "client" | "window" | undefined;
+    for (let i = 1; i < args.length; i += 1) {
+      const token = args[i];
+      if (token === "--point-norm") {
+        if (point !== undefined) throw new Error("不能重复指定坐标点参数");
+        const raw = args[++i];
+        if (!raw) throw new Error("--point-norm 缺少 x,y");
+        const [x, y] = parseExactNumericCsv(raw, 2, "--point-norm");
+        point = { unit: "normalized", x: x!, y: y! };
+      } else if (token === "--point-px") {
+        if (point !== undefined) throw new Error("不能重复指定坐标点参数");
+        const raw = args[++i];
+        if (!raw) throw new Error("--point-px 缺少 x,y");
+        const [x, y] = parseExactNumericCsv(raw, 2, "--point-px");
+        point = { unit: "pixels", x: x!, y: y! };
+      } else if (token === "--space") {
+        const sp = args[++i];
+        if (sp !== "client" && sp !== "window") {
+          throw new Error(`无效的 --space 参数：${sp ?? "(空)"}`);
+        }
+        coordinateSpace = sp;
+      } else {
+        throw new Error(`未知参数：${token}`);
+      }
+    }
+    const res = await service.preflightGrant(grantId, {
+      ...(point === undefined ? {} : { point }),
+      ...(coordinateSpace === undefined ? {} : { coordinateSpace }),
+    });
     write(
       `预检结果：operable=${res.operable} | 前景=${res.isForeground}${res.inAllowedRegion === undefined ? "" : ` | 区域内=${res.inAllowedRegion}`}${res.occluded === undefined ? "" : ` | 遮挡=${res.occluded}`}${res.blockers.length > 0 ? ` | 阻塞=${res.blockers.join(",")}` : ""}\n`,
     );
@@ -2977,55 +3067,202 @@ async function handleGuiCommand(
       throw new Error(`用法：/gui ${sub} <grantId> ...`);
     }
     const restArgs = args.slice(1);
-    const confirm = restArgs.includes("--confirm");
-    const submit = restArgs.includes("--submit");
-    const origin = options.origin === "web" || options.origin === "qq" ? options.origin : "cli";
+    const origin = options.origin === "web" ? "web" : "cli";
 
+    let confirm = false;
     let action: Parameters<typeof service.executeAction>[0]["action"];
     if (sub === "click") {
-      const point = parseOptionalGuiPointArgs(restArgs);
-      if (!point) {
-        throw new Error("用法：/gui click <grantId> --point-norm x,y | --point-px x,y [--button left|right] [--double] [--submit] [--confirm]");
+      let point:
+        | { readonly unit: "normalized"; readonly x: number; readonly y: number }
+        | { readonly unit: "pixels"; readonly x: number; readonly y: number }
+        | undefined;
+      let button: "left" | "right" | undefined;
+      let clickCount: 1 | 2 | undefined;
+      let submit = false;
+      let coordinateSpace: "client" | "window" | undefined;
+      let intentSummary: string | undefined;
+      for (let i = 0; i < restArgs.length; i += 1) {
+        const token = restArgs[i];
+        if (token === "--point-norm") {
+          if (point !== undefined) throw new Error("不能重复指定坐标点参数");
+          const raw = restArgs[++i];
+          if (!raw) throw new Error("--point-norm 缺少 x,y");
+          const [x, y] = parseExactNumericCsv(raw, 2, "--point-norm");
+          point = { unit: "normalized", x: x!, y: y! };
+        } else if (token === "--point-px") {
+          if (point !== undefined) throw new Error("不能重复指定坐标点参数");
+          const raw = restArgs[++i];
+          if (!raw) throw new Error("--point-px 缺少 x,y");
+          const [x, y] = parseExactNumericCsv(raw, 2, "--point-px");
+          point = { unit: "pixels", x: x!, y: y! };
+        } else if (token === "--button") {
+          const b = restArgs[++i];
+          if (b !== "left" && b !== "right") {
+            throw new Error(`无效的 --button 参数：${b ?? "(空)"}（仅支持 left|right）`);
+          }
+          button = b;
+        } else if (token === "--double") {
+          clickCount = 2;
+        } else if (token === "--submit") {
+          submit = true;
+        } else if (token === "--confirm") {
+          confirm = true;
+        } else if (token === "--space") {
+          const sp = restArgs[++i];
+          if (sp !== "client" && sp !== "window") {
+            throw new Error(`无效的 --space 参数：${sp ?? "(空)"}`);
+          }
+          coordinateSpace = sp;
+        } else if (token === "--intent") {
+          const val = restArgs[++i];
+          if (!val) throw new Error("--intent 缺少说明文本");
+          intentSummary = val;
+        } else {
+          throw new Error(`未知参数：${token}`);
+        }
       }
-      const btnIdx = restArgs.indexOf("--button");
-      const button = btnIdx >= 0 ? (restArgs[btnIdx + 1] as "left" | "right" | undefined) : undefined;
+      if (!point) {
+        throw new Error(
+          "用法：/gui click <grantId> --point-norm x,y | --point-px x,y [--button left|right] [--double] [--submit] [--space client|window] [--intent <说明>] [--confirm]",
+        );
+      }
       action = {
         kind: submit ? "submit_click" : "click",
         point,
         ...(button === undefined ? {} : { button }),
-        ...(restArgs.includes("--double") ? { clickCount: 2 as const } : {}),
+        ...(clickCount === undefined ? {} : { clickCount }),
+        ...(coordinateSpace === undefined ? {} : { coordinateSpace }),
+        ...(intentSummary === undefined ? {} : { intentSummary }),
       };
     } else if (sub === "scroll") {
-      const point = parseOptionalGuiPointArgs(restArgs);
-      const dyIdx = restArgs.indexOf("--delta-y");
-      const rawDy = dyIdx >= 0 ? restArgs[dyIdx + 1] : undefined;
-      if (!point || rawDy === undefined || !/^-?\d+$/u.test(rawDy)) {
-        throw new Error("用法：/gui scroll <grantId> --point-norm x,y | --point-px x,y --delta-y <int> [--delta-x <int>] [--confirm]");
+      let point:
+        | { readonly unit: "normalized"; readonly x: number; readonly y: number }
+        | { readonly unit: "pixels"; readonly x: number; readonly y: number }
+        | undefined;
+      let deltaY: number | undefined;
+      let deltaX: number | undefined;
+      let coordinateSpace: "client" | "window" | undefined;
+      let intentSummary: string | undefined;
+      for (let i = 0; i < restArgs.length; i += 1) {
+        const token = restArgs[i];
+        if (token === "--point-norm") {
+          if (point !== undefined) throw new Error("不能重复指定坐标点参数");
+          const raw = restArgs[++i];
+          if (!raw) throw new Error("--point-norm 缺少 x,y");
+          const [x, y] = parseExactNumericCsv(raw, 2, "--point-norm");
+          point = { unit: "normalized", x: x!, y: y! };
+        } else if (token === "--point-px") {
+          if (point !== undefined) throw new Error("不能重复指定坐标点参数");
+          const raw = restArgs[++i];
+          if (!raw) throw new Error("--point-px 缺少 x,y");
+          const [x, y] = parseExactNumericCsv(raw, 2, "--point-px");
+          point = { unit: "pixels", x: x!, y: y! };
+        } else if (token === "--delta-y") {
+          const raw = restArgs[++i];
+          if (raw === undefined || !/^-?\d+$/u.test(raw)) {
+            throw new Error(`--delta-y 必须是整数，收到：${raw ?? "(空)"}`);
+          }
+          deltaY = Number.parseInt(raw, 10);
+        } else if (token === "--delta-x") {
+          const raw = restArgs[++i];
+          if (raw === undefined || !/^-?\d+$/u.test(raw)) {
+            throw new Error(`--delta-x 必须是整数，收到：${raw ?? "(空)"}`);
+          }
+          deltaX = Number.parseInt(raw, 10);
+        } else if (token === "--space") {
+          const sp = restArgs[++i];
+          if (sp !== "client" && sp !== "window") {
+            throw new Error(`无效的 --space 参数：${sp ?? "(空)"}`);
+          }
+          coordinateSpace = sp;
+        } else if (token === "--intent") {
+          const val = restArgs[++i];
+          if (!val) throw new Error("--intent 缺少说明文本");
+          intentSummary = val;
+        } else if (token === "--confirm") {
+          confirm = true;
+        } else {
+          throw new Error(`未知参数：${token}`);
+        }
       }
-      const dxIdx = restArgs.indexOf("--delta-x");
-      const rawDx = dxIdx >= 0 ? restArgs[dxIdx + 1] : undefined;
-      if (rawDx !== undefined && !/^-?\d+$/u.test(rawDx)) {
-        throw new Error("--delta-x 必须是整数");
+      if (!point || deltaY === undefined) {
+        throw new Error(
+          "用法：/gui scroll <grantId> --point-norm x,y | --point-px x,y --delta-y <int> [--delta-x <int>] [--space client|window] [--intent <说明>] [--confirm]",
+        );
       }
       action = {
         kind: "scroll",
         point,
-        deltaY: Number.parseInt(rawDy, 10),
-        ...(rawDx === undefined ? {} : { deltaX: Number.parseInt(rawDx, 10) }),
+        deltaY,
+        ...(deltaX === undefined ? {} : { deltaX }),
+        ...(coordinateSpace === undefined ? {} : { coordinateSpace }),
+        ...(intentSummary === undefined ? {} : { intentSummary }),
       };
     } else if (sub === "type") {
-      const filtered = restArgs.filter((t) => t !== "--confirm");
-      const text = filtered.join(" ");
+      let text: string | undefined;
+      let intentSummary: string | undefined;
+      if (restArgs[0]?.startsWith("--")) {
+        for (let i = 0; i < restArgs.length; i += 1) {
+          const token = restArgs[i];
+          if (token === "--text") {
+            const val = restArgs[++i];
+            if (val === undefined || val.length === 0) {
+              throw new Error("--text 缺少非空文本");
+            }
+            text = val;
+          } else if (token === "--intent") {
+            const val = restArgs[++i];
+            if (!val) throw new Error("--intent 缺少说明文本");
+            intentSummary = val;
+          } else if (token === "--confirm") {
+            confirm = true;
+          } else {
+            throw new Error(`未知参数：${token}`);
+          }
+        }
+      } else {
+        text = restArgs.join(" ");
+      }
       if (!text) {
-        throw new Error("用法：/gui type <grantId> <文本>");
+        throw new Error(
+          "用法：/gui type <grantId> (--text <文本> [--intent <说明>] | <文本>)",
+        );
       }
-      action = { kind: "type_text", text };
+      action = {
+        kind: "type_text",
+        text,
+        ...(intentSummary === undefined ? {} : { intentSummary }),
+      };
     } else {
-      const key = restArgs.find((t) => !t.startsWith("--"));
-      if (!key) {
-        throw new Error("用法：/gui key <grantId> <key> [--submit]");
+      let key: string | undefined;
+      let submit = false;
+      let intentSummary: string | undefined;
+      for (let i = 0; i < restArgs.length; i += 1) {
+        const token = restArgs[i];
+        if (token === "--submit") {
+          submit = true;
+        } else if (token === "--confirm") {
+          confirm = true;
+        } else if (token === "--intent") {
+          const val = restArgs[++i];
+          if (!val) throw new Error("--intent 缺少说明文本");
+          intentSummary = val;
+        } else if (token?.startsWith("--")) {
+          throw new Error(`未知参数：${token}`);
+        } else if (key === undefined) {
+          key = token;
+        } else {
+          throw new Error(`多余的位置参数：${token}`);
+        }
       }
-      action = { kind: submit ? "submit_key" : "hotkey", key };
+      if (!key) {
+        throw new Error("用法：/gui key <grantId> <key> [--submit] [--intent <说明>]");
+      }
+      action = {
+        kind: submit ? "submit_key" : "hotkey",
+        key,
+        ...(intentSummary === undefined ? {} : { intentSummary }),
+      };
     }
 
     const receipt = await service.executeAction({
@@ -3149,32 +3386,6 @@ function parseStrictPosIntArg(raw: string | undefined, flag: string): number {
     throw new Error(`参数 ${flag} 必须是正整数，收到：${raw ?? "(空)"}`);
   }
   return Number.parseInt(raw, 10);
-}
-
-function parseOptionalGuiPointArgs(
-  args: readonly string[],
-):
-  | { readonly unit: "normalized"; readonly x: number; readonly y: number }
-  | { readonly unit: "pixels"; readonly x: number; readonly y: number }
-  | undefined {
-  const normIdx = args.indexOf("--point-norm");
-  const pxIdx = args.indexOf("--point-px");
-  if (normIdx >= 0 && pxIdx >= 0) {
-    throw new Error("--point-norm 与 --point-px 不能同时指定");
-  }
-  if (normIdx >= 0) {
-    const raw = args[normIdx + 1];
-    if (!raw) throw new Error("--point-norm 缺少 x,y");
-    const [x, y] = parseExactNumericCsv(raw, 2, "--point-norm");
-    return { unit: "normalized", x: x!, y: y! };
-  }
-  if (pxIdx >= 0) {
-    const raw = args[pxIdx + 1];
-    if (!raw) throw new Error("--point-px 缺少 x,y");
-    const [x, y] = parseExactNumericCsv(raw, 2, "--point-px");
-    return { unit: "pixels", x: x!, y: y! };
-  }
-  return undefined;
 }
 
 /** 按需对命中的桌面绑定窗口执行只读观察并格式化为安全的 liveObservations 文本。 */

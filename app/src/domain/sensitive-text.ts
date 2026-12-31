@@ -31,7 +31,12 @@ const PRIVATE_KEY_SOURCE =
   "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----";
 
 function isAlreadyRedacted(value: string): boolean {
-  return value === REDACTED_PLACEHOLDER || value.startsWith("[已脱敏");
+  return (
+    value === REDACTED_PLACEHOLDER ||
+    value.startsWith("[已脱敏") ||
+    value === "***" ||
+    value === "sk-***"
+  );
 }
 
 /**

@@ -16,6 +16,7 @@ import { DesktopObserverService } from "../application/desktop-observer-service.
 import { DesktopOperatorAdapter } from "../adapters/desktop/desktop-operator-adapter.js";
 import { FileDesktopOperatorStore } from "../adapters/persistence/file-desktop-operator-store.js";
 import { DesktopOperatorService } from "../application/desktop-operator-service.js";
+import { MAX_GUI_MAX_TEXT_LENGTH } from "../domain/desktop-operator.js";
 import { ChatWebResearchService } from "../application/chat-web-research-service.js";
 import { RiskAssessmentService } from "../application/risk-assessment-service.js";
 import { ModelRiskClassifier } from "../message/risk-classifier.js";
@@ -912,6 +913,7 @@ export function createRuntime(
     options.desktopOperatorPort ??
     new DesktopOperatorAdapter({
       libPath: toolPaths.desktopOperatorLib,
+      maxTextLength: MAX_GUI_MAX_TEXT_LENGTH,
       ...(toolPaths.desktopOperatorHelperExe === undefined
         ? {}
         : { helperPath: toolPaths.desktopOperatorHelperExe }),

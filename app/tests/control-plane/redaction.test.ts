@@ -49,6 +49,17 @@ describe("控制面脱敏", () => {
     expect(redacted).not.toContain("api_key=abcdefgh");
   });
 
+  it("脱敏中文凭据与短口令", () => {
+    const redacted = redactControlText(
+      "密码：mySecret99 口令=abc12 password=1234",
+    );
+
+    expect(redacted).not.toContain("mySecret99");
+    expect(redacted).not.toContain("abc12");
+    expect(redacted).not.toContain("1234");
+    expect(redacted).toContain("[已脱敏]");
+  });
+
   it("参数摘要限制总长度，不会写入全文", () => {
     const summary = summarizeControlParams({ text: "正文".repeat(1000) });
 

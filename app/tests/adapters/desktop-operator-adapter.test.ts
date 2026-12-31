@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { DesktopOperatorAdapter } from "../../src/adapters/desktop/desktop-operator-adapter.js";
 import {
@@ -169,5 +170,68 @@ describe("DesktopOperatorAdapter", () => {
       backend: fakeBackend,
     });
     expect(String(received[0]!["helperPath"])).toContain("desktop-operator-helper.exe");
+  });
+
+  it("真实动态加载 tools/desktop-operator/src/index.ts（注入桩 backend，零 SendInput）", async () => {
+    const libPath = fileURLToPath(
+      new URL("../../../tools/desktop-operator/src/index.ts", import.meta.url),
+    );
+    const stubBackend = {
+      preflight: vi.fn(async () => ({
+        schemaVersion: 1 as const,
+        checkedAt: "2026-12-31T00:00:00.000Z",
+        target: TARGET,
+        window: {
+          hwnd: TARGET.hwnd,
+          pid: TARGET.pid,
+          processStartTime: TARGET.processStartTime,
+          processName: "QQ.exe",
+          title: "QQ",
+          className: "Chrome_WidgetWin_1",
+          state: "normal" as const,
+          bounds: { x: 0, y: 0, width: 800, height: 600 },
+          clientBounds: { x: 0, y: 0, width: 800, height: 600 },
+          dpi: 96,
+          scaleFactor: 1,
+          isForeground: true,
+          isMinimized: false,
+          isVisible: true,
+          isCloaked: false,
+        },
+        operable: true,
+        blockers: [],
+        isForeground: true,
+      })),
+      click: vi.fn(),
+      scroll: vi.fn(),
+      typeText: vi.fn(async (_req: { text: string }) => ({
+        schemaVersion: 1 as const,
+        executedAt: "2026-12-31T00:00:01.000Z",
+        action: "type_text" as const,
+        target: TARGET,
+        activated: false,
+        charCount: 600,
+        utf16UnitCount: 600,
+        eventsInjected: 1200,
+        postVerified: true as const,
+        durationMs: 5,
+      })),
+      pressKey: vi.fn(),
+    };
+
+    const adapter = new DesktopOperatorAdapter({
+      libPath,
+      maxTextLength: 2000,
+      backend: stubBackend,
+    });
+
+    const pre = await adapter.preflight(TARGET);
+    expect(pre.operable).toBe(true);
+    expect(stubBackend.preflight).toHaveBeenCalledTimes(1);
+
+    // 验证 maxTextLength: 2000 已透传，600 字可通过工具校验
+    const typed = await adapter.typeText(TARGET, { text: "a".repeat(600) });
+    expect(typed.charCount).toBe(600);
+    expect(stubBackend.typeText).toHaveBeenCalledTimes(1);
   });
 });

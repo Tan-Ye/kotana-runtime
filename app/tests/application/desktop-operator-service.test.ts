@@ -561,5 +561,283 @@ describe("DesktopOperatorService & FileDesktopOperatorStore", () => {
       write: (t) => outputs.push(t),
     });
     expect(outputs.join("")).toContain("已新增 GUI 操作许可");
+
+    // QQ 远程入口禁止触发宿主机受控 GUI 操作
+    outputs.length = 0;
+    await handleMessage({
+      line: "/gui status",
+      runtime,
+      sessionId: "main",
+      origin: "qq",
+      write: (t) => outputs.push(t),
+    });
+    expect(outputs.join("")).toContain("请勿通过 QQ 远程触发");
+
+    // 非法 --pid (12abc) 与未知选项拒绝（handleMessage 捕获错误并写入 output）
+    outputs.length = 0;
+    await handleMessage({
+      line: `/gui grant add "坏窗口" --hwnd ${TARGET.hwnd} --pid 12abc --start ${TARGET.processStartTime} --actions click --region-norm 0.1,0.6,0.8,0.35 --confirm`,
+      runtime,
+      sessionId: "main",
+      origin: "cli",
+      write: (t) => outputs.push(t),
+    });
+    expect(outputs.join("")).toContain("正整数");
+
+    outputs.length = 0;
+    await handleMessage({
+      line: "/gui click gui-x --point-norm 0.5,0.8 --bogus",
+      runtime,
+      sessionId: "main",
+      origin: "cli",
+      write: (t) => outputs.push(t),
+    });
+    expect(outputs.join("")).toContain("未知参数");
+
+    // --type 带 --text 与 --intent 不把标志词输入正文，且不误删正文中的 --confirm
+    const { service: cliSvc, approvalService: cliApprovals, port: cliPort } = await createHarness();
+    await cliSvc.updateSettings({ enabled: true });
+    const cliGrant = await addDefaultGrant(cliSvc);
+    const cliRuntime = {
+      desktopOperatorService: cliSvc,
+    } as unknown as MessageHandlerRuntime;
+    const typeOutputs: string[] = [];
+    const detachPending = cliApprovals.onPendingChange(() => {
+      for (const req of cliApprovals.list()) {
+        void cliApprovals.respond(req.id, true, { origin: "web" });
+      }
+    });
+    try {
+      await handleMessage({
+        line: `/gui type ${cliGrant.id} --text "包含 --confirm 原文" --intent "说明"`,
+        runtime: cliRuntime,
+        sessionId: "main",
+        origin: "cli",
+        write: (t) => typeOutputs.push(t),
+      });
+    } finally {
+      detachPending();
+    }
+    expect(cliPort.typeText).toHaveBeenCalledWith(
+      TARGET,
+      expect.objectContaining({ text: "包含 --confirm 原文" }),
+    );
+    expect(typeOutputs.join("")).toContain("completed");
+  });
+
+  it("并发修改 grants.json 不丢失状态、归一化 hwnd 判重且全局写锁严格串行", async () => {
+    const TARGET_2: GuiWindowTarget = {
+      hwnd: "0x002B0C3D",
+      pid: 8192,
+      processStartTime: "134000000000000002",
+    };
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const { service, port } = await createHarness({
+      portOverrides: {
+        preflight: vi.fn(async (t) =>
+          makePreflight({
+            target: t,
+            window: {
+              ...makePreflight().window,
+              hwnd: t.pid === TARGET.pid ? TARGET.hwnd : TARGET_2.hwnd,
+              pid: t.pid,
+              processStartTime: t.processStartTime,
+            },
+          }),
+        ),
+        click: vi.fn(async (t) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((r) => setTimeout(r, 25));
+          inFlight -= 1;
+          return {
+            schemaVersion: 1 as const,
+            executedAt: "2026-12-31T00:00:01.000Z",
+            action: "click" as const,
+            target: t,
+            activated: false,
+            screenPoint: { x: 100, y: 100 },
+            localPoint: { x: 100, y: 100 },
+            button: "left" as const,
+            clickCount: 1 as const,
+            eventsInjected: 2,
+            postVerified: true as const,
+            durationMs: 25,
+          };
+        }),
+      },
+    });
+    await service.updateSettings({ enabled: true });
+
+    const [g1, g2] = await Promise.all([
+      service.addGrant({
+        label: "窗口一",
+        target: TARGET,
+        allowedActions: ["click"],
+        allowedRegions: [{ unit: "normalized", x: 0, y: 0, width: 1, height: 1 }],
+        confirm: true,
+      }),
+      service.addGrant({
+        label: "窗口二",
+        target: TARGET_2,
+        allowedActions: ["click"],
+        allowedRegions: [{ unit: "normalized", x: 0, y: 0, width: 1, height: 1 }],
+        confirm: true,
+      }),
+    ]);
+    expect((await service.listGrants()).map((g) => g.id).sort()).toEqual(
+      [g1.id, g2.id].sort(),
+    );
+
+    // 不同格式同一句柄（小写无前导零）必须被归一化判重拦截
+    await expect(
+      service.addGrant({
+        label: "重复窗口",
+        target: { ...TARGET, hwnd: "0x1a0b2c" },
+        allowedActions: ["click"],
+        allowedRegions: [{ unit: "normalized", x: 0, y: 0, width: 1, height: 1 }],
+        confirm: true,
+      }),
+    ).rejects.toThrow("已存在写授权");
+
+    // 并发写不同窗口必须被 globalWriteLock 串行化
+    const [r1, r2] = await Promise.all([
+      service.executeAction({
+        grantId: g1.id,
+        action: { kind: "click", point: { unit: "normalized", x: 0.5, y: 0.5 } },
+        confirm: true,
+      }),
+      service.executeAction({
+        grantId: g2.id,
+        action: { kind: "click", point: { unit: "normalized", x: 0.5, y: 0.5 } },
+        confirm: true,
+      }),
+    ]);
+    expect(r1.status).toBe("completed");
+    expect(r2.status).toBe("completed");
+    expect(maxInFlight).toBe(1);
+    expect(port.click).toHaveBeenCalledTimes(2);
+  });
+
+  it("T3 allowActivate=true 白名单放行非前台、拦截未知 blocker 且审批期间不静默升权", async () => {
+    const { service, approvalService, port } = await createHarness();
+    await service.updateSettings({ enabled: true });
+
+    // 1. 审批期间从 allowActivate=false 改为 true，不得静默升权
+    const gFg = await addDefaultGrant(service, { allowActivate: false });
+    vi.mocked(port.preflight).mockResolvedValueOnce(
+      makePreflight({
+        isForeground: false,
+        operable: false,
+        blockers: [DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_NOT_FOREGROUND],
+      }),
+    );
+    const noEscalate = await service.executeAction({
+      grantId: gFg.id,
+      action: { kind: "submit_key", key: "enter" },
+      onApprovalRequested: (req) => {
+        void (async () => {
+          await service.updateGrant(
+            gFg.id,
+            { allowActivate: true },
+            { confirm: true },
+          );
+          await approvalService.respond(req.id, true, { origin: "web" });
+        })();
+      },
+    });
+    expect(noEscalate.status).toBe("blocked_reverify_failed");
+    expect(noEscalate.focusPolicy).toBe("require_foreground");
+    expect(port.pressKey).not.toHaveBeenCalled();
+
+    // 2. allowActivate=true 自身发起 T3：允许后台非前台（及后台遮挡提示）执行
+    vi.mocked(port.preflight).mockResolvedValueOnce(
+      makePreflight({
+        isForeground: false,
+        occluded: true,
+        operable: false,
+        blockers: [
+          DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_NOT_FOREGROUND,
+          DESKTOP_OPERATOR_PORT_ERROR_CODES.TARGET_OCCLUDED,
+        ],
+      }),
+    );
+    const allowedBg = await service.executeAction({
+      grantId: gFg.id,
+      action: { kind: "submit_key", key: "ctrl+enter" },
+      onApprovalRequested: (req) => {
+        void approvalService.respond(req.id, true, { origin: "web" });
+      },
+    });
+    expect(allowedBg.status).toBe("completed");
+    expect(port.pressKey).toHaveBeenCalledWith(
+      TARGET,
+      expect.objectContaining({
+        key: "ctrl+enter",
+        focusPolicy: "allow_activate",
+      }),
+    );
+
+    // 3. allowActivate=true 拦截白名单之外的 blocker（如 ACCESS_DENIED）
+    vi.mocked(port.preflight).mockResolvedValueOnce(
+      makePreflight({
+        isForeground: false,
+        operable: false,
+        blockers: [DESKTOP_OPERATOR_PORT_ERROR_CODES.ACCESS_DENIED],
+      }),
+    );
+    const blockedUnknown = await service.executeAction({
+      grantId: gFg.id,
+      action: { kind: "submit_key", key: "enter" },
+      onApprovalRequested: (req) => {
+        void approvalService.respond(req.id, true, { origin: "web" });
+      },
+    });
+    expect(blockedUnknown.status).toBe("blocked_reverify_failed");
+    expect(blockedUnknown.errorCode).toBe(
+      DESKTOP_OPERATOR_PORT_ERROR_CODES.ACCESS_DENIED,
+    );
+  });
+
+  it("覆盖 scroll、hotkey、approval_expired 路径", async () => {
+    const { service, approvalService, port } = await createHarness();
+    await service.updateSettings({ enabled: true });
+    const grant = await addDefaultGrant(service);
+
+    const scrolled = await service.executeAction({
+      grantId: grant.id,
+      action: {
+        kind: "scroll",
+        point: { unit: "normalized", x: 0.5, y: 0.8 },
+        deltaY: -120,
+      },
+      confirm: true,
+    });
+    expect(scrolled.status).toBe("completed");
+    expect(port.scroll).toHaveBeenCalledTimes(1);
+
+    const hotkeyed = await service.executeAction({
+      grantId: grant.id,
+      action: { kind: "hotkey", key: "ctrl+a" },
+      onApprovalRequested: (req) => {
+        void approvalService.respond(req.id, true, { origin: "web" });
+      },
+    });
+    expect(hotkeyed.status).toBe("completed");
+    expect(port.pressKey).toHaveBeenCalledWith(
+      TARGET,
+      expect.objectContaining({ key: "ctrl+a" }),
+    );
+
+    const expired = await service.executeAction({
+      grantId: grant.id,
+      action: { kind: "hotkey", key: "tab" },
+      onApprovalRequested: (req) => {
+        void approvalService.expireRequest(req.id, "timeout");
+      },
+    });
+    expect(expired.status).toBe("approval_expired");
+    expect(expired.approvalStatus).toBe("expired");
   });
 });

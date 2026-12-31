@@ -4,6 +4,7 @@
  * 控制面请求可能携带 API Key、token、会话正文和长文本。审计与日志只保留
  * 可追溯的最小信息：字段级替换 + 长度截断 + 已知密钥形态兜底。
  */
+import { redactSensitiveCredentials } from "../domain/sensitive-text.js";
 
 /** 被替换的敏感值占位。 */
 export const REDACTED_VALUE = "[REDACTED]";
@@ -57,7 +58,7 @@ const SECRET_PATTERNS: readonly {
   },
 ];
 
-/** 对任意文本做已知密钥形态替换。 */
+/** 对任意文本做已知密钥形态替换（保留 sk- / Bearer 既有脱敏格式，并兜底脱敏中文凭据与短口令）。 */
 export function redactControlText(text: string): string {
   let result = text;
 
@@ -65,7 +66,7 @@ export function redactControlText(text: string): string {
     result = result.replace(pattern, replacement);
   }
 
-  return result;
+  return redactSensitiveCredentials(result);
 }
 
 /** 截断文本并明确标注已经截断。 */
