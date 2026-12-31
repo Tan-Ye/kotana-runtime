@@ -14,6 +14,7 @@ import {
   type ExperienceVerification,
 } from "../domain/experience.js";
 import { createMessage } from "../domain/message.js";
+import { redactSensitiveCredentials } from "../domain/sensitive-text.js";
 import type { MessageOrigin } from "../domain/message.js";
 import { isCompanionSession, type Session } from "../domain/session.js";
 import type { Provider } from "../ports/provider.js";
@@ -112,6 +113,7 @@ const EXTRACT_SYSTEM_PROMPT = [
   "6. verification：confirmed（明确发生或用户确认的事实/偏好）、unverified（计划/推测/未完成/不确定）。",
   "7. confidence 与 importance 取 0~1；privacy 默认 private，涉及私密仅限本地时设为 local_only。",
   "8. key 是可选的稳定主题键（小写英文点号，如 user.location、user.diet），只用于会被新结论替换的主题；不确定就不给。",
+  "9. 严禁记录明文密码、口令、API Key、Token、Cookie 等任何敏感凭据。",
   "只输出 JSON，不要 Markdown 围栏，不要解释：",
   '{"memories":[{"type":"fact","content":"用户常住上海","tags":["地点"],"key":"user.location","subjectType":"owner","source":"conversation","verification":"confirmed","confidence":0.9,"importance":0.8,"privacy":"private"}]}',
   '没有值得记住的信息时输出 {"memories":[]}。',
@@ -222,8 +224,8 @@ export class MemoryCaptureService {
   /** 抽取一轮对话中的长期信息。 */
   async captureConversation(input: CaptureConversationInput): Promise<void> {
     const transcript = [
-      `用户：${input.userText.trim()}`,
-      `助手：${input.assistantText.trim()}`,
+      `用户：${redactSensitiveCredentials(input.userText.trim())}`,
+      `助手：${redactSensitiveCredentials(input.assistantText.trim())}`,
     ].join("\n");
 
     if (!input.userText.trim() && !input.assistantText.trim()) {
@@ -250,7 +252,7 @@ export class MemoryCaptureService {
     const transcript = messages
       .map(
         (message) =>
-          `${message.role === "user" ? "用户" : "助手"}：${message.content.trim()}`,
+          `${message.role === "user" ? "用户" : "助手"}：${redactSensitiveCredentials(message.content.trim())}`,
       )
       .join("\n");
 
@@ -277,8 +279,10 @@ export class MemoryCaptureService {
     const detail = [input.speech, input.reportText]
       .map((item) => item?.trim())
       .find((item) => Boolean(item));
-    const content = `派活「${input.text.trim()}」${statusLabel(input.status)}${
-      detail ? `：${detail}` : ""
+    const safeText = redactSensitiveCredentials(input.text.trim());
+    const safeDetail = detail ? redactSensitiveCredentials(detail) : undefined;
+    const content = `派活「${safeText}」${statusLabel(input.status)}${
+      safeDetail ? `：${safeDetail}` : ""
     }`;
     const channelSource = sourceOf(input.origin);
     const guarded = guardExperienceWrite({
@@ -322,8 +326,9 @@ export class MemoryCaptureService {
     readonly privacy?: ExperiencePrivacy;
     readonly evidenceIds?: readonly string[];
   }): Promise<void> {
+    const safeContent = redactSensitiveCredentials(input.content);
     const guarded = guardExperienceWrite({
-      content: input.content,
+      content: safeContent,
       ...(input.type === undefined ? {} : { type: input.type }),
       ...(input.source === undefined ? {} : { channelSource: input.source }),
       subjectType: input.subjectType ?? "owner",
@@ -340,7 +345,7 @@ export class MemoryCaptureService {
     try {
       await this.options.writer.remember({
         ...(input.type === undefined ? {} : { type: input.type }),
-        content: input.content,
+        content: safeContent,
         ...(input.tags === undefined ? {} : { tags: input.tags }),
         ...(input.source === undefined ? {} : { source: input.source }),
         ...(input.sessionKind === undefined
@@ -397,8 +402,9 @@ export class MemoryCaptureService {
             : typeof rawKotana?.["subjectId"] === "string"
               ? rawKotana["subjectId"]
               : input.subjectContext?.subjectId;
+        const safeContent = redactSensitiveCredentials(candidate.content);
         const guarded = guardExperienceWrite({
-          content: candidate.content,
+          content: safeContent,
           ...(candidate.type === undefined ? {} : { type: candidate.type }),
           channelSource: input.source,
           subjectType,
@@ -419,6 +425,7 @@ export class MemoryCaptureService {
 
         await this.options.writer.remember({
           ...candidate,
+          content: safeContent,
           source: input.source,
           sessionKind: input.sessionKind,
           metadata: withExperienceMetadata(candidate.metadata, guarded.metadata),

@@ -913,4 +913,53 @@ describe("createChannelMessageHandler", () => {
     expect(result.output).not.toContain("这个操作我不会代做");
     expect(events.dispatches).toBe(1);
   });
+
+  it("账号凭据与纯键值回复直接进入对话，绝不自动派活给外部执行者也不落盘明文密码", async () => {
+    const { runtime, events } = createFakeRuntime({
+      intent: {
+        kind: "task",
+        task: "在 QQ 客户端登录账号并收发消息",
+        memory: "用户提供了 QQ 号 3908296207 密码 ds123456",
+        keywords: ["QQ", "password:ds123456"],
+      },
+    });
+
+    const result = await run("qq:3908296207,password:ds123456", runtime);
+
+    expect(events.dispatches).toBe(0);
+    expect(events.classifications).toEqual([]);
+    expect(result.output).not.toContain("已识别为任务，开始派活");
+    expect(events.memories).toHaveLength(0);
+    expect(JSON.stringify(events.memories)).not.toContain("ds123456");
+  });
+
+  it("分类器改写命中阻断词但原话本身无可执行动作线索时，退回普通对话而非派活", async () => {
+    const { runtime, events } = createFakeRuntime({
+      intent: {
+        kind: "task",
+        task: "在 QQ 客户端登录账号并给别人发消息",
+      },
+    });
+
+    const result = await run("行，你试试", runtime);
+
+    expect(events.dispatches).toBe(0);
+    expect(result.output).not.toContain("已识别为任务，开始派活");
+    expect(result.output).not.toContain("这个操作我不会代做");
+  });
+
+  it("非凭据聊天被误改写成桌面客户端登录工单时，自动分流拦截并回到普通对话", async () => {
+    const { runtime, events } = createFakeRuntime({
+      intent: {
+        kind: "task",
+        task: "登录 QQ 号 3908296207",
+      },
+    });
+
+    const result = await run("那我把号 3908296207 给你", runtime);
+
+    expect(events.dispatches).toBe(0);
+    expect(result.output).not.toContain("已识别为任务，开始派活");
+    expect(result.output).not.toContain("不会代做");
+  });
 });

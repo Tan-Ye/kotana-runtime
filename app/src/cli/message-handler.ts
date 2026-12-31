@@ -7,7 +7,10 @@ import type { ActionableError } from "../domain/actionable-error.js";
 import { formatBlockedActionNotice } from "../domain/risk-policy.js";
 import { ExecutionPausedError } from "../domain/execution-control.js";
 import type { ApprovalService } from "../application/approval-service.js";
-import { formatCapabilityTable } from "../message/capability-routing.js";
+import {
+  detectDesktopCapability,
+  formatCapabilityTable,
+} from "../message/capability-routing.js";
 import type { ChannelMessageContext } from "../application/channel-router.js";
 import type { MessageOrigin } from "../domain/message.js";
 import { isCompanionSession } from "../domain/session.js";
@@ -16,8 +19,14 @@ import type { DispatchRunOutcome } from "../application/dispatch-service.js";
 import type { DispatchRecord } from "../ports/dispatch-record-store.js";
 import {
   detectExplicitTaskIntent,
+  hasActionableTaskCue,
+  isNonDispatchableChatInput,
   type MessageIntent,
 } from "../message/message-intent.js";
+import {
+  containsCredentialOrSecret,
+  redactSensitiveCredentials,
+} from "../domain/sensitive-text.js";
 import { isDirectChatWebResearchIntent } from "../domain/chat-web-research.js";
 import type { RuntimeComponents } from "../runtime/create-runtime.js";
 import {
@@ -493,29 +502,7 @@ async function dispatchMessage(
       line,
       recentMessages,
     );
-    const result = await consumeRuntimeStream(
-      runtime.runtimeService.runStream({
-        ...(sessionId ? { sessionId } : {}),
-        content: line,
-        ...(options.origin ? { origin: options.origin } : {}),
-        ...(options.personId ? { personId: options.personId } : {}),
-        liveObservations: [observation],
-      }),
-      (delta) => {
-        write(delta);
-        options.onTextDelta?.(delta);
-      },
-    );
-
-    for (const commandResult of result.commandResults) {
-      write(
-        `已执行 ${commandResult.kind}：${commandResult.status}${
-          commandResult.error ? `，原因：${commandResult.error.message}` : ""
-        }\n`,
-      );
-    }
-
-    return result.session.id;
+    return runChatTurn(options, line, sessionId, [observation]);
   }
 
   // 纯只读网页阅读或实时查资料请求直接进入对话层（由 RuntimeService 触发查资料与防护），
@@ -525,28 +512,12 @@ async function dispatchMessage(
     runtime.webExplorerService !== undefined &&
     isDirectChatWebResearchIntent(line)
   ) {
-    const result = await consumeRuntimeStream(
-      runtime.runtimeService.runStream({
-        ...(sessionId ? { sessionId } : {}),
-        content: line,
-        ...(options.origin ? { origin: options.origin } : {}),
-        ...(options.personId ? { personId: options.personId } : {}),
-      }),
-      (delta) => {
-        write(delta);
-        options.onTextDelta?.(delta);
-      },
-    );
+    return runChatTurn(options, line, sessionId);
+  }
 
-    for (const commandResult of result.commandResults) {
-      write(
-        `已执行 ${commandResult.kind}：${commandResult.status}${
-          commandResult.error ? `，原因：${commandResult.error.message}` : ""
-        }\n`,
-      );
-    }
-
-    return result.session.id;
+  // 明显属于纯数据/账号凭据/简短附和的输入直接进入对话，不自动派活也不写入未脱敏记忆。
+  if (isNonDispatchableChatInput(line)) {
+    return runChatTurn(options, line, sessionId);
   }
 
   // 普通输入先交给模型判断用途：任务直接走派活，聊天继续由 Runtime 回复。
@@ -562,19 +533,40 @@ async function dispatchMessage(
     await rememberIntent(runtime, intent, sessionId, write, options.origin);
   }
 
-  if (intent.kind === "task") {
+  if (
+    intent.kind === "task" &&
+    !containsCredentialOrSecret(line) &&
+    !containsCredentialOrSecret(intent.task)
+  ) {
     const rewritten = intent.task.trim() || line;
     let taskText = rewritten;
     const rewrittenPlan = planDispatch(rewritten);
     if (rewrittenPlan.kind === "blocked") {
       // 分类器改写可能把只读查询或上下文回复改写成命中阻断词的文本；
-      // 先复核原话，原话未阻断则用原话，避免误拦也避免先喊「开始派活」再喊「不会代做」。
+      // 先复核原话：原话也阻断则直接输出阻断文案；
+      // 原话未阻断时，仅当原话自身有明确动手请求才退回原话派活，否则转回对话。
       const originalPlan = rewritten !== line ? planDispatch(line) : rewrittenPlan;
       if (originalPlan.kind === "blocked") {
         write(`${formatBlockedActionNotice(originalPlan.decision)}\n`);
         return sessionId;
       }
+      if (!hasActionableTaskCue(line)) {
+        return runChatTurn(options, line, sessionId);
+      }
       taskText = line;
+    }
+
+    const finalPlan = taskText === rewritten ? rewrittenPlan : planDispatch(taskText);
+    if (finalPlan.kind === "agent-job") {
+      // 自动分流兜底防线：
+      // 1) 若误改写成桌面客户端登录/界面操作工单且原话并非强界面动作祈使句，回到对话说明能力边界；
+      // 2) 若最终任务文本本身都不含任何可执行动作线索，回到对话。
+      const isDesktopMisrewrite =
+        detectDesktopCapability(taskText) === "desktop.gui" &&
+        !EXPLICIT_DESKTOP_ACTION_PREFIX.test(line);
+      if (isDesktopMisrewrite || !hasActionableTaskCue(taskText)) {
+        return runChatTurn(options, line, sessionId);
+      }
     }
 
     write("已识别为任务，开始派活。\n");
@@ -590,12 +582,28 @@ async function dispatchMessage(
     );
   }
 
+  return runChatTurn(options, line, sessionId);
+}
+
+/** 明确的桌面界面动作祈使句开头（用于区分主动界面请求与聊天上下文误改写）。 */
+const EXPLICIT_DESKTOP_ACTION_PREFIX =
+  /^(?:请|帮我|麻烦|给我)?\s*(?:点击|点一下|按下|输入|填入|勾选|截图|拖动|滚动|切换窗口)/u;
+
+/** 执行一轮普通流式对话并输出命令执行结果。 */
+async function runChatTurn(
+  options: HandleMessageOptions,
+  content: string,
+  sessionId: string | undefined,
+  liveObservations?: readonly string[],
+): Promise<string> {
+  const { runtime, write } = options;
   const result = await consumeRuntimeStream(
     runtime.runtimeService.runStream({
       ...(sessionId ? { sessionId } : {}),
-      content: line,
+      content,
       ...(options.origin ? { origin: options.origin } : {}),
       ...(options.personId ? { personId: options.personId } : {}),
+      ...(liveObservations ? { liveObservations } : {}),
     }),
     (delta) => {
       write(delta);
@@ -780,9 +788,13 @@ async function rememberIntent(
   write: (text: string) => void,
   origin?: MessageOrigin,
 ): Promise<void> {
-  const content =
+  const safeKeywords = intent.keywords.filter(
+    (keyword) => !containsCredentialOrSecret(keyword),
+  );
+  const rawContent =
     intent.memory.trim() ||
-    (intent.keywords.length > 0 ? `用户提到：${intent.keywords.join("、")}` : "");
+    (safeKeywords.length > 0 ? `用户提到：${safeKeywords.join("、")}` : "");
+  const content = redactSensitiveCredentials(rawContent);
 
   if (!content) {
     return;
@@ -800,7 +812,7 @@ async function rememberIntent(
       await runtime.memoryCapture.rememberExplicit({
         type: intent.memoryType,
         content,
-        ...(intent.keywords.length > 0 ? { tags: intent.keywords } : {}),
+        ...(safeKeywords.length > 0 ? { tags: safeKeywords } : {}),
         ...(origin === undefined ? {} : { source: origin }),
         sessionKind,
       });
@@ -809,7 +821,7 @@ async function rememberIntent(
       await runtime.memoryService.create({
         type: intent.memoryType,
         content,
-        ...(intent.keywords.length > 0 ? { tags: intent.keywords } : {}),
+        ...(safeKeywords.length > 0 ? { tags: safeKeywords } : {}),
         metadata: {
           source: "message-intent",
           ...(sessionId === undefined ? {} : { sessionId }),

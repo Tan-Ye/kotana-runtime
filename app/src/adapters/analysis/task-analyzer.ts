@@ -19,6 +19,8 @@ export interface TaskAnalysis {
   readonly taskType: TaskTypeInfo;
   readonly complexity: TaskComplexity;
   readonly suggestedRole: string;
+  /** 是否包含明确的动作或交付目标；旧版工具输出缺失时为 undefined。 */
+  readonly actionable?: boolean;
   readonly skills: readonly string[];
   readonly keywords: readonly string[];
   readonly risks: readonly string[];
@@ -147,6 +149,10 @@ export function parseTaskAnalysis(text: string): TaskAnalysis {
   const taskType = parsed["taskType"];
   const complexity = parsed["complexity"];
   const suggestedRole = parsed["suggestedRole"];
+  const rawActionable = parsed["actionable"];
+  if (rawActionable !== undefined && typeof rawActionable !== "boolean") {
+    throw new Error("task-analyzer 输出格式无效：actionable 必须是布尔值");
+  }
 
   if (
     typeof analyzedAt !== "string" ||
@@ -167,6 +173,7 @@ export function parseTaskAnalysis(text: string): TaskAnalysis {
     taskType: { id: taskType["id"], name: taskType["name"] },
     complexity,
     suggestedRole,
+    ...(rawActionable === undefined ? {} : { actionable: rawActionable }),
     skills: readStringArray(parsed, "skills"),
     keywords: readStringArray(parsed, "keywords"),
     risks: readStringArray(parsed, "risks"),

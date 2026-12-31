@@ -27,6 +27,18 @@ describe("detectDesktopCapability", () => {
     expect(detectDesktopCapability("给李四发一条微信")).toBe("im.send");
   });
 
+  it("识别桌面客户端登录请求为 desktop.gui，但不误伤开发任务", () => {
+    expect(detectDesktopCapability("登录 QQ 号 3908296207")).toBe("desktop.gui");
+    expect(detectDesktopCapability("登录微信客户端")).toBe("desktop.gui");
+    expect(detectDesktopCapability("QQ 客户端登录一下")).toBe("desktop.gui");
+    expect(detectDesktopCapability("修复登录页")).toBeUndefined();
+    expect(
+      inferCapability("修复登录页", {
+        taskType: { id: "coding", name: "编码实现" },
+      }).capability,
+    ).toBe("code.dev");
+  });
+
   it("识别界面点击、输入与窗口操作", () => {
     expect(detectDesktopCapability("点击保存按钮")).toBe("desktop.gui");
     expect(detectDesktopCapability("在输入框里填入订单号")).toBe("desktop.gui");

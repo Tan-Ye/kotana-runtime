@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { MemoryService, MemoryWriter, type Memory } from "persistent-memory";
+import {
+  MemoryService,
+  MemoryWriter,
+  type Memory,
+  type MemoryCandidate,
+} from "persistent-memory";
 import {
   MemoryCaptureService,
   ModelMemoryExtractor,
@@ -247,5 +252,58 @@ describe("ModelMemoryExtractor", () => {
     expect(parseMemoryCandidates("没有值得记住的信息")).toEqual([]);
     expect(() => parseMemoryCandidates("{}")).toThrow("缺少 memories 数组");
     expect(parseMemoryCandidates('{"memories":[]}')).toEqual([]);
+  });
+});
+
+describe("MemoryCaptureService 凭据脱敏", () => {
+  it("captureDispatch / rememberExplicit / captureConversation 不落盘明文密码", async () => {
+    const remembered: MemoryCandidate[] = [];
+    const transcripts: string[] = [];
+    const capture = new MemoryCaptureService({
+      extractor: {
+        extract: async (req) => {
+          transcripts.push(req.transcript);
+          return [
+            {
+              type: "instruction",
+              content: "用户提供密码：ds123456 要求登录",
+            },
+          ];
+        },
+      },
+      writer: {
+        remember: async (candidate: MemoryCandidate) => {
+          remembered.push(candidate);
+          return { action: "created", memory: {} as never };
+        },
+      } as never,
+    });
+
+    await capture.captureDispatch({
+      id: "dispatch-1",
+      text: "qq:3908296207,password:ds123456",
+      status: "failed",
+      speech: "失败了，密码是 ds123456",
+      origin: "web",
+    });
+    await capture.rememberExplicit({
+      type: "instruction",
+      content: "qq:3908296207,password:ds123456",
+      source: "web",
+    });
+    await capture.captureConversation({
+      session: createSession(),
+      userText: "qq:3908296207,password:ds123456",
+      assistantText: "收到，我不会把明文密码记下来",
+      origin: "web",
+    });
+
+    expect(transcripts[0]).not.toContain("ds123456");
+    expect(transcripts[0]).toContain("[已脱敏]");
+    expect(remembered).toHaveLength(3);
+    for (const item of remembered) {
+      expect(item.content).not.toContain("ds123456");
+      expect(item.content).toContain("[已脱敏]");
+    }
   });
 });

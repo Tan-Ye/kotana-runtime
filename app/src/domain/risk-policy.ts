@@ -8,6 +8,8 @@
  * CLI、QQ 与主界面共用同一份判定与文案；模型没有重新判定或批准的入口。
  */
 
+import { containsCredentialOrSecret } from "./sensitive-text.js";
+
 /** 不允许 Kotana 代做的动作类别。 */
 export type BlockedActionCategory =
   | "delete"
@@ -285,6 +287,11 @@ export function shouldInvokeModelRiskClassifier(text: string): boolean {
   const normalized = text.trim();
 
   if (normalized === "") {
+    return false;
+  }
+
+  // 含明文凭据/密钥的输入不再外发给模型风险分类器（词表阻断已在此之前执行）。
+  if (containsCredentialOrSecret(normalized)) {
     return false;
   }
 

@@ -62,4 +62,20 @@ describe("TaskAnalyzer", () => {
       parseTaskAnalysis(JSON.stringify({ ...payload(), skills: ["前端", 1] })),
     ).toThrow("skills 必须是字符串数组");
   });
+
+  it("兼容解析可选布尔字段 actionable 并拒绝非布尔值", () => {
+    const parsedTrue = parseTaskAnalysis(
+      JSON.stringify({ ...payload(), actionable: true }),
+    );
+    expect(parsedTrue.actionable).toBe(true);
+
+    const parsedFalse = parseTaskAnalysis(
+      JSON.stringify({ ...payload(), actionable: false }),
+    );
+    expect(parsedFalse.actionable).toBe(false);
+
+    expect(() =>
+      parseTaskAnalysis(JSON.stringify({ ...payload(), actionable: "yes" })),
+    ).toThrow("actionable 必须是布尔值");
+  });
 });

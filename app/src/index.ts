@@ -691,6 +691,10 @@ export {
   type ChatWebResearchOutcome,
   type ChatWebResearchServiceOptions,
 } from "./application/chat-web-research-service.js";
+export {
+  containsCredentialOrSecret,
+  redactSensitiveCredentials,
+} from "./domain/sensitive-text.js";
 
 
 

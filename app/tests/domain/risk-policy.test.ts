@@ -175,4 +175,13 @@ describe("formatBlockedActionNotice", () => {
     expect(text).not.toContain("白名单");
     expect(text).not.toContain("授权");
   });
+
+  it("纯凭据输入不再调用模型风险分类器，但含高风险词仍被词表直接阻断", () => {
+    expect(
+      shouldInvokeModelRiskClassifier("qq:3908296207,password:ds123456"),
+    ).toBe(false);
+    expect(assessBlockedAction("删除文件 password:123")?.category).toBe(
+      "delete",
+    );
+  });
 });
