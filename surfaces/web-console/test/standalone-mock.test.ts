@@ -287,3 +287,80 @@ test("独立检视桩走通 web.status 与 life.settings.update 自主网页订�
     }),
   );
 });
+
+test("离线桩支持桌面感知 10 个 desktop.* 接口并遵循 confirm/privacy/外发开关边界", async () => {
+  const responder = createStandaloneMockResponder("D:/kotana-test-desktop");
+  const invoke = createStandaloneMockInvoke(responder);
+  const transport = new TauriReadOnlyTransport({ invoke });
+  const store = new KotanaStore(transport as never);
+
+  const initial = await store.getDesktop();
+  assert.equal(initial.settings.visionOutboundEnabled, false);
+  assert.equal(initial.settings.visionMaxTokens, 4096);
+  assert.equal(initial.bindings.length, 0);
+
+  const winList = await store.listDesktopWindows({ processName: "QQ" });
+  assert.equal(winList.total, 2);
+  const target = {
+    hwnd: winList.windows[0]!.hwnd,
+    pid: winList.windows[0]!.pid,
+    processStartTime: winList.windows[0]!.processStartTime,
+  };
+
+  // 未传 confirm=true 必须拒绝
+  await assert.rejects(
+    store.addDesktopBinding({
+      label: "测试小号",
+      target,
+      confirm: false as unknown as true,
+    }),
+  );
+
+  const binding = await store.addDesktopBinding({
+    label: "测试小号",
+    target,
+    crop: { unit: "normalized", x: 0.33, y: 0, width: 0.67, height: 1 },
+    privacy: "local_only",
+    confirm: true,
+  });
+
+  // 重复三元组必须拒绝
+  await assert.rejects(
+    store.addDesktopBinding({
+      label: "重复绑定",
+      target,
+      confirm: true,
+    }),
+  );
+
+  // local_only 跳过云端外发
+  const localRec = await store.observeDesktopBinding(binding.id);
+  assert.equal(localRec.status, "local_only_skipped");
+  assert.equal(localRec.usedCloudApi, false);
+
+  // 切为 private 但总开关关闭仍不外发
+  await store.updateDesktopSettings({ visionOutboundEnabled: false });
+  await store.updateDesktopBinding(binding.id, { privacy: "private" });
+  const offRec = await store.observeDesktopBinding(binding.id);
+  assert.equal(offRec.status, "vision_disabled");
+  assert.equal(offRec.usedCloudApi, false);
+
+  // 开启总开关后返回结构化 chat_transcript 提取
+  await store.updateDesktopSettings({ visionOutboundEnabled: true });
+  const observed = await store.observeDesktopBinding(binding.id);
+  assert.equal(observed.status, "observed");
+  assert.equal(observed.usedCloudApi, true);
+  assert.equal(observed.visionAnalysis?.messages.length, 2);
+
+  const obsList = await store.listDesktopObservations({ bindingId: binding.id });
+  assert.equal(obsList.length, 3);
+
+  const uia = await store.inspectDesktopUia(binding.id);
+  assert.equal(uia.nodeCount, 2);
+
+  const audits = await store.listDesktopAudits();
+  assert.ok(audits.length >= 2);
+
+  const removed = await store.removeDesktopBinding(binding.id);
+  assert.deepEqual(removed, { removed: true });
+});

@@ -14,6 +14,18 @@ import type {
   MultimodalBodySettingsView,
   MultimodalBodySnapshotView,
   UpdateMultimodalBodySettingsInputView,
+  BindDesktopWindowInputView,
+  DesktopAuditRecordView,
+  DesktopBindingView,
+  DesktopListWindowsFilterView,
+  DesktopListWindowsResultView,
+  DesktopObservationRecordView,
+  DesktopObserveInputView,
+  DesktopObserverSettingsView,
+  DesktopObserverSnapshotView,
+  DesktopUiaTreeResultView,
+  UpdateDesktopBindingPatchView,
+  UpdateDesktopObserverSettingsInputView,
   CreatePersonInputView,
   CreatePersonResultView,
   ExternalChannel,
@@ -219,6 +231,16 @@ export interface ReadOnlyRuntimeTransport {
   addBodyRoot(input: AddBodyRootInputView): Promise<BodyAuthorizedRootView>;
   removeBodyRoot(rootId: string): Promise<{ readonly removed: boolean }>;
   executeBodyAction(action: Readonly<Record<string, unknown>>, confirm: boolean): Promise<BodyActionReceiptView>;
+  getDesktop(): Promise<DesktopObserverSnapshotView>;
+  listDesktopWindows(filter?: DesktopListWindowsFilterView): Promise<DesktopListWindowsResultView>;
+  listDesktopObservations(options?: { readonly bindingId?: string; readonly limit?: number }): Promise<readonly DesktopObservationRecordView[]>;
+  listDesktopAudits(limit?: number): Promise<readonly DesktopAuditRecordView[]>;
+  updateDesktopSettings(patch: UpdateDesktopObserverSettingsInputView): Promise<DesktopObserverSettingsView>;
+  addDesktopBinding(input: BindDesktopWindowInputView): Promise<DesktopBindingView>;
+  updateDesktopBinding(bindingId: string, patch: UpdateDesktopBindingPatchView): Promise<DesktopBindingView>;
+  removeDesktopBinding(bindingId: string): Promise<{ readonly removed: boolean }>;
+  observeDesktopBinding(bindingId: string, options?: DesktopObserveInputView): Promise<DesktopObservationRecordView>;
+  inspectDesktopUia(bindingId: string, options?: { readonly maxDepth?: number; readonly maxNodes?: number; readonly includeOffscreen?: boolean }): Promise<DesktopUiaTreeResultView>;
   /** 读取人格。 */
   getPersona(): Promise<Persona>;
   /** 修改人格并立即持久化。 */
@@ -620,6 +642,46 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
 
   executeBodyAction(action: Readonly<Record<string, unknown>>, confirm: boolean): Promise<BodyActionReceiptView> {
     return this.request("body.action.execute", { action, confirm });
+  }
+
+  getDesktop(): Promise<DesktopObserverSnapshotView> {
+    return this.request("desktop.get", null);
+  }
+
+  listDesktopWindows(filter?: DesktopListWindowsFilterView): Promise<DesktopListWindowsResultView> {
+    return this.request("desktop.windows.list", filter ?? {});
+  }
+
+  listDesktopObservations(options?: { readonly bindingId?: string; readonly limit?: number }): Promise<readonly DesktopObservationRecordView[]> {
+    return this.request("desktop.observations.list", options ?? {});
+  }
+
+  listDesktopAudits(limit?: number): Promise<readonly DesktopAuditRecordView[]> {
+    return this.request("desktop.audit.list", limit === undefined ? {} : { limit });
+  }
+
+  updateDesktopSettings(patch: UpdateDesktopObserverSettingsInputView): Promise<DesktopObserverSettingsView> {
+    return this.request("desktop.settings.update", patch);
+  }
+
+  addDesktopBinding(input: BindDesktopWindowInputView): Promise<DesktopBindingView> {
+    return this.request("desktop.binding.add", input);
+  }
+
+  updateDesktopBinding(bindingId: string, patch: UpdateDesktopBindingPatchView): Promise<DesktopBindingView> {
+    return this.request("desktop.binding.update", { bindingId, ...patch });
+  }
+
+  removeDesktopBinding(bindingId: string): Promise<{ readonly removed: boolean }> {
+    return this.request("desktop.binding.remove", { bindingId });
+  }
+
+  observeDesktopBinding(bindingId: string, options?: DesktopObserveInputView): Promise<DesktopObservationRecordView> {
+    return this.request("desktop.observe", { bindingId, ...(options ?? {}) });
+  }
+
+  inspectDesktopUia(bindingId: string, options?: { readonly maxDepth?: number; readonly maxNodes?: number; readonly includeOffscreen?: boolean }): Promise<DesktopUiaTreeResultView> {
+    return this.request("desktop.uia.inspect", { bindingId, ...(options ?? {}) });
   }
 
   getWebStatus(): Promise<WebExplorerStatusView> {

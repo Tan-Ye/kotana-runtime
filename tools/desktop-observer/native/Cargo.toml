@@ -1,0 +1,40 @@
+[package]
+name = "desktop-observer-helper"
+version = "0.1.0"
+description = "desktop-observer 只读 Windows 桌面感知原生辅助程序（Win32 PrintWindow / WinRT OCR / 只读 UIA / 帧差异检测）"
+license = "MIT"
+edition = "2021"
+rust-version = "1.77"
+
+[[bin]]
+name = "desktop-observer-helper"
+path = "src/main.rs"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+windows = { version = "0.61", features = [
+  "Foundation",
+  "Foundation_Collections",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_Storage_Xps",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Threading",
+  "Win32_UI_Accessibility",
+  "Win32_UI_HiDpi",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+lto = "thin"
+strip = true
+opt-level = 3

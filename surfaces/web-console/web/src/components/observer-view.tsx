@@ -39,6 +39,10 @@ import {
   WebExploreTab,
   type ObserverWebActions,
 } from "@/components/observer-web-panel";
+import {
+  DesktopObserverTab,
+  type ObserverDesktopActions,
+} from "@/components/observer-desktop-panel";
 import { formatDateTime, formatShortDateTime } from "@/lib/format";
 import {
   ATTENTION_LABELS,
@@ -106,7 +110,8 @@ export interface ObserverActions
   extends ObserverRelationsActions,
     ObserverEnvironmentActions,
     ObserverMultimodalActions,
-    ObserverWebActions {
+    ObserverWebActions,
+    ObserverDesktopActions {
   readonly getLife: () => Promise<LifeSnapshotView>;
   readonly updateLifeSettings: (
     patch: UpdateLifeSettingsInput,
@@ -467,6 +472,14 @@ export function ObserverView({
           setNotice={setNotice}
           actions={actions}
           onReload={() => loadAll(true)}
+        />
+      ) : tab === "desktop" ? (
+        <DesktopObserverTab
+          busy={busy}
+          setBusy={setBusy}
+          setError={setError}
+          setNotice={setNotice}
+          actions={actions}
         />
       ) : (
         <GrowthTab

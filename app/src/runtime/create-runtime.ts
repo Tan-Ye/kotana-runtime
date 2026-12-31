@@ -10,6 +10,9 @@ import { SoftwareScanner } from "../adapters/software/software-scanner.js";
 import { HostActionsToolExecutor } from "../adapters/host/host-actions-executor.js";
 import { WebExplorerAdapter } from "../adapters/web/web-explorer-adapter.js";
 import { WebExplorerService } from "../application/web-explorer-service.js";
+import { DesktopObserverAdapter } from "../adapters/desktop/desktop-observer-adapter.js";
+import { FileDesktopObserverStore } from "../adapters/persistence/file-desktop-observer-store.js";
+import { DesktopObserverService } from "../application/desktop-observer-service.js";
 import { ChatWebResearchService } from "../application/chat-web-research-service.js";
 import { RiskAssessmentService } from "../application/risk-assessment-service.js";
 import { ModelRiskClassifier } from "../message/risk-classifier.js";
@@ -186,6 +189,8 @@ import type {
 } from "../ports/individual-store.js";
 import type { EnvironmentStore } from "../ports/environment-store.js";
 import type { MultimodalStore } from "../ports/multimodal-store.js";
+import type { DesktopObserverPort } from "../ports/desktop-observer.js";
+import type { DesktopObserverStore } from "../ports/desktop-observer-store.js";
 import type { SpeechRecognizer, SpeechSynthesizer } from "../ports/speech.js";
 import type { RelationshipStore } from "../ports/relationship-store.js";
 import type { RuntimeStateStore } from "../ports/runtime-state-store.js";
@@ -280,6 +285,12 @@ export interface CreateRuntimeOptions {
   readonly speechSynthesizer?: SpeechSynthesizer;
   /** 多模态与受控空间服务；未提供时自动组装。 */
   readonly multimodalService?: MultimodalBodyService;
+  /** 只读桌面感知工具端口；未提供时通过 DesktopObserverAdapter 延迟加载。 */
+  readonly desktopObserverPort?: DesktopObserverPort;
+  /** 只读桌面感知存储；未提供时使用 `<dataDir>/desktop-observer/`。 */
+  readonly desktopObserverStore?: DesktopObserverStore;
+  /** 只读桌面感知服务；未提供时自动组装。 */
+  readonly desktopObserverService?: DesktopObserverService;
   /** 会话上下文窗口与摘要服务；未提供时使用默认窗口。 */
   readonly conversationContext?: ConversationContextService;
   /** 对话摘要器；未提供时用当前 Provider 生成。 */
@@ -405,6 +416,8 @@ export interface RuntimeComponents {
   readonly environmentService: EnvironmentAwarenessService;
   /** 多模态感知与受控电脑空间服务（Stage 5.5）。 */
   readonly multimodalService: MultimodalBodyService;
+  /** 只读桌面感知宿主服务（Route 2 Module 2）。 */
+  readonly desktopObserverService: DesktopObserverService;
   /** 会话滑动窗口与摘要。 */
   readonly conversationContext: ConversationContextService;
   /** 采集数据变成的对话上下文与记忆。 */
@@ -821,6 +834,45 @@ export function createRuntime(
     });
   multimodalServiceRef = multimodalService;
 
+  const desktopObserverPort =
+    options.desktopObserverPort ??
+    new DesktopObserverAdapter({
+      libPath: toolPaths.desktopObserverLib,
+      outputDir: toolPaths.desktopObserverCacheDir,
+      ...(toolPaths.desktopObserverHelperExe === undefined
+        ? {}
+        : { helperPath: toolPaths.desktopObserverHelperExe }),
+    });
+  const desktopObserverStore =
+    options.desktopObserverStore ??
+    new FileDesktopObserverStore({
+      dataDir: config.dataDir,
+      writeQueue: writeQueues.multimodal,
+    });
+  const desktopObserverService =
+    options.desktopObserverService ??
+    new DesktopObserverService({
+      port: desktopObserverPort,
+      store: desktopObserverStore,
+      cacheDir: toolPaths.desktopObserverCacheDir,
+      cognitionGateway,
+      executionControl: executionControlService,
+      ...(now ? { now } : {}),
+    });
+
+  // 急停与恢复联动桌面感知轮询（默认 pollingEnabled=false，恢复时不会凭空启动定时器）
+  executionControlService.registerStopHandler(async () => {
+    desktopObserverService.stopPolling();
+    return 0;
+  });
+  executionControlService.onChange((status) => {
+    if (status.paused) {
+      desktopObserverService.stopPolling();
+    } else {
+      void desktopObserverService.startPolling().catch(() => undefined);
+    }
+  });
+
   const execution = assembleSafetyAndExecution({
     dataDir: config.dataDir,
     writeQueues,
@@ -887,6 +939,7 @@ export function createRuntime(
     relationshipService: companion.relationshipService,
     environmentService: companion.environmentService,
     multimodalService,
+    desktopObserverService,
     conversationContext: companion.conversationContext,
     activityContext: companion.activityContext,
     proactiveService: companion.proactiveService,

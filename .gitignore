@@ -26,6 +26,7 @@ surfaces/kotana-pet/skins-upstream/
 surfaces/kotana-pet/target/
 launcher/target/
 launcher/.test-tmp/
+tools/desktop-observer/native/target/
 
 # 便携包输出
 dist-portable/

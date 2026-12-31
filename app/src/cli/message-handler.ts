@@ -99,6 +99,7 @@ export type MessageHandlerRuntime = Pick<
       | "environmentService"
       | "multimodalService"
       | "webExplorerService"
+      | "desktopObserverService"
     >
   >;
 
@@ -357,6 +358,11 @@ async function dispatchMessage(
     line.startsWith("/explore ")
   ) {
     await handleBrowseCommand(line, runtime, write, options.origin);
+    return sessionId;
+  }
+
+  if (line === "/desktop" || line.startsWith("/desktop ")) {
+    await handleDesktopCommand(line, runtime, write, options);
     return sessionId;
   }
 
@@ -2369,6 +2375,283 @@ async function handleBrowseCommand(
   }
 
   throw new Error("用法：/browse [status|inspect|read|links|feed|search]");
+}
+
+/**
+ * 处理 /desktop：只读强绑定桌面感知命令（严格禁止外部联系人会话调用）。
+ */
+async function handleDesktopCommand(
+  line: string,
+  runtime: MessageHandlerRuntime,
+  write: (text: string) => void,
+  options: HandleMessageOptions,
+): Promise<void> {
+  // 私号与外部联系人硬隔离：复用权威关系角色判定，放行绑定主人动态 personId，硬拒绝外部联系人
+  const isExternalBySession =
+    options.sessionId !== undefined &&
+    options.sessionId.startsWith("person-chat:");
+  const isExternalByRole =
+    runtime.relationshipService !== undefined
+      ? await isExternalContactPerson(runtime, options.personId)
+      : options.personId !== undefined && options.personId !== "owner";
+  if (isExternalBySession || isExternalByRole) {
+    write("权限拒绝：外部联系人会话不允许访问宿主机桌面感知能力。\n");
+    return;
+  }
+
+  const service = runtime.desktopObserverService;
+  if (!service) {
+    throw new Error("当前环境未接入只读桌面感知服务。");
+  }
+
+  const rest = line.slice("/desktop".length).trim();
+  const tokens = rest ? rest.split(/\s+/u).filter(Boolean) : [];
+  const sub = tokens[0] ?? "status";
+  const args = tokens.slice(1);
+
+  if (sub === "status") {
+    const snap = await service.getSnapshot();
+    const lines = [
+      `桌面感知状态：${snap.paused ? "已急停" : "就绪"} | 轮询：${snap.settings.pollingEnabled ? (snap.pollingActive ? "运行中" : "已启用未启动") : "关闭"}`,
+      `视觉外发：${snap.settings.visionOutboundEnabled ? "开启" : "关闭"} | OCR 粗筛：${snap.settings.ocrPreScreenEnabled ? "开启" : "关闭"}（${snap.settings.ocrLanguage}, ${snap.settings.ocrScaleFactor}x） | visionMaxTokens：${snap.settings.visionMaxTokens}`,
+      `已绑定窗口：${snap.bindings.length} 个 | 累计：截图 ${snap.counters.captures} / 无变化跳过 ${snap.counters.unchangedSkipped} / OCR 跳过 ${snap.counters.ocrSkipped} / 视觉调用 ${snap.counters.visionCalls} / 截断 ${snap.counters.visionTruncated}`,
+    ];
+    for (const b of snap.bindings) {
+      lines.push(
+        `  - ${b.id} | ${b.label} | ${b.processNameSnapshot} ${b.target.hwnd} pid=${b.target.pid} | 状态=${b.health} | 启用=${b.enabled ? "是" : "否"} | 隐私=${b.privacy}`,
+      );
+    }
+    write(`${lines.join("\n")}\n`);
+    return;
+  }
+
+  if (sub === "windows") {
+    const processName = args[0]?.trim() || undefined;
+    const res = await service.listWindows(
+      processName ? { processName } : undefined,
+    );
+    if (res.windows.length === 0) {
+      write("未匹配到可见顶层窗口。\n");
+      return;
+    }
+    const lines = [
+      `顶层窗口（共 ${res.total} 个，仅只读元信息，不截图）：`,
+      ...res.windows.map(
+        (w) =>
+          `  - ${w.hwnd} | pid=${w.pid} | start=${w.processStartTime} | ${w.processName} | ${w.state} | ${w.bounds.width}x${w.bounds.height} | ${w.title || "(无标题)"}`,
+      ),
+    ];
+    write(`${lines.join("\n")}\n`);
+    return;
+  }
+
+  if (sub === "bind") {
+    const label = args[0];
+    if (!label || label.startsWith("--")) {
+      throw new Error(
+        "用法：/desktop bind <标签> --hwnd <hex> --pid <int> --start <filetime> [--crop <x,y,w,h>] [--mode <chat|general>] [--local-only] --confirm",
+      );
+    }
+    let hwnd: string | undefined;
+    let pid: number | undefined;
+    let processStartTime: string | undefined;
+    let cropRaw: string | undefined;
+    let readingMode: "chat_transcript" | "general_screen" = "chat_transcript";
+    let privacy: "private" | "local_only" = "private";
+    let confirm = false;
+
+    for (let i = 1; i < args.length; i += 1) {
+      const token = args[i];
+      if (token === "--hwnd") {
+        hwnd = args[++i];
+      } else if (token === "--pid") {
+        pid = Number.parseInt(args[++i] ?? "", 10);
+      } else if (token === "--start") {
+        processStartTime = args[++i];
+      } else if (token === "--crop") {
+        cropRaw = args[++i];
+      } else if (token === "--mode") {
+        const modeVal = args[++i];
+        if (modeVal === "general" || modeVal === "general_screen") {
+          readingMode = "general_screen";
+        } else if (modeVal === "chat" || modeVal === "chat_transcript") {
+          readingMode = "chat_transcript";
+        } else {
+          throw new Error(
+            `无效的 --mode 参数：${modeVal ?? "(空)"}（可选：chat|chat_transcript|general|general_screen）`,
+          );
+        }
+      } else if (token === "--local-only") {
+        privacy = "local_only";
+      } else if (token === "--confirm") {
+        confirm = true;
+      } else {
+        throw new Error(`未知参数：${token}`);
+      }
+    }
+
+    if (!hwnd || !Number.isInteger(pid) || !pid || pid <= 0 || !processStartTime) {
+      throw new Error(
+        "必须完整提供 --hwnd、--pid 与 --start 三元组以防止多实例串号。",
+      );
+    }
+    let crop:
+      | {
+          readonly unit: "normalized";
+          readonly x: number;
+          readonly y: number;
+          readonly width: number;
+          readonly height: number;
+        }
+      | undefined;
+    if (cropRaw) {
+      const parts = cropRaw.split(",").map((s) => Number(s.trim()));
+      if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) {
+        throw new Error("--crop 必须是 4 个逗号分隔归一化数值 x,y,w,h");
+      }
+      crop = {
+        unit: "normalized",
+        x: parts[0] as number,
+        y: parts[1] as number,
+        width: parts[2] as number,
+        height: parts[3] as number,
+      };
+    }
+
+    const created = await service.bindWindow({
+      label,
+      target: { hwnd, pid, processStartTime },
+      ...(crop === undefined ? {} : { crop }),
+      readingMode,
+      privacy,
+      confirm,
+    });
+    write(
+      `已绑定桌面窗口：${created.id}（${created.label} | ${created.processNameSnapshot} ${created.target.hwnd} pid=${created.target.pid}）\n`,
+    );
+    return;
+  }
+
+  if (sub === "unbind") {
+    const bindingId = args[0];
+    if (!bindingId) {
+      throw new Error("用法：/desktop unbind <bindingId>");
+    }
+    const removed = await service.removeBinding(bindingId);
+    write(removed ? `已解绑：${bindingId}\n` : `未找到绑定：${bindingId}\n`);
+    return;
+  }
+
+  if (sub === "observe") {
+    const bindingId = args[0];
+    if (!bindingId) {
+      throw new Error("用法：/desktop observe <bindingId> [--force-vision]");
+    }
+    const forceVision = args.includes("--force-vision");
+    const rec = await service.observeBinding(bindingId, {
+      initiator: "user",
+      forceVision,
+      channel: options.origin ?? "cli",
+    });
+    const summaryLine =
+      rec.visionAnalysis?.summary ??
+      rec.diagnostic ??
+      (rec.ocrNormalizedText
+        ? `OCR 粗筛：${rec.ocrNormalizedText.slice(0, 120)}`
+        : "无变化");
+    write(
+      `观测结果：${rec.status} | 变化=${rec.changed ? "是" : "否"} | 云端API=${rec.usedCloudApi ? "是" : "否"}\n${summaryLine}\n`,
+    );
+    return;
+  }
+
+  if (sub === "settings") {
+    const patch: {
+      visionOutboundEnabled?: boolean;
+      ocrPreScreenEnabled?: boolean;
+      visionMaxTokens?: number;
+    } = {};
+    for (let i = 0; i < args.length; i += 1) {
+      const token = args[i];
+      if (token === "--vision-outbound") {
+        patch.visionOutboundEnabled = parseStrictToggleArg(
+          args[++i],
+          "--vision-outbound",
+        );
+      } else if (token === "--ocr-prescreen") {
+        patch.ocrPreScreenEnabled = parseStrictToggleArg(
+          args[++i],
+          "--ocr-prescreen",
+        );
+      } else if (token === "--vision-max-tokens") {
+        const rawTokens = args[++i];
+        if (!rawTokens || !/^\d+$/u.test(rawTokens)) {
+          throw new Error(
+            `参数 --vision-max-tokens 必须是整数，收到：${rawTokens ?? "(空)"}`,
+          );
+        }
+        patch.visionMaxTokens = Number.parseInt(rawTokens, 10);
+      } else {
+        throw new Error(`未知参数：${token}`);
+      }
+    }
+    const next = await service.updateSettings(patch);
+    write(
+      `已更新桌面感知设置：视觉外发=${next.visionOutboundEnabled ? "开启" : "关闭"} | OCR 粗筛=${next.ocrPreScreenEnabled ? "开启" : "关闭"} | visionMaxTokens=${next.visionMaxTokens}\n`,
+    );
+    return;
+  }
+
+  if (sub === "uia") {
+    const bindingId = args[0];
+    if (!bindingId) {
+      throw new Error("用法：/desktop uia <bindingId> [--depth <int>] [--nodes <int>]");
+    }
+    let maxDepth: number | undefined;
+    let maxNodes: number | undefined;
+    for (let i = 1; i < args.length; i += 1) {
+      const token = args[i];
+      if (token === "--depth") {
+        const rawDepth = args[++i];
+        if (!rawDepth || !/^\d+$/u.test(rawDepth)) {
+          throw new Error(`参数 --depth 必须是非负整数，收到：${rawDepth ?? "(空)"}`);
+        }
+        maxDepth = Number.parseInt(rawDepth, 10);
+      } else if (token === "--nodes") {
+        const rawNodes = args[++i];
+        if (!rawNodes || !/^\d+$/u.test(rawNodes)) {
+          throw new Error(`参数 --nodes 必须是正整数，收到：${rawNodes ?? "(空)"}`);
+        }
+        maxNodes = Number.parseInt(rawNodes, 10);
+      } else {
+        throw new Error(`未知参数：${token}`);
+      }
+    }
+    const tree = await service.inspectUiaTree(bindingId, {
+      ...(maxDepth === undefined ? {} : { maxDepth }),
+      ...(maxNodes === undefined ? {} : { maxNodes }),
+    });
+    write(
+      `UIA 只读树：节点=${tree.nodeCount}${tree.truncated ? "（已截断）" : ""} | 根节点=${tree.root.controlType} "${tree.root.name}"\n`,
+    );
+    return;
+  }
+
+  throw new Error(
+    "用法：/desktop [status|windows|bind|unbind|observe|settings|uia]",
+  );
+}
+
+/** 严格解析 CLI 布尔开关参数（on|off|true|false），拒绝静默兜底。 */
+function parseStrictToggleArg(
+  raw: string | undefined,
+  flagName: string,
+): boolean {
+  if (raw === "on" || raw === "true") return true;
+  if (raw === "off" || raw === "false") return false;
+  throw new Error(
+    `参数 ${flagName} 必须是 on|off|true|false，收到：${raw ?? "(空)"}`,
+  );
 }
 
 /** 将毫秒时长格式化为紧凑中文。 */

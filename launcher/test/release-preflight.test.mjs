@@ -69,6 +69,7 @@ async function writeValidFixture(root, version = "0.1.0") {
   await writeText(root, "tools/butler/src/lib.js", "// lib\n");
   await writeText(root, "tools/task-analyzer/package.json", '{"name":"task-analyzer"}\n');
   await writeText(root, "tools/web-explorer/src/index.ts", "// entry\n");
+  await writeText(root, "tools/desktop-observer/src/index.ts", "// entry\n");
   await writeText(root, "surfaces/qq-channel/package.json", '{"name":"qq-channel"}\n');
 }
 
@@ -92,6 +93,18 @@ test("完整一致的最小仓库夹具通过硬校验，并准确报告产物 m
     assert.equal(byName["launcher-exe"].status, "ready");
     assert.equal(byName["kotana-pet-skins"].status, "ready");
     assert.equal(byName["web-console-exe"].status, "missing");
+    assert.equal(byName["desktop-observer-helper-exe"].status, "missing");
+
+    await writeText(
+      root,
+      "tools/desktop-observer/native/target/release/desktop-observer-helper.exe",
+      "exe",
+    );
+    const afterHelper = checkReleasePreflight(root);
+    const helperEntry = afterHelper.artifacts.find(
+      (item) => item.name === "desktop-observer-helper-exe",
+    );
+    assert.equal(helperEntry?.status, "ready");
   });
 });
 

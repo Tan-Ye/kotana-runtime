@@ -2468,3 +2468,272 @@ export interface InspectMediaInputView {
   readonly privacy?: MediaPrivacyView;
   readonly prompt?: string;
 }
+
+/* ── 路线 2 模块 2/3：只读桌面感知（desktop.*） ── */
+
+export type DesktopBindingPrivacy = "private" | "local_only";
+export type DesktopReadingMode = "chat_transcript" | "general_screen";
+export type DesktopBindingHealth =
+  | "active"
+  | "binding_mismatch"
+  | "window_not_found"
+  | "minimized"
+  | "hidden"
+  | "cloaked";
+export type DesktopBindingCoordinateSpace = "window" | "client";
+
+export type DesktopBindingCropRectView =
+  | {
+      readonly unit: "normalized";
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    }
+  | {
+      readonly unit: "pixels";
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    };
+
+export interface DesktopWindowTargetView {
+  readonly hwnd: string;
+  readonly pid: number;
+  readonly processStartTime: string;
+}
+
+export interface DesktopPixelRectView {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface DesktopWindowInfoView {
+  readonly hwnd: string;
+  readonly pid: number;
+  readonly processStartTime: string;
+  readonly processStartTimeIso: string;
+  readonly processName: string;
+  readonly executablePath: string;
+  readonly title: string;
+  readonly className: string;
+  readonly state: "normal" | "minimized" | "maximized" | "hidden" | "cloaked";
+  readonly bounds: DesktopPixelRectView;
+  readonly clientBounds: DesktopPixelRectView;
+  readonly dpi: number;
+  readonly scaleFactor: number;
+  readonly isForeground: boolean;
+  readonly isMinimized: boolean;
+  readonly isVisible: boolean;
+  readonly isCloaked: boolean;
+  readonly zOrder: number;
+}
+
+export interface DesktopListWindowsFilterView {
+  readonly processName?: string;
+  readonly titleContains?: string;
+  readonly pid?: number;
+  readonly includeMinimized?: boolean;
+  readonly includeHidden?: boolean;
+  readonly includeCloaked?: boolean;
+}
+
+export interface DesktopListWindowsResultView {
+  readonly schemaVersion: 1;
+  readonly windows: readonly DesktopWindowInfoView[];
+  readonly total: number;
+  readonly skippedInaccessible: number;
+}
+
+export interface DesktopBindingView {
+  readonly id: string;
+  readonly label: string;
+  readonly target: DesktopWindowTargetView;
+  readonly crop?: DesktopBindingCropRectView;
+  readonly coordinateSpace: DesktopBindingCoordinateSpace;
+  readonly readingMode: DesktopReadingMode;
+  readonly privacy: DesktopBindingPrivacy;
+  readonly visionEnabled: boolean;
+  readonly requireOcrTextChange: boolean;
+  readonly enabled: boolean;
+  readonly health: DesktopBindingHealth;
+  readonly windowTitleSnapshot: string;
+  readonly processNameSnapshot: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly lastCheckedAt?: string;
+  readonly lastObservedAt?: string;
+  readonly lastFrameSha256?: string;
+  readonly lastOcrTextSha256?: string;
+}
+
+export interface DesktopObserverSettingsView {
+  readonly schemaVersion: 1;
+  readonly visionOutboundEnabled: boolean;
+  readonly ocrPreScreenEnabled: boolean;
+  readonly ocrLanguage: string;
+  readonly ocrScaleFactor: number;
+  readonly visionMaxTokens: number;
+  readonly pollingEnabled: boolean;
+  readonly pollIntervalMs: number;
+  readonly diffPixelDeltaThreshold: number;
+  readonly diffMinChangedPixelRatio: number;
+  readonly diffMinDHashDistance: number;
+  readonly updatedAt: string;
+}
+
+export interface UpdateDesktopObserverSettingsInputView {
+  readonly visionOutboundEnabled?: boolean;
+  readonly ocrPreScreenEnabled?: boolean;
+  readonly ocrLanguage?: string;
+  readonly ocrScaleFactor?: number;
+  readonly visionMaxTokens?: number;
+  readonly pollingEnabled?: boolean;
+  readonly pollIntervalMs?: number;
+  readonly diffPixelDeltaThreshold?: number;
+  readonly diffMinChangedPixelRatio?: number;
+  readonly diffMinDHashDistance?: number;
+}
+
+export interface DesktopVisionMessageView {
+  readonly sender: string;
+  readonly side: "left" | "right" | "system" | "unknown";
+  readonly text: string;
+  readonly timeHint?: string;
+}
+
+export interface DesktopVisionAnalysisView {
+  readonly mode: DesktopReadingMode;
+  readonly parsed: boolean;
+  readonly summary: string;
+  readonly windowTitle?: string;
+  readonly activePeer?: string;
+  readonly messages: readonly DesktopVisionMessageView[];
+  readonly keyItems?: readonly string[];
+  readonly confidence?: "high" | "medium" | "low";
+  readonly rawText: string;
+}
+
+export type DesktopObservationStatus =
+  | "observed"
+  | "unchanged"
+  | "ocr_unchanged"
+  | "blank_frame"
+  | "local_only_skipped"
+  | "vision_disabled"
+  | "budget_blocked"
+  | "vision_truncated"
+  | "binding_mismatch"
+  | "window_not_found"
+  | "window_minimized"
+  | "window_hidden"
+  | "window_cloaked"
+  | "error";
+
+export interface DesktopObservationRecordView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly bindingId: string;
+  readonly bindingLabel: string;
+  readonly status: DesktopObservationStatus;
+  readonly changed: boolean;
+  readonly diffReason?: string;
+  readonly changedPixelRatio?: number;
+  readonly dHashDistance?: number;
+  readonly ocrText?: string;
+  readonly ocrNormalizedText?: string;
+  readonly ocrTextSha256?: string;
+  readonly ocrError?: string;
+  readonly usedCloudApi: boolean;
+  readonly visionAnalysis?: DesktopVisionAnalysisView;
+  readonly diagnostic?: string;
+  readonly frameSha256?: string;
+  readonly capturedAt: string;
+  readonly durationMs: number;
+}
+
+export interface DesktopAuditRecordView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly kind: string;
+  readonly summary: string;
+  readonly bindingId?: string;
+  readonly createdAt: string;
+}
+
+export interface DesktopObserverCountersView {
+  readonly captures: number;
+  readonly unchangedSkipped: number;
+  readonly ocrSkipped: number;
+  readonly blankSkipped: number;
+  readonly visionCalls: number;
+  readonly visionTruncated: number;
+  readonly blockedByPause: number;
+  readonly blockedByBudget: number;
+  readonly blockedByPrivacy: number;
+  readonly mismatchDisarmed: number;
+}
+
+export interface DesktopObserverSnapshotView {
+  readonly settings: DesktopObserverSettingsView;
+  readonly bindings: readonly DesktopBindingView[];
+  readonly recentObservations: readonly DesktopObservationRecordView[];
+  readonly recentAudits: readonly DesktopAuditRecordView[];
+  readonly counters: DesktopObserverCountersView;
+  readonly paused: boolean;
+  readonly pollingActive: boolean;
+}
+
+export interface BindDesktopWindowInputView {
+  readonly label: string;
+  readonly target: DesktopWindowTargetView;
+  readonly crop?: DesktopBindingCropRectView;
+  readonly coordinateSpace?: DesktopBindingCoordinateSpace;
+  readonly readingMode?: DesktopReadingMode;
+  readonly privacy?: DesktopBindingPrivacy;
+  readonly visionEnabled?: boolean;
+  readonly requireOcrTextChange?: boolean;
+  readonly enabled?: boolean;
+  readonly confirm: true;
+}
+
+export interface UpdateDesktopBindingPatchView {
+  readonly label?: string;
+  readonly crop?: DesktopBindingCropRectView | null;
+  readonly coordinateSpace?: DesktopBindingCoordinateSpace;
+  readonly readingMode?: DesktopReadingMode;
+  readonly privacy?: DesktopBindingPrivacy;
+  readonly visionEnabled?: boolean;
+  readonly requireOcrTextChange?: boolean;
+  readonly enabled?: boolean;
+}
+
+export interface DesktopObserveInputView {
+  readonly forceVision?: boolean;
+  readonly customPrompt?: string;
+}
+
+export interface DesktopUiaNodeView {
+  readonly controlType: string;
+  readonly name: string;
+  readonly automationId: string;
+  readonly className: string;
+  readonly bounds: DesktopPixelRectView;
+  readonly isEnabled: boolean;
+  readonly isOffscreen: boolean;
+  readonly valuePreview?: string;
+  readonly children: readonly DesktopUiaNodeView[];
+}
+
+export interface DesktopUiaTreeResultView {
+  readonly schemaVersion: 1;
+  readonly target: DesktopWindowTargetView;
+  readonly root: DesktopUiaNodeView;
+  readonly nodeCount: number;
+  readonly truncated: boolean;
+  readonly maxDepthReached: boolean;
+  readonly durationMs: number;
+}

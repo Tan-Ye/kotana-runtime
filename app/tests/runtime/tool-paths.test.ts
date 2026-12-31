@@ -70,6 +70,12 @@ describe("resolveToolPaths", () => {
     expect(paths.webExplorerCacheDir).toBe(
       path.join(tempDir, ".kotana-dev", "cache", "web-explorer"),
     );
+    expect(paths.desktopObserverLib).toBe(
+      path.join(tempDir, "tools", "desktop-observer", "src", "index.ts"),
+    );
+    expect(paths.desktopObserverCacheDir).toBe(
+      path.join(tempDir, ".kotana-dev", "cache", "desktop-observer"),
+    );
   });
 
   it("开发环境从 app/ 启动时向上找到仓库根", () => {
@@ -148,6 +154,15 @@ describe("resolveToolPaths", () => {
     expect(paths.webExplorerCacheDir).toBe(
       path.join(tempDir, "data", "cache", "web-explorer"),
     );
+    expect(paths.desktopObserverLib).toBe(
+      path.join(tempDir, "tools", "desktop-observer", "src", "index.ts"),
+    );
+    expect(paths.desktopObserverHelperExe).toBe(
+      path.join(tempDir, "tools", "desktop-observer", "desktop-observer-helper.exe"),
+    );
+    expect(paths.desktopObserverCacheDir).toBe(
+      path.join(tempDir, "data", "cache", "desktop-observer"),
+    );
   });
 
   it("环境变量覆盖默认布局，相对路径转成绝对路径", () => {
@@ -159,6 +174,9 @@ describe("resolveToolPaths", () => {
       KOTANA_SOFTWARE_SCANNER_ENTRY: path.join("relative", "software-scanner", "main.ts"),
       KOTANA_WEB_EXPLORER_LIB: path.join("relative", "web-explorer", "index.ts"),
       KOTANA_WEB_EXPLORER_CACHE_DIR: path.join("relative", "web-cache"),
+      KOTANA_DESKTOP_OBSERVER_LIB: path.join("relative", "desktop-observer", "index.ts"),
+      KOTANA_DESKTOP_OBSERVER_HELPER: path.join("relative", "desktop-observer-helper.exe"),
+      KOTANA_DESKTOP_OBSERVER_CACHE_DIR: path.join("relative", "desktop-cache"),
     });
 
     expect(paths.butlerLib).toBe(path.resolve("relative", "butler", "lib.js"));
@@ -176,5 +194,14 @@ describe("resolveToolPaths", () => {
       path.resolve("relative", "web-explorer", "index.ts"),
     );
     expect(paths.webExplorerCacheDir).toBe(path.resolve("relative", "web-cache"));
+    expect(paths.desktopObserverLib).toBe(
+      path.resolve("relative", "desktop-observer", "index.ts"),
+    );
+    expect(paths.desktopObserverHelperExe).toBe(
+      path.resolve("relative", "desktop-observer-helper.exe"),
+    );
+    expect(paths.desktopObserverCacheDir).toBe(
+      path.resolve("relative", "desktop-cache"),
+    );
   });
 });

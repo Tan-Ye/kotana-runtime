@@ -367,6 +367,34 @@ export function App({
       updateWebConfig: (
         patch: Parameters<typeof store.updateWebConfig>[0],
       ) => store.updateWebConfig(patch),
+      getDesktop: () => store.getDesktop(),
+      listDesktopWindows: (
+        filter?: Parameters<typeof store.listDesktopWindows>[0],
+      ) => store.listDesktopWindows(filter),
+      listDesktopObservations: (
+        options?: Parameters<typeof store.listDesktopObservations>[0],
+      ) => store.listDesktopObservations(options),
+      listDesktopAudits: (limit?: number) => store.listDesktopAudits(limit),
+      updateDesktopSettings: (
+        patch: Parameters<typeof store.updateDesktopSettings>[0],
+      ) => store.updateDesktopSettings(patch),
+      addDesktopBinding: (
+        input: Parameters<typeof store.addDesktopBinding>[0],
+      ) => store.addDesktopBinding(input),
+      updateDesktopBinding: (
+        bindingId: string,
+        patch: Parameters<typeof store.updateDesktopBinding>[1],
+      ) => store.updateDesktopBinding(bindingId, patch),
+      removeDesktopBinding: (bindingId: string) =>
+        store.removeDesktopBinding(bindingId),
+      observeDesktopBinding: (
+        bindingId: string,
+        options?: Parameters<typeof store.observeDesktopBinding>[1],
+      ) => store.observeDesktopBinding(bindingId, options),
+      inspectDesktopUia: (
+        bindingId: string,
+        options?: Parameters<typeof store.inspectDesktopUia>[1],
+      ) => store.inspectDesktopUia(bindingId, options),
     }),
     [store],
   );
@@ -637,7 +665,8 @@ export function App({
     tab === "relations" ||
     tab === "environment" ||
     tab === "multimodal" ||
-    tab === "web"
+    tab === "web" ||
+    tab === "desktop"
       ? tab
       : "vitals";
   const automationTab: AutomationTab = tab === "agents" ? "agents" : "watch";

@@ -34,6 +34,18 @@ import type {
   MultimodalBodySettingsView,
   MultimodalBodySnapshotView,
   UpdateMultimodalBodySettingsInputView,
+  BindDesktopWindowInputView,
+  DesktopAuditRecordView,
+  DesktopBindingView,
+  DesktopListWindowsFilterView,
+  DesktopListWindowsResultView,
+  DesktopObservationRecordView,
+  DesktopObserveInputView,
+  DesktopObserverSettingsView,
+  DesktopObserverSnapshotView,
+  DesktopUiaTreeResultView,
+  UpdateDesktopBindingPatchView,
+  UpdateDesktopObserverSettingsInputView,
   CreatePersonInputView,
   CreatePersonResultView,
   ExternalChannel,
@@ -336,6 +348,40 @@ export interface RuntimeBridge {
     action: Readonly<Record<string, unknown>>,
     confirm: boolean,
   ): Promise<BodyActionReceiptView>;
+  getDesktop(): Promise<DesktopObserverSnapshotView>;
+  listDesktopWindows(
+    filter?: DesktopListWindowsFilterView,
+  ): Promise<DesktopListWindowsResultView>;
+  listDesktopObservations(options?: {
+    readonly bindingId?: string;
+    readonly limit?: number;
+  }): Promise<readonly DesktopObservationRecordView[]>;
+  listDesktopAudits(limit?: number): Promise<readonly DesktopAuditRecordView[]>;
+  updateDesktopSettings(
+    patch: UpdateDesktopObserverSettingsInputView,
+  ): Promise<DesktopObserverSettingsView>;
+  addDesktopBinding(
+    input: BindDesktopWindowInputView,
+  ): Promise<DesktopBindingView>;
+  updateDesktopBinding(
+    bindingId: string,
+    patch: UpdateDesktopBindingPatchView,
+  ): Promise<DesktopBindingView>;
+  removeDesktopBinding(
+    bindingId: string,
+  ): Promise<{ readonly removed: boolean }>;
+  observeDesktopBinding(
+    bindingId: string,
+    options?: DesktopObserveInputView,
+  ): Promise<DesktopObservationRecordView>;
+  inspectDesktopUia(
+    bindingId: string,
+    options?: {
+      readonly maxDepth?: number;
+      readonly maxNodes?: number;
+      readonly includeOffscreen?: boolean;
+    },
+  ): Promise<DesktopUiaTreeResultView>;
   /** 读取人格。 */
   getPersona(): Promise<Persona>;
   /** 修改人格并立即持久化。 */
@@ -531,6 +577,21 @@ export function createRuntimeBridge(customInvoke?: TauriInvoke): RuntimeBridge {
     removeBodyRoot: (rootId) => transport.removeBodyRoot(rootId),
     executeBodyAction: (action, confirm) =>
       transport.executeBodyAction(action, confirm),
+    getDesktop: () => transport.getDesktop(),
+    listDesktopWindows: (filter) => transport.listDesktopWindows(filter),
+    listDesktopObservations: (options) =>
+      transport.listDesktopObservations(options),
+    listDesktopAudits: (limit) => transport.listDesktopAudits(limit),
+    updateDesktopSettings: (patch) => transport.updateDesktopSettings(patch),
+    addDesktopBinding: (input) => transport.addDesktopBinding(input),
+    updateDesktopBinding: (bindingId, patch) =>
+      transport.updateDesktopBinding(bindingId, patch),
+    removeDesktopBinding: (bindingId) =>
+      transport.removeDesktopBinding(bindingId),
+    observeDesktopBinding: (bindingId, options) =>
+      transport.observeDesktopBinding(bindingId, options),
+    inspectDesktopUia: (bindingId, options) =>
+      transport.inspectDesktopUia(bindingId, options),
     getPersona: () => transport.getPersona(),
     updatePersona: (input) => transport.updatePersona(input),
     resetPersona: () => transport.resetPersona(),

@@ -1486,6 +1486,106 @@ export function createStandaloneMockResponder(
     updatedAt: iso(-600_000),
   };
 
+  let mockDesktopSettings = {
+    schemaVersion: 1 as const,
+    visionOutboundEnabled: false,
+    ocrPreScreenEnabled: true,
+    ocrLanguage: "zh-Hans-CN",
+    ocrScaleFactor: 2,
+    visionMaxTokens: 4096,
+    pollingEnabled: false,
+    pollIntervalMs: 10_000,
+    diffPixelDeltaThreshold: 12,
+    diffMinChangedPixelRatio: 0.002,
+    diffMinDHashDistance: 2,
+    updatedAt: iso(-600_000),
+  };
+  const mockDesktopWindows = [
+    {
+      hwnd: "0x001A0B2C",
+      pid: 24680,
+      processStartTime: "134000000000000101",
+      processStartTimeIso: iso(-7_200_000),
+      processName: "QQ.exe",
+      executablePath: "C:\\Program Files\\Tencent\\QQNT\\QQ.exe",
+      title: "QQ",
+      className: "Chrome_WidgetWin_1",
+      state: "normal" as const,
+      bounds: { x: 120, y: 80, width: 840, height: 560 },
+      clientBounds: { x: 120, y: 80, width: 840, height: 560 },
+      dpi: 96,
+      scaleFactor: 1,
+      isForeground: false,
+      isMinimized: false,
+      isVisible: true,
+      isCloaked: false,
+      zOrder: 3,
+    },
+    {
+      hwnd: "0x002B1C3D",
+      pid: 25790,
+      processStartTime: "134000000000000202",
+      processStartTimeIso: iso(-6_800_000),
+      processName: "QQ.exe",
+      executablePath: "C:\\Program Files\\Tencent\\QQNT\\QQ.exe",
+      title: "QQ",
+      className: "Chrome_WidgetWin_1",
+      state: "normal" as const,
+      bounds: { x: 240, y: 120, width: 840, height: 560 },
+      clientBounds: { x: 240, y: 120, width: 840, height: 560 },
+      dpi: 96,
+      scaleFactor: 1,
+      isForeground: false,
+      isMinimized: false,
+      isVisible: true,
+      isCloaked: false,
+      zOrder: 4,
+    },
+    {
+      hwnd: "0x003C2D4E",
+      pid: 31002,
+      processStartTime: "134000000000000303",
+      processStartTimeIso: iso(-3_600_000),
+      processName: "Notepad.exe",
+      executablePath: "C:\\Windows\\System32\\notepad.exe",
+      title: "草稿.txt - 记事本",
+      className: "Notepad",
+      state: "minimized" as const,
+      bounds: { x: -32000, y: -32000, width: 199, height: 34 },
+      clientBounds: { x: -32000, y: -32000, width: 199, height: 34 },
+      dpi: 96,
+      scaleFactor: 1,
+      isForeground: false,
+      isMinimized: true,
+      isVisible: true,
+      isCloaked: false,
+      zOrder: 8,
+    },
+  ];
+  let mockDesktopBindings: Array<Record<string, unknown>> = [];
+  let mockDesktopObservations: Array<Record<string, unknown>> = [];
+  let mockDesktopAudits: Array<Record<string, unknown>> = [
+    {
+      schemaVersion: 1,
+      id: "daud-seed-1",
+      kind: "settings.updated",
+      summary: "离线检视模式已初始化默认安全设置（关闭视觉外发与自动轮询）",
+      createdAt: iso(-600_000),
+    },
+  ];
+  const mockDesktopCounters = {
+    captures: 0,
+    unchangedSkipped: 0,
+    ocrSkipped: 0,
+    blankSkipped: 0,
+    visionCalls: 0,
+    visionTruncated: 0,
+    blockedByPause: 0,
+    blockedByBudget: 0,
+    blockedByPrivacy: 0,
+    mismatchDisarmed: 0,
+  };
+
   let mockMultimodalSettings: {
     schemaVersion: 1;
     bodyEnabled: boolean;
@@ -3172,6 +3272,354 @@ export function createStandaloneMockResponder(
           updatedAt: new Date().toISOString(),
         };
         return persona;
+      case "desktop.get":
+        return {
+          settings: mockDesktopSettings,
+          bindings: mockDesktopBindings,
+          recentObservations: mockDesktopObservations.slice(-30),
+          recentAudits: mockDesktopAudits.slice(-40),
+          counters: { ...mockDesktopCounters },
+          paused: false,
+          pollingActive: false,
+        };
+      case "desktop.windows.list": {
+        const procFilter =
+          typeof args["processName"] === "string"
+            ? args["processName"].trim().toLowerCase()
+            : "";
+        const titleFilter =
+          typeof args["titleContains"] === "string"
+            ? args["titleContains"].toLowerCase()
+            : "";
+        const includeMinimized = args["includeMinimized"] !== false;
+        const filtered = mockDesktopWindows.filter((w) => {
+          if (!includeMinimized && w.isMinimized) return false;
+          if (
+            procFilter &&
+            !w.processName.toLowerCase().includes(procFilter.replace(/\.exe$/u, ""))
+          ) {
+            return false;
+          }
+          if (titleFilter && !w.title.toLowerCase().includes(titleFilter)) {
+            return false;
+          }
+          return true;
+        });
+        return {
+          schemaVersion: 1,
+          windows: filtered,
+          total: filtered.length,
+          skippedInaccessible: 0,
+        };
+      }
+      case "desktop.observations.list": {
+        const bid =
+          typeof args["bindingId"] === "string" ? args["bindingId"].trim() : "";
+        const limit = Number(args["limit"] ?? 50);
+        const items = bid
+          ? mockDesktopObservations.filter((item) => item["bindingId"] === bid)
+          : mockDesktopObservations;
+        return items.slice(-Math.max(1, limit));
+      }
+      case "desktop.audit.list":
+        return mockDesktopAudits.slice(-Math.max(1, Number(args["limit"] ?? 50)));
+      case "desktop.settings.update": {
+        if (
+          typeof args["visionMaxTokens"] === "number" &&
+          (!Number.isInteger(args["visionMaxTokens"]) ||
+            args["visionMaxTokens"] < 2048 ||
+            args["visionMaxTokens"] > 8192)
+        ) {
+          throw new Error("visionMaxTokens 必须是 2048..8192 之间的整数");
+        }
+        mockDesktopSettings = {
+          ...mockDesktopSettings,
+          ...(typeof args["visionOutboundEnabled"] === "boolean"
+            ? { visionOutboundEnabled: args["visionOutboundEnabled"] }
+            : {}),
+          ...(typeof args["ocrPreScreenEnabled"] === "boolean"
+            ? { ocrPreScreenEnabled: args["ocrPreScreenEnabled"] }
+            : {}),
+          ...(typeof args["ocrLanguage"] === "string" && args["ocrLanguage"].trim()
+            ? { ocrLanguage: args["ocrLanguage"].trim() }
+            : {}),
+          ...(typeof args["ocrScaleFactor"] === "number"
+            ? { ocrScaleFactor: args["ocrScaleFactor"] }
+            : {}),
+          ...(typeof args["visionMaxTokens"] === "number"
+            ? { visionMaxTokens: args["visionMaxTokens"] }
+            : {}),
+          ...(typeof args["pollingEnabled"] === "boolean"
+            ? { pollingEnabled: args["pollingEnabled"] }
+            : {}),
+          ...(typeof args["pollIntervalMs"] === "number"
+            ? { pollIntervalMs: args["pollIntervalMs"] }
+            : {}),
+          updatedAt: iso(),
+        };
+        mockDesktopAudits = [
+          ...mockDesktopAudits,
+          {
+            schemaVersion: 1,
+            id: `daud-${Date.now().toString(36)}`,
+            kind: "settings.updated",
+            summary: `更新桌面感知设置（visionOutbound=${mockDesktopSettings.visionOutboundEnabled}, maxTokens=${mockDesktopSettings.visionMaxTokens}）`,
+            createdAt: iso(),
+          },
+        ];
+        return mockDesktopSettings;
+      }
+      case "desktop.binding.add": {
+        if (args["confirm"] !== true) {
+          throw new Error("新增桌面窗口绑定需要显式确认（confirm=true）");
+        }
+        const label = String(args["label"] ?? "").trim();
+        if (!label) throw new Error("绑定标签 label 不能为空");
+        const targetRaw = (args["target"] ?? {}) as Record<string, unknown>;
+        const hwnd = String(targetRaw["hwnd"] ?? "").trim();
+        const pid = Number(targetRaw["pid"] ?? 0);
+        const processStartTime = String(targetRaw["processStartTime"] ?? "").trim();
+        if (!hwnd || !Number.isInteger(pid) || pid <= 0 || !processStartTime) {
+          throw new Error("target 必须包含完整的 hwnd、pid 与 processStartTime");
+        }
+        const duplicate = mockDesktopBindings.find((b) => {
+          const t = b["target"] as Record<string, unknown>;
+          return (
+            String(t["hwnd"]).toLowerCase() === hwnd.toLowerCase() &&
+            Number(t["pid"]) === pid &&
+            String(t["processStartTime"]) === processStartTime
+          );
+        });
+        if (duplicate) {
+          throw new Error(`该窗口三元组已绑定（bindingId=${String(duplicate["id"])}）`);
+        }
+        const matched = mockDesktopWindows.find(
+          (w) =>
+            w.hwnd.toLowerCase() === hwnd.toLowerCase() &&
+            w.pid === pid &&
+            w.processStartTime === processStartTime,
+        );
+        const created = {
+          id: `bind-${(mockDesktopBindings.length + 1).toString().padStart(2, "0")}`,
+          label,
+          target: { hwnd: matched?.hwnd ?? hwnd, pid, processStartTime },
+          ...(args["crop"] ? { crop: args["crop"] } : {}),
+          coordinateSpace: args["coordinateSpace"] === "client" ? "client" : "window",
+          readingMode:
+            args["readingMode"] === "general_screen"
+              ? "general_screen"
+              : "chat_transcript",
+          privacy: args["privacy"] === "local_only" ? "local_only" : "private",
+          visionEnabled: args["visionEnabled"] !== false,
+          requireOcrTextChange: args["requireOcrTextChange"] === true,
+          enabled: args["enabled"] !== false,
+          health: matched?.isMinimized ? "minimized" : "active",
+          windowTitleSnapshot: matched?.title ?? label,
+          processNameSnapshot: matched?.processName ?? "Unknown.exe",
+          createdAt: iso(),
+          updatedAt: iso(),
+        };
+        mockDesktopBindings = [...mockDesktopBindings, created];
+        mockDesktopAudits = [
+          ...mockDesktopAudits,
+          {
+            schemaVersion: 1,
+            id: `daud-${Date.now().toString(36)}`,
+            kind: "binding.added",
+            summary: `新增桌面绑定：${label}（${String(created["processNameSnapshot"])} ${String(created["target"] && (created["target"] as Record<string, unknown>)["hwnd"])}）`,
+            bindingId: created.id,
+            createdAt: iso(),
+          },
+        ];
+        return created;
+      }
+      case "desktop.binding.update": {
+        const bindingId = String(args["bindingId"] ?? "");
+        const idx = mockDesktopBindings.findIndex((b) => b["id"] === bindingId);
+        if (idx === -1) throw new Error(`未找到桌面绑定：${bindingId}`);
+        const current = mockDesktopBindings[idx] as Record<string, unknown>;
+        const next: Record<string, unknown> = {
+          ...current,
+          ...(typeof args["label"] === "string" && args["label"].trim()
+            ? { label: args["label"].trim() }
+            : {}),
+          ...(args["privacy"] === "private" || args["privacy"] === "local_only"
+            ? { privacy: args["privacy"] }
+            : {}),
+          ...(typeof args["enabled"] === "boolean"
+            ? { enabled: args["enabled"] }
+            : {}),
+          ...(typeof args["visionEnabled"] === "boolean"
+            ? { visionEnabled: args["visionEnabled"] }
+            : {}),
+          ...(typeof args["requireOcrTextChange"] === "boolean"
+            ? { requireOcrTextChange: args["requireOcrTextChange"] }
+            : {}),
+          updatedAt: iso(),
+        };
+        mockDesktopBindings = mockDesktopBindings.map((b, i) =>
+          i === idx ? next : b,
+        );
+        return next;
+      }
+      case "desktop.binding.remove": {
+        const bindingId = String(args["bindingId"] ?? "");
+        const before = mockDesktopBindings.length;
+        mockDesktopBindings = mockDesktopBindings.filter(
+          (b) => b["id"] !== bindingId,
+        );
+        if (mockDesktopBindings.length < before) {
+          mockDesktopAudits = [
+            ...mockDesktopAudits,
+            {
+              schemaVersion: 1,
+              id: `daud-${Date.now().toString(36)}`,
+              kind: "binding.removed",
+              summary: `移除桌面绑定：${bindingId}`,
+              bindingId,
+              createdAt: iso(),
+            },
+          ];
+          return { removed: true };
+        }
+        return { removed: false };
+      }
+      case "desktop.observe": {
+        const bindingId = String(args["bindingId"] ?? "");
+        const binding = mockDesktopBindings.find((b) => b["id"] === bindingId);
+        if (!binding) throw new Error(`未找到桌面绑定：${bindingId}`);
+        mockDesktopCounters.captures += 1;
+        const isMin = binding["health"] === "minimized";
+        const isLocalOnly = binding["privacy"] === "local_only";
+        let rec: Record<string, unknown>;
+        if (isMin) {
+          rec = {
+            schemaVersion: 1,
+            id: `dobs-${Date.now().toString(36)}`,
+            bindingId,
+            bindingLabel: String(binding["label"]),
+            status: "window_minimized",
+            changed: false,
+            usedCloudApi: false,
+            diagnostic: "目标窗口已最小化，不会自动还原。",
+            capturedAt: iso(),
+            durationMs: 12,
+          };
+        } else if (isLocalOnly) {
+          mockDesktopCounters.blockedByPrivacy += 1;
+          rec = {
+            schemaVersion: 1,
+            id: `dobs-${Date.now().toString(36)}`,
+            bindingId,
+            bindingLabel: String(binding["label"]),
+            status: "local_only_skipped",
+            changed: true,
+            diffReason: "initial_frame",
+            ocrText: "你 好 测 试",
+            ocrNormalizedText: "你 好 测 试",
+            ocrTextSha256: "mock-ocr-sha",
+            usedCloudApi: false,
+            diagnostic: "该绑定设为仅本地保留（local_only），已跳过云端视觉精读。",
+            capturedAt: iso(),
+            durationMs: 84,
+          };
+        } else if (!mockDesktopSettings.visionOutboundEnabled || binding["visionEnabled"] === false) {
+          mockDesktopCounters.blockedByPrivacy += 1;
+          rec = {
+            schemaVersion: 1,
+            id: `dobs-${Date.now().toString(36)}`,
+            bindingId,
+            bindingLabel: String(binding["label"]),
+            status: "vision_disabled",
+            changed: true,
+            diffReason: "initial_frame",
+            ocrText: "你 好 测 试",
+            ocrNormalizedText: "你 好 测 试",
+            ocrTextSha256: "mock-ocr-sha",
+            usedCloudApi: false,
+            diagnostic: "宿主级 visionOutboundEnabled 已关闭，仅完成本地变化检测与 OCR 粗筛。",
+            capturedAt: iso(),
+            durationMs: 82,
+          };
+        } else {
+          mockDesktopCounters.visionCalls += 1;
+          rec = {
+            schemaVersion: 1,
+            id: `dobs-${Date.now().toString(36)}`,
+            bindingId,
+            bindingLabel: String(binding["label"]),
+            status: "observed",
+            changed: true,
+            diffReason: args["forceVision"] ? "initial_frame" : "both_exceeded",
+            changedPixelRatio: 0.0124,
+            dHashDistance: 6,
+            ocrText: "晚 上 吃 什 么",
+            ocrNormalizedText: "晚 上 吃 什 么",
+            ocrTextSha256: "mock-ocr-sha-2",
+            usedCloudApi: true,
+            visionAnalysis: {
+              mode: String(binding["readingMode"]),
+              parsed: true,
+              activePeer: "示例联系人",
+              summary: "示例联系人询问晚餐计划",
+              confidence: "high",
+              messages: [
+                {
+                  sender: "示例联系人",
+                  side: "left",
+                  text: "晚上吃什么？",
+                  timeHint: "17:20",
+                },
+                {
+                  sender: "自己",
+                  side: "right",
+                  text: "我先看看冰箱～",
+                  timeHint: "17:21",
+                },
+              ],
+              rawText: "{}",
+            },
+            capturedAt: iso(),
+            durationMs: 312,
+          };
+        }
+        mockDesktopObservations = [...mockDesktopObservations, rec];
+        return rec;
+      }
+      case "desktop.uia.inspect": {
+        const bindingId = String(args["bindingId"] ?? "");
+        const binding = mockDesktopBindings.find((b) => b["id"] === bindingId);
+        if (!binding) throw new Error(`未找到桌面绑定：${bindingId}`);
+        return {
+          schemaVersion: 1,
+          target: binding["target"],
+          root: {
+            controlType: "Window",
+            name: String(binding["windowTitleSnapshot"]),
+            automationId: "",
+            className: "Chrome_WidgetWin_1",
+            bounds: { x: 120, y: 80, width: 840, height: 560 },
+            isEnabled: true,
+            isOffscreen: false,
+            children: [
+              {
+                controlType: "Pane",
+                name: "Chrome Legacy Window",
+                automationId: "",
+                className: "Chrome_RenderWidgetHostHWND",
+                bounds: { x: 120, y: 80, width: 840, height: 560 },
+                isEnabled: true,
+                isOffscreen: false,
+                children: [],
+              },
+            ],
+          },
+          nodeCount: 2,
+          truncated: false,
+          maxDepthReached: false,
+          durationMs: 14,
+        };
+      }
       case "proactive.get":
         return proactive;
       case "proactive.update":

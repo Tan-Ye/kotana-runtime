@@ -173,6 +173,8 @@ export const CLI_HELP = `Kotana 本地 CLI
                        查看与管理受控电脑空间、开放目录及只读操作回执
   /browse [status|inspect|read|links|feed|search]
                        只读网页检查、正文阅读、链接/订阅源解析与检索（别名 /explore）
+  /desktop [status|windows|bind|unbind|observe|settings|uia]
+                       只读强绑定桌面感知（默认关闭视觉外发与自动轮询，禁止盲抓/外部联系人调用）
   /agents                             检测本机可用执行者、桌面客户端与本地模型服务
   /agents role <id> <岗位>            给检测到的执行者设置工作岗位
   /agents role <id> --clear           清除执行者的工作岗位

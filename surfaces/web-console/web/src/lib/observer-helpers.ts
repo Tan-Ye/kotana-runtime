@@ -9,6 +9,12 @@ import type {
   BudgetWaterline,
   DayPart,
   DndWindowView,
+  DesktopBindingCropRectView,
+  DesktopBindingHealth,
+  DesktopBindingPrivacy,
+  DesktopObservationStatus,
+  DesktopReadingMode,
+  UpdateDesktopObserverSettingsInputView,
   EmotionKey,
   UserActivityCategory,
   UserPresenceState,
@@ -826,4 +832,134 @@ export function validateWebExploreUrl(
     return { ok: false, error: "出于安全限制，不允许包含内嵌账号或密码。" };
   }
   return { ok: true, url: parsed.toString() };
+}
+
+/** 路线 2 模块 3：桌面感知状态与标签常量。 */
+export const DESKTOP_BINDING_HEALTH_LABELS: Readonly<
+  Record<DesktopBindingHealth, string>
+> = {
+  active: "正常",
+  binding_mismatch: "身份失配（已禁用）",
+  window_not_found: "窗口不存在/托盘中",
+  minimized: "已最小化",
+  hidden: "已隐藏",
+  cloaked: "系统遮罩",
+};
+
+export const DESKTOP_OBSERVATION_STATUS_LABELS: Readonly<
+  Record<DesktopObservationStatus, string>
+> = {
+  observed: "已精读",
+  unchanged: "无变化（已跳过）",
+  ocr_unchanged: "OCR 文本未变（已跳过）",
+  blank_frame: "空白帧（已跳过）",
+  local_only_skipped: "仅本地保留（未外发）",
+  vision_disabled: "视觉外发已关闭",
+  budget_blocked: "预算/暂停拦截",
+  vision_truncated: "思考截断（正文为空）",
+  binding_mismatch: "身份失配（已自动解防）",
+  window_not_found: "窗口不存在",
+  window_minimized: "窗口已最小化",
+  window_hidden: "窗口已隐藏",
+  window_cloaked: "窗口被遮罩",
+  error: "执行错误",
+};
+
+export const DESKTOP_READING_MODE_LABELS: Readonly<
+  Record<DesktopReadingMode, string>
+> = {
+  chat_transcript: "聊天记录提取",
+  general_screen: "常规窗口摘要",
+};
+
+export const DESKTOP_PRIVACY_LABELS: Readonly<
+  Record<DesktopBindingPrivacy, string>
+> = {
+  private: "常规私有（允许按开关精读）",
+  local_only: "仅本地保留（严禁外发）",
+};
+
+export const DESKTOP_VISION_MAX_TOKENS_MIN = 2048;
+export const DESKTOP_VISION_MAX_TOKENS_MAX = 8192;
+export const DESKTOP_POLL_INTERVAL_MIN_MS = 2000;
+export const DESKTOP_POLL_INTERVAL_MAX_MS = 3_600_000;
+
+/** 校验可选归一化裁剪矩形输入（形如 "0.33,0,0.67,1"）。 */
+export function parseNormalizedCropInput(
+  raw: string,
+):
+  | { readonly ok: true; readonly crop: DesktopBindingCropRectView | undefined }
+  | { readonly ok: false; readonly error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, crop: undefined };
+  }
+  const parts = trimmed.split(",").map((part) => Number(part.trim()));
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) {
+    return {
+      ok: false,
+      error: "归一化裁剪框必须是 4 个逗号分隔数字，如 0.33,0,0.67,1。",
+    };
+  }
+  const [x, y, width, height] = parts as [number, number, number, number];
+  if (
+    x < 0 ||
+    y < 0 ||
+    width <= 0 ||
+    height <= 0 ||
+    x + width > 1.000_001 ||
+    y + height > 1.000_001
+  ) {
+    return {
+      ok: false,
+      error: "归一化裁剪框需满足 0<=x,y、w,h>0 且 x+w<=1、y+h<=1。",
+    };
+  }
+  return {
+    ok: true,
+    crop: { unit: "normalized", x, y, width, height },
+  };
+}
+
+/** 校验桌面感知设置更新补丁。 */
+export function validateDesktopSettingsPatch(
+  patch: UpdateDesktopObserverSettingsInputView,
+): { readonly ok: true } | { readonly ok: false; readonly error: string } {
+  if (
+    patch.ocrLanguage !== undefined &&
+    patch.ocrLanguage.trim().length === 0
+  ) {
+    return { ok: false, error: "OCR 语言标签不能为空。" };
+  }
+  if (
+    patch.ocrScaleFactor !== undefined &&
+    (!Number.isFinite(patch.ocrScaleFactor) ||
+      patch.ocrScaleFactor < 1 ||
+      patch.ocrScaleFactor > 4)
+  ) {
+    return { ok: false, error: "OCR 放大倍率必须在 1 到 4 之间。" };
+  }
+  if (
+    patch.visionMaxTokens !== undefined &&
+    (!Number.isInteger(patch.visionMaxTokens) ||
+      patch.visionMaxTokens < DESKTOP_VISION_MAX_TOKENS_MIN ||
+      patch.visionMaxTokens > DESKTOP_VISION_MAX_TOKENS_MAX)
+  ) {
+    return {
+      ok: false,
+      error: `visionMaxTokens 必须是 ${DESKTOP_VISION_MAX_TOKENS_MIN}..${DESKTOP_VISION_MAX_TOKENS_MAX} 之间的整数。`,
+    };
+  }
+  if (
+    patch.pollIntervalMs !== undefined &&
+    (!Number.isInteger(patch.pollIntervalMs) ||
+      patch.pollIntervalMs < DESKTOP_POLL_INTERVAL_MIN_MS ||
+      patch.pollIntervalMs > DESKTOP_POLL_INTERVAL_MAX_MS)
+  ) {
+    return {
+      ok: false,
+      error: `轮询间隔必须是 ${DESKTOP_POLL_INTERVAL_MIN_MS}..${DESKTOP_POLL_INTERVAL_MAX_MS} 毫秒之间的整数。`,
+    };
+  }
+  return { ok: true };
 }

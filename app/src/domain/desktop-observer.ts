@@ -1,0 +1,512 @@
+/**
+ * 只读桌面感知宿主侧领域模型（Module 2）。
+ *
+ * 定位与硬边界：
+ * - 默认零绑定、默认关闭云端视觉外发（visionOutboundEnabled=false）、默认关闭自动轮询；
+ * - 默认 visionMaxTokens=4096（规避带推理输出的视觉模型在 1024 上限下思考耗尽返回空正文）；
+ * - 严格保持纯领域层，零 I/O、零 SDK/工具源码依赖。
+ */
+
+/** 桌面感知持久化 schema 版本。 */
+export const DESKTOP_OBSERVER_SCHEMA_VERSION = 1 as const;
+
+/** 云端 vision 精读默认最大输出 token（模块 0 实机验证防思考截断阈值）。 */
+export const DEFAULT_VISION_MAX_TOKENS = 4096;
+export const MIN_VISION_MAX_TOKENS = 2048;
+export const MAX_VISION_MAX_TOKENS = 8192;
+
+/** 受控轮询间隔范围（毫秒）。 */
+export const DEFAULT_POLL_INTERVAL_MS = 10_000;
+export const MIN_POLL_INTERVAL_MS = 2_000;
+export const MAX_POLL_INTERVAL_MS = 3_600_000;
+
+/** 绑定窗口隐私级别：local_only 严禁任何云端外发。 */
+export type DesktopBindingPrivacy = "private" | "local_only";
+
+/** 视觉精读输出语义模式。 */
+export type DesktopReadingMode = "chat_transcript" | "general_screen";
+
+/** 绑定窗口实时健康状态。 */
+export type DesktopBindingHealth =
+  | "active"
+  | "binding_mismatch"
+  | "window_not_found"
+  | "minimized"
+  | "hidden"
+  | "cloaked";
+
+/** 绑定窗口坐标空间。 */
+export type DesktopBindingCoordinateSpace = "window" | "client";
+
+/** 绑定窗口裁剪矩形（显式区分归一化与像素单位）。 */
+export type DesktopBindingCropRect =
+  | {
+      readonly unit: "normalized";
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    }
+  | {
+      readonly unit: "pixels";
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    };
+
+/** 强绑定三元组（防止多实例 PID/HWND 复用串号）。 */
+export interface DesktopBoundWindowTarget {
+  readonly hwnd: string;
+  readonly pid: number;
+  readonly processStartTime: string;
+}
+
+/** 已显式确认并持久化的窗口绑定记录。 */
+export interface DesktopBinding {
+  readonly id: string;
+  readonly label: string;
+  readonly target: DesktopBoundWindowTarget;
+  readonly crop?: DesktopBindingCropRect;
+  readonly coordinateSpace: DesktopBindingCoordinateSpace;
+  readonly readingMode: DesktopReadingMode;
+  readonly privacy: DesktopBindingPrivacy;
+  readonly visionEnabled: boolean;
+  /** 若为 true 且 OCR 粗筛成功，则仅当 OCR 归一化文本指纹变化时才触发云端 vision。 */
+  readonly requireOcrTextChange: boolean;
+  readonly enabled: boolean;
+  readonly health: DesktopBindingHealth;
+  readonly windowTitleSnapshot: string;
+  readonly processNameSnapshot: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly lastCheckedAt?: string;
+  readonly lastObservedAt?: string;
+  readonly lastFrameSha256?: string;
+  readonly lastOcrTextSha256?: string;
+}
+
+/** 宿主级桌面感知设置。 */
+export interface DesktopObserverSettings {
+  readonly schemaVersion: typeof DESKTOP_OBSERVER_SCHEMA_VERSION;
+  /** 云端 vision 精读总开关（默认关闭，需显式开启）。 */
+  readonly visionOutboundEnabled: boolean;
+  /** 是否在帧变化后先跑本地 WinRT OCR 粗筛（默认开启，零 API 成本）。 */
+  readonly ocrPreScreenEnabled: boolean;
+  /** WinRT OCR 语言标签（默认 zh-Hans-CN）。 */
+  readonly ocrLanguage: string;
+  /** WinRT OCR 放大倍率（1..4，默认 2）。 */
+  readonly ocrScaleFactor: number;
+  /** 云端 vision 精读输出 token 上限（2048..8192，默认 4096）。 */
+  readonly visionMaxTokens: number;
+  /** 后台自动轮询开关（默认关闭）。 */
+  readonly pollingEnabled: boolean;
+  /** 后台轮询间隔（毫秒，2000..3600000，默认 10000）。 */
+  readonly pollIntervalMs: number;
+  /** 单像素 RGB 最大通道差阈值（0..255，默认 12）。 */
+  readonly diffPixelDeltaThreshold: number;
+  /** 判定变更的最小变化像素占比（0..1，默认 0.002）。 */
+  readonly diffMinChangedPixelRatio: number;
+  /** 判定变更的最小 dHash 汉明距离（0..64，默认 2）。 */
+  readonly diffMinDHashDistance: number;
+  readonly updatedAt: string;
+}
+
+/** 更新桌面感知设置的局部输入。 */
+export interface UpdateDesktopObserverSettingsInput {
+  readonly visionOutboundEnabled?: boolean;
+  readonly ocrPreScreenEnabled?: boolean;
+  readonly ocrLanguage?: string;
+  readonly ocrScaleFactor?: number;
+  readonly visionMaxTokens?: number;
+  readonly pollingEnabled?: boolean;
+  readonly pollIntervalMs?: number;
+  readonly diffPixelDeltaThreshold?: number;
+  readonly diffMinChangedPixelRatio?: number;
+  readonly diffMinDHashDistance?: number;
+}
+
+/** 视觉精读提取出的单条聊天消息。 */
+export interface DesktopVisionMessage {
+  readonly sender: string;
+  readonly side: "left" | "right" | "system" | "unknown";
+  readonly text: string;
+  readonly timeHint?: string;
+}
+
+/** 结构化视觉精读结果。 */
+export interface DesktopVisionAnalysis {
+  readonly mode: DesktopReadingMode;
+  readonly parsed: boolean;
+  readonly summary: string;
+  readonly windowTitle?: string;
+  readonly activePeer?: string;
+  readonly messages: readonly DesktopVisionMessage[];
+  readonly keyItems?: readonly string[];
+  readonly confidence?: "high" | "medium" | "low";
+  readonly rawText: string;
+}
+
+/** 单次观测流水状态。 */
+export type DesktopObservationStatus =
+  | "observed"
+  | "unchanged"
+  | "ocr_unchanged"
+  | "blank_frame"
+  | "local_only_skipped"
+  | "vision_disabled"
+  | "budget_blocked"
+  | "vision_truncated"
+  | "binding_mismatch"
+  | "window_not_found"
+  | "window_minimized"
+  | "window_hidden"
+  | "window_cloaked"
+  | "error";
+
+/** 单次桌面观测持久化记录。 */
+export interface DesktopObservationRecord {
+  readonly schemaVersion: typeof DESKTOP_OBSERVER_SCHEMA_VERSION;
+  readonly id: string;
+  readonly bindingId: string;
+  readonly bindingLabel: string;
+  readonly status: DesktopObservationStatus;
+  readonly changed: boolean;
+  readonly diffReason?: string;
+  readonly changedPixelRatio?: number;
+  readonly dHashDistance?: number;
+  readonly ocrText?: string;
+  readonly ocrNormalizedText?: string;
+  readonly ocrTextSha256?: string;
+  readonly ocrError?: string;
+  readonly usedCloudApi: boolean;
+  readonly visionAnalysis?: DesktopVisionAnalysis;
+  readonly diagnostic?: string;
+  readonly frameSha256?: string;
+  readonly capturedAt: string;
+  readonly durationMs: number;
+}
+
+/** 审计事件类型。 */
+export type DesktopAuditKind =
+  | "settings.updated"
+  | "binding.added"
+  | "binding.updated"
+  | "binding.removed"
+  | "binding.mismatch_disarmed"
+  | "observe.blocked_paused"
+  | "vision.outbound_blocked"
+  | "vision.budget_blocked"
+  | "vision.truncated"
+  | "vision.completed"
+  | "uia.inspected";
+
+/** 不可变审计记录。 */
+export interface DesktopAuditRecord {
+  readonly schemaVersion: typeof DESKTOP_OBSERVER_SCHEMA_VERSION;
+  readonly id: string;
+  readonly kind: DesktopAuditKind;
+  readonly summary: string;
+  readonly bindingId?: string;
+  readonly createdAt: string;
+}
+
+/** 创建默认安全的宿主桌面感知设置（默认关闭视觉外发与自动轮询）。 */
+export function createDefaultDesktopObserverSettings(
+  nowIso: string,
+): DesktopObserverSettings {
+  return {
+    schemaVersion: DESKTOP_OBSERVER_SCHEMA_VERSION,
+    visionOutboundEnabled: false,
+    ocrPreScreenEnabled: true,
+    ocrLanguage: "zh-Hans-CN",
+    ocrScaleFactor: 2,
+    visionMaxTokens: DEFAULT_VISION_MAX_TOKENS,
+    pollingEnabled: false,
+    pollIntervalMs: DEFAULT_POLL_INTERVAL_MS,
+    diffPixelDeltaThreshold: 12,
+    diffMinChangedPixelRatio: 0.002,
+    diffMinDHashDistance: 2,
+    updatedAt: nowIso,
+  };
+}
+
+/** 校验并合并桌面感知设置补丁。 */
+export function mergeDesktopObserverSettings(
+  current: DesktopObserverSettings,
+  patch: UpdateDesktopObserverSettingsInput,
+  nowIso: string,
+): DesktopObserverSettings {
+  const visionOutboundEnabled =
+    patch.visionOutboundEnabled === undefined
+      ? current.visionOutboundEnabled
+      : assertBoolean(patch.visionOutboundEnabled, "visionOutboundEnabled");
+  const ocrPreScreenEnabled =
+    patch.ocrPreScreenEnabled === undefined
+      ? current.ocrPreScreenEnabled
+      : assertBoolean(patch.ocrPreScreenEnabled, "ocrPreScreenEnabled");
+  const pollingEnabled =
+    patch.pollingEnabled === undefined
+      ? current.pollingEnabled
+      : assertBoolean(patch.pollingEnabled, "pollingEnabled");
+
+  let ocrLanguage = current.ocrLanguage;
+  if (patch.ocrLanguage !== undefined) {
+    const trimmed = patch.ocrLanguage.trim();
+    if (!trimmed) {
+      throw new Error("ocrLanguage 不能为空");
+    }
+    ocrLanguage = trimmed;
+  }
+
+  let ocrScaleFactor = current.ocrScaleFactor;
+  if (patch.ocrScaleFactor !== undefined) {
+    if (
+      typeof patch.ocrScaleFactor !== "number" ||
+      !Number.isFinite(patch.ocrScaleFactor) ||
+      patch.ocrScaleFactor < 1 ||
+      patch.ocrScaleFactor > 4
+    ) {
+      throw new Error("ocrScaleFactor 必须在 [1, 4] 范围内");
+    }
+    ocrScaleFactor = patch.ocrScaleFactor;
+  }
+
+  let visionMaxTokens = current.visionMaxTokens;
+  if (patch.visionMaxTokens !== undefined) {
+    if (
+      typeof patch.visionMaxTokens !== "number" ||
+      !Number.isInteger(patch.visionMaxTokens) ||
+      patch.visionMaxTokens < MIN_VISION_MAX_TOKENS ||
+      patch.visionMaxTokens > MAX_VISION_MAX_TOKENS
+    ) {
+      throw new Error(
+        `visionMaxTokens 必须是 ${MIN_VISION_MAX_TOKENS}..${MAX_VISION_MAX_TOKENS} 之间的整数`,
+      );
+    }
+    visionMaxTokens = patch.visionMaxTokens;
+  }
+
+  let pollIntervalMs = current.pollIntervalMs;
+  if (patch.pollIntervalMs !== undefined) {
+    if (
+      typeof patch.pollIntervalMs !== "number" ||
+      !Number.isInteger(patch.pollIntervalMs) ||
+      patch.pollIntervalMs < MIN_POLL_INTERVAL_MS ||
+      patch.pollIntervalMs > MAX_POLL_INTERVAL_MS
+    ) {
+      throw new Error(
+        `pollIntervalMs 必须是 ${MIN_POLL_INTERVAL_MS}..${MAX_POLL_INTERVAL_MS} 之间的整数`,
+      );
+    }
+    pollIntervalMs = patch.pollIntervalMs;
+  }
+
+  let diffPixelDeltaThreshold = current.diffPixelDeltaThreshold;
+  if (patch.diffPixelDeltaThreshold !== undefined) {
+    if (
+      typeof patch.diffPixelDeltaThreshold !== "number" ||
+      !Number.isInteger(patch.diffPixelDeltaThreshold) ||
+      patch.diffPixelDeltaThreshold < 0 ||
+      patch.diffPixelDeltaThreshold > 255
+    ) {
+      throw new Error("diffPixelDeltaThreshold 必须是 0..255 之间的整数");
+    }
+    diffPixelDeltaThreshold = patch.diffPixelDeltaThreshold;
+  }
+
+  let diffMinChangedPixelRatio = current.diffMinChangedPixelRatio;
+  if (patch.diffMinChangedPixelRatio !== undefined) {
+    if (
+      typeof patch.diffMinChangedPixelRatio !== "number" ||
+      !Number.isFinite(patch.diffMinChangedPixelRatio) ||
+      patch.diffMinChangedPixelRatio < 0 ||
+      patch.diffMinChangedPixelRatio > 1
+    ) {
+      throw new Error("diffMinChangedPixelRatio 必须在 [0, 1] 范围内");
+    }
+    diffMinChangedPixelRatio = patch.diffMinChangedPixelRatio;
+  }
+
+  let diffMinDHashDistance = current.diffMinDHashDistance;
+  if (patch.diffMinDHashDistance !== undefined) {
+    if (
+      typeof patch.diffMinDHashDistance !== "number" ||
+      !Number.isInteger(patch.diffMinDHashDistance) ||
+      patch.diffMinDHashDistance < 0 ||
+      patch.diffMinDHashDistance > 64
+    ) {
+      throw new Error("diffMinDHashDistance 必须是 0..64 之间的整数");
+    }
+    diffMinDHashDistance = patch.diffMinDHashDistance;
+  }
+
+  return {
+    schemaVersion: DESKTOP_OBSERVER_SCHEMA_VERSION,
+    visionOutboundEnabled,
+    ocrPreScreenEnabled,
+    ocrLanguage,
+    ocrScaleFactor,
+    visionMaxTokens,
+    pollingEnabled,
+    pollIntervalMs,
+    diffPixelDeltaThreshold,
+    diffMinChangedPixelRatio,
+    diffMinDHashDistance,
+    updatedAt: nowIso,
+  };
+}
+
+/** 构造面向视觉精读模型的严格 JSON 提示词（绝不臆造未出现的文字）。 */
+export function buildDesktopVisionPrompt(
+  mode: DesktopReadingMode,
+  label: string,
+  customPrompt?: string,
+): string {
+  const custom = customPrompt?.trim();
+  if (mode === "chat_transcript") {
+    const base = [
+      `请只读分析这张来自绑定窗口「${label}」的局部截图，逐字提取当前可见的聊天记录。`,
+      "严格要求：只输出一个 JSON 对象，不要附加解释；严禁臆造或补全看不清的文字。",
+      "字段规范：",
+      '{"activePeer":"当前聊天对象标题或空串","summary":"一句话客观摘要","confidence":"high|medium|low","messages":[{"sender":"发言人或对方/自己","side":"left|right|system|unknown","text":"消息原文","timeHint":"可选时间提示"}]}',
+      "判断规则：左侧气泡通常为 left（对方），右侧气泡通常为 right（当前账号自己），居中小字提示为 system。",
+    ];
+    if (custom) {
+      base.push(`附加关注点：${custom}`);
+    }
+    return base.join("\n");
+  }
+
+  const base = [
+    `请只读分析这张来自绑定窗口「${label}」的截图。`,
+    "严格要求：只输出一个 JSON 对象，不要附加解释；严禁猜测图片以外的背景信息。",
+    "字段规范：",
+    '{"windowTitle":"可见标题或空串","summary":"一句话客观摘要","keyItems":["可见关键信息条目"],"confidence":"high|medium|low"}',
+  ];
+  if (custom) {
+    base.push(`附加关注点：${custom}`);
+  }
+  return base.join("\n");
+}
+
+/** 安全解析视觉精读模型返回文本（支持 fenced JSON / 裸 JSON / 非 JSON 诚实降级）。 */
+export function parseDesktopVisionAnalysis(
+  rawText: string,
+  mode: DesktopReadingMode,
+): DesktopVisionAnalysis {
+  const trimmed = rawText.trim();
+  const candidate = extractJsonObjectText(trimmed);
+
+  if (candidate !== null) {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      if (isPlainObject(parsed)) {
+        const summary =
+          readOptionalString(parsed["summary"]) ??
+          (trimmed.length > 0 ? trimmed.slice(0, 200) : "未返回摘要。");
+        const windowTitle = readOptionalString(parsed["windowTitle"]);
+        const activePeer = readOptionalString(parsed["activePeer"]);
+        const confidence = readConfidence(parsed["confidence"]);
+        const messages = normalizeMessages(parsed["messages"]);
+        const keyItems = normalizeStringArray(parsed["keyItems"]);
+
+        return {
+          mode,
+          parsed: true,
+          summary,
+          ...(windowTitle === undefined ? {} : { windowTitle }),
+          ...(activePeer === undefined ? {} : { activePeer }),
+          messages,
+          ...(keyItems === undefined ? {} : { keyItems }),
+          ...(confidence === undefined ? {} : { confidence }),
+          rawText: trimmed,
+        };
+      }
+    } catch {
+      // 落入下方非 JSON 诚实降级
+    }
+  }
+
+  return {
+    mode,
+    parsed: false,
+    summary: trimmed.length > 0 ? trimmed.slice(0, 240) : "视觉分析未返回正文。",
+    messages: [],
+    rawText: trimmed,
+  };
+}
+
+function extractJsonObjectText(text: string): string | null {
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/iu.exec(text);
+  if (fenced?.[1]) {
+    const inner = fenced[1].trim();
+    if (inner.startsWith("{") && inner.endsWith("}")) {
+      return inner;
+    }
+  }
+  const firstBrace = text.indexOf("{");
+  const lastBrace = text.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return text.slice(firstBrace, lastBrace + 1);
+  }
+  return null;
+}
+
+function normalizeMessages(raw: unknown): readonly DesktopVisionMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DesktopVisionMessage[] = [];
+  for (const item of raw) {
+    if (!isPlainObject(item)) continue;
+    const text = readOptionalString(item["text"]);
+    if (text === undefined) continue;
+    const sender = readOptionalString(item["sender"]) ?? "未知";
+    const sideRaw = item["side"];
+    const side: DesktopVisionMessage["side"] =
+      sideRaw === "left" ||
+      sideRaw === "right" ||
+      sideRaw === "system" ||
+      sideRaw === "unknown"
+        ? sideRaw
+        : "unknown";
+    const timeHint = readOptionalString(item["timeHint"]);
+    out.push({
+      sender,
+      side,
+      text,
+      ...(timeHint === undefined ? {} : { timeHint }),
+    });
+  }
+  return out;
+}
+
+function normalizeStringArray(raw: unknown): readonly string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const items = raw
+    .map((entry) => readOptionalString(entry))
+    .filter((entry): entry is string => entry !== undefined);
+  return items.length > 0 ? items : undefined;
+}
+
+function readConfidence(
+  raw: unknown,
+): "high" | "medium" | "low" | undefined {
+  return raw === "high" || raw === "medium" || raw === "low" ? raw : undefined;
+}
+
+function readOptionalString(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function assertBoolean(value: unknown, field: string): boolean {
+  if (typeof value !== "boolean") {
+    throw new Error(`${field} 必须是布尔值`);
+  }
+  return value;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

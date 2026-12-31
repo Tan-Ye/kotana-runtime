@@ -1336,4 +1336,76 @@ describe("createWebConsoleService", () => {
       }),
     ).rejects.toThrow("生活引擎配置参数超出合法范围");
   });
+
+  it("desktop.* 控制面方法与 Tauri ALLOWED_METHODS 白名单完全对齐且新增绑定需 confirm=true", async () => {
+    const dataDir = makeDataDir();
+    const { runtime } = fakeRuntime(dataDir);
+    const bindWindow = vi.fn(async () => ({ id: "bind-1" }));
+    const inspectUiaTree = vi.fn(async () => ({ schemaVersion: 1, nodeCount: 1 }));
+    (runtime as unknown as Record<string, unknown>).desktopObserverService = {
+      getSnapshot: async () => ({ bindings: [], paused: false, pollingActive: false }),
+      listWindows: async () => ({ schemaVersion: 1, windows: [], total: 0, skippedInaccessible: 0 }),
+      listObservations: async () => [],
+      listAudits: async () => [],
+      updateSettings: async (patch: unknown) => patch,
+      bindWindow,
+      updateBinding: async () => ({ id: "bind-1" }),
+      removeBinding: async () => true,
+      observeBinding: async () => ({ id: "dobs-1", status: "unchanged", usedCloudApi: false }),
+      inspectUiaTree,
+    };
+
+    const service = createWebConsoleService(runtime);
+    expect(await service.handle("desktop.get", {})).toMatchObject({ paused: false });
+
+    await expect(
+      service.handle("desktop.binding.add", {
+        label: "测试",
+        target: { hwnd: "0x10", pid: 100, processStartTime: "123" },
+      }),
+    ).rejects.toThrow("confirm=true");
+    expect(bindWindow).not.toHaveBeenCalled();
+
+    const added = await service.handle("desktop.binding.add", {
+      label: "测试",
+      target: { hwnd: "0x10", pid: 100, processStartTime: "123" },
+      confirm: true,
+    });
+    expect(added).toEqual({ id: "bind-1" });
+    expect(bindWindow).toHaveBeenCalledTimes(1);
+
+    await service.handle("desktop.uia.inspect", {
+      bindingId: "bind-1",
+      maxDepth: 0,
+      maxNodes: 20,
+    });
+    expect(inspectUiaTree).toHaveBeenCalledWith("bind-1", {
+      maxDepth: 0,
+      maxNodes: 20,
+    });
+
+    const tauriLib = readFileSync(
+      fileURLToPath(
+        new URL(
+          "../../surfaces/web-console/src-tauri/src/lib.rs",
+          import.meta.url,
+        ),
+      ),
+      "utf8",
+    );
+    for (const method of [
+      "desktop.get",
+      "desktop.windows.list",
+      "desktop.observations.list",
+      "desktop.audit.list",
+      "desktop.settings.update",
+      "desktop.binding.add",
+      "desktop.binding.update",
+      "desktop.binding.remove",
+      "desktop.observe",
+      "desktop.uia.inspect",
+    ]) {
+      expect(tauriLib).toContain(`"${method}"`);
+    }
+  });
 });

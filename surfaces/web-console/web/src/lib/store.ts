@@ -16,6 +16,18 @@ import type {
   MultimodalBodySettingsView,
   MultimodalBodySnapshotView,
   UpdateMultimodalBodySettingsInputView,
+  BindDesktopWindowInputView,
+  DesktopAuditRecordView,
+  DesktopBindingView,
+  DesktopListWindowsFilterView,
+  DesktopListWindowsResultView,
+  DesktopObservationRecordView,
+  DesktopObserveInputView,
+  DesktopObserverSettingsView,
+  DesktopObserverSnapshotView,
+  DesktopUiaTreeResultView,
+  UpdateDesktopBindingPatchView,
+  UpdateDesktopObserverSettingsInputView,
   CreatePersonInputView,
   CreatePersonResultView,
   ExternalChannel,
@@ -1057,6 +1069,70 @@ export class KotanaStore {
     confirm: boolean,
   ): Promise<BodyActionReceiptView> {
     return this.bridge.executeBodyAction(action, confirm);
+  }
+
+  getDesktop(): Promise<DesktopObserverSnapshotView> {
+    return this.bridge.getDesktop();
+  }
+
+  listDesktopWindows(
+    filter?: DesktopListWindowsFilterView,
+  ): Promise<DesktopListWindowsResultView> {
+    return this.bridge.listDesktopWindows(filter);
+  }
+
+  listDesktopObservations(options?: {
+    readonly bindingId?: string;
+    readonly limit?: number;
+  }): Promise<readonly DesktopObservationRecordView[]> {
+    return this.bridge.listDesktopObservations(options);
+  }
+
+  listDesktopAudits(limit?: number): Promise<readonly DesktopAuditRecordView[]> {
+    return this.bridge.listDesktopAudits(limit);
+  }
+
+  updateDesktopSettings(
+    patch: UpdateDesktopObserverSettingsInputView,
+  ): Promise<DesktopObserverSettingsView> {
+    return this.bridge.updateDesktopSettings(patch);
+  }
+
+  addDesktopBinding(
+    input: BindDesktopWindowInputView,
+  ): Promise<DesktopBindingView> {
+    return this.bridge.addDesktopBinding(input);
+  }
+
+  updateDesktopBinding(
+    bindingId: string,
+    patch: UpdateDesktopBindingPatchView,
+  ): Promise<DesktopBindingView> {
+    return this.bridge.updateDesktopBinding(bindingId, patch);
+  }
+
+  removeDesktopBinding(
+    bindingId: string,
+  ): Promise<{ readonly removed: boolean }> {
+    return this.bridge.removeDesktopBinding(bindingId);
+  }
+
+  observeDesktopBinding(
+    bindingId: string,
+    options?: DesktopObserveInputView,
+  ): Promise<DesktopObservationRecordView> {
+    return this.bridge.observeDesktopBinding(bindingId, options);
+  }
+
+  inspectDesktopUia(
+    bindingId: string,
+    options?: {
+      readonly maxDepth?: number;
+      readonly maxNodes?: number;
+      readonly includeOffscreen?: boolean;
+    },
+  ): Promise<DesktopUiaTreeResultView> {
+    return this.bridge.inspectDesktopUia(bindingId, options);
   }
 
   /** 读取人格。 */

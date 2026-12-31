@@ -34,6 +34,12 @@ export interface ToolPaths {
   readonly webExplorerLib: string;
   /** web-explorer 磁盘缓存目录（位于 dataDir 之下）。 */
   readonly webExplorerCacheDir: string;
+  /** desktop-observer 零副作用库入口（src/index.ts）。 */
+  readonly desktopObserverLib: string;
+  /** desktop-observer 原生辅助 exe 路径（显式覆写或正式环境便携包路径）。 */
+  readonly desktopObserverHelperExe?: string;
+  /** desktop-observer 帧缓存目录（位于 dataDir 之下）。 */
+  readonly desktopObserverCacheDir: string;
 }
 
 /** 空字符串和纯空白都视为未配置。 */
@@ -60,6 +66,9 @@ export function resolveToolPaths(
   const explicitSoftwareScanner = nonEmpty(env.KOTANA_SOFTWARE_SCANNER_ENTRY);
   const explicitWebExplorerLib = nonEmpty(env.KOTANA_WEB_EXPLORER_LIB);
   const explicitWebExplorerCacheDir = nonEmpty(env.KOTANA_WEB_EXPLORER_CACHE_DIR);
+  const explicitDesktopObserverLib = nonEmpty(env.KOTANA_DESKTOP_OBSERVER_LIB);
+  const explicitDesktopObserverHelper = nonEmpty(env.KOTANA_DESKTOP_OBSERVER_HELPER);
+  const explicitDesktopObserverCacheDir = nonEmpty(env.KOTANA_DESKTOP_OBSERVER_CACHE_DIR);
 
   // 采集数据属于运行数据，跟随当前环境的数据目录，而不是工具源码/安装目录。
   const collectorDataDir =
@@ -71,6 +80,11 @@ export function resolveToolPaths(
     explicitWebExplorerCacheDir === undefined
       ? path.join(config.dataDir, "cache", "web-explorer")
       : path.resolve(explicitWebExplorerCacheDir);
+  // 桌面感知帧缓存同样收口到 <dataDir>/cache/desktop-observer。
+  const desktopObserverCacheDir =
+    explicitDesktopObserverCacheDir === undefined
+      ? path.join(config.dataDir, "cache", "desktop-observer")
+      : path.resolve(explicitDesktopObserverCacheDir);
 
   if (config.environment === "development") {
     const root = findDevelopmentRoot(config.installDir);
@@ -102,6 +116,14 @@ export function resolveToolPaths(
           ? path.join(root, "tools", "web-explorer", "src", "index.ts")
           : path.resolve(explicitWebExplorerLib),
       webExplorerCacheDir,
+      desktopObserverLib:
+        explicitDesktopObserverLib === undefined
+          ? path.join(root, "tools", "desktop-observer", "src", "index.ts")
+          : path.resolve(explicitDesktopObserverLib),
+      ...(explicitDesktopObserverHelper === undefined
+        ? {}
+        : { desktopObserverHelperExe: path.resolve(explicitDesktopObserverHelper) }),
+      desktopObserverCacheDir,
     };
   }
 
@@ -134,6 +156,15 @@ export function resolveToolPaths(
         ? path.join(toolsRoot, "web-explorer", "src", "index.ts")
         : path.resolve(explicitWebExplorerLib),
     webExplorerCacheDir,
+    desktopObserverLib:
+      explicitDesktopObserverLib === undefined
+        ? path.join(toolsRoot, "desktop-observer", "src", "index.ts")
+        : path.resolve(explicitDesktopObserverLib),
+    desktopObserverHelperExe:
+      explicitDesktopObserverHelper === undefined
+        ? path.join(toolsRoot, "desktop-observer", "desktop-observer-helper.exe")
+        : path.resolve(explicitDesktopObserverHelper),
+    desktopObserverCacheDir,
   };
 }
 

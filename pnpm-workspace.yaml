@@ -9,6 +9,7 @@ packages:
   - packages/watch-dispatch
   - tools/agent-scanner
   - tools/butler
+  - tools/desktop-observer
   - tools/dialog-evaluator
   - tools/host-actions
   - tools/retrieval-evaluator

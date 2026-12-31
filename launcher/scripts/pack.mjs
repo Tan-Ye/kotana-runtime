@@ -22,6 +22,7 @@ import {
   readAndValidatePortableManifest,
 } from "./portable-manifest.mjs";
 import { stageWebExplorerTool } from "./web-explorer-pack.mjs";
+import { stageDesktopObserverTool } from "./desktop-observer-pack.mjs";
 
 const launcherDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(launcherDir, "..");
@@ -34,6 +35,7 @@ function parseArgs(argv) {
     launcherExe: undefined,
     webConsoleExe: undefined,
     petDir: undefined,
+    desktopObserverHelper: undefined,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -52,6 +54,9 @@ function parseArgs(argv) {
       case "--pet-dir":
         options.petDir = argv[++index];
         break;
+      case "--desktop-observer-helper":
+        options.desktopObserverHelper = argv[++index];
+        break;
       case "--out":
         options.out = argv[++index];
         break;
@@ -63,7 +68,8 @@ function parseArgs(argv) {
   --skip-build             跳过 pnpm build
   --launcher-exe <路径>    指定启动器 exe
   --web-console-exe <路径> 指定主界面 exe
-  --pet-dir <路径>         指定桌宠目录（包含 kotana-pet.exe 与 skins/）`);
+  --pet-dir <路径>         指定桌宠目录（包含 kotana-pet.exe 与 skins/）
+  --desktop-observer-helper <路径>  指定 desktop-observer-helper.exe`);
         process.exit(0);
         break;
       default:
@@ -406,6 +412,47 @@ if (webExplorerError !== null) {
       ? webExplorerError.message
       : String(webExplorerError),
   );
+}
+
+// desktop-observer 为零 npm 运行时依赖 + 独立 Rust 原生辅助程序，
+// 暂存至 <outDir>/tools/desktop-observer/{package.json,src/,desktop-observer-helper.exe}。
+const desktopObserverDir = join(repoRoot, "tools", "desktop-observer");
+const desktopObserverHelper = options.desktopObserverHelper
+  ? resolve(repoRoot, options.desktopObserverHelper)
+  : firstFile([
+      join(
+        desktopObserverDir,
+        "native",
+        "target",
+        "release",
+        "desktop-observer-helper.exe",
+      ),
+      join(
+        desktopObserverDir,
+        "native",
+        "target",
+        "debug",
+        "desktop-observer-helper.exe",
+      ),
+    ]);
+
+if (!desktopObserverHelper || !existsSync(desktopObserverHelper)) {
+  fail(
+    "没有找到 desktop-observer-helper.exe。请先执行 `pnpm --dir tools/desktop-observer build:native`，或通过 --desktop-observer-helper 指定。",
+  );
+}
+
+try {
+  const stagedDesktop = stageDesktopObserverTool({
+    toolDir: desktopObserverDir,
+    helperExe: desktopObserverHelper,
+    outDir,
+  });
+  console.log(
+    `desktop-observer 已暂存：${stagedDesktop.targetDir}（${stagedDesktop.fileCount} 个文件，helper ${formatBytes(stagedDesktop.helperBytes)}）`,
+  );
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error));
 }
 
 mkdirSync(join(outDir, "pet"), { recursive: true });

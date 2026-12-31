@@ -4,6 +4,10 @@ import {
   BODY_CAPABILITY_LABELS,
   BODY_RECEIPT_STATUS_LABELS,
   DAY_PART_LABELS,
+  DESKTOP_BINDING_HEALTH_LABELS,
+  DESKTOP_OBSERVATION_STATUS_LABELS,
+  DESKTOP_PRIVACY_LABELS,
+  DESKTOP_READING_MODE_LABELS,
   MAX_WEB_BOOKMARK_URLS,
   MAX_WEB_FEED_URLS,
   MEDIA_MODE_LABELS,
@@ -21,7 +25,9 @@ import {
   formatDndWindow,
   formatLifeDuration,
   groupHomeFilesBySubdir,
+  parseNormalizedCropInput,
   resolveMemoryExperience,
+  validateDesktopSettingsPatch,
   validateWebExploreUrl,
   validateWebSearchEndpoint,
 } from "../web/src/lib/observer-helpers.ts";
@@ -259,4 +265,37 @@ test("模块 5 网络探索标签映射与 URL 校验", () => {
     validateWebSearchEndpoint("file:///etc/passwd", "searxng").ok,
     false,
   );
+});
+
+test("parseNormalizedCropInput 与 validateDesktopSettingsPatch 正确校验桌面感知参数", () => {
+  assert.equal(DESKTOP_BINDING_HEALTH_LABELS.binding_mismatch, "身份失配（已禁用）");
+  assert.equal(DESKTOP_OBSERVATION_STATUS_LABELS.vision_truncated, "思考截断（正文为空）");
+  assert.equal(DESKTOP_READING_MODE_LABELS.chat_transcript, "聊天记录提取");
+  assert.equal(DESKTOP_PRIVACY_LABELS.local_only, "仅本地保留（严禁外发）");
+
+  assert.deepEqual(parseNormalizedCropInput("   "), {
+    ok: true,
+    crop: undefined,
+  });
+  assert.deepEqual(parseNormalizedCropInput("0.33, 0, 0.67, 1"), {
+    ok: true,
+    crop: { unit: "normalized", x: 0.33, y: 0, width: 0.67, height: 1 },
+  });
+  assert.equal(parseNormalizedCropInput("0.5,0,0.6,1").ok, false);
+  assert.equal(parseNormalizedCropInput("0,0,0,1").ok, false);
+  assert.equal(parseNormalizedCropInput("0.1,0.2,0.3").ok, false);
+
+  assert.deepEqual(
+    validateDesktopSettingsPatch({
+      ocrLanguage: "zh-Hans-CN",
+      ocrScaleFactor: 2,
+      visionMaxTokens: 4096,
+      pollIntervalMs: 10_000,
+    }),
+    { ok: true },
+  );
+  assert.equal(validateDesktopSettingsPatch({ ocrLanguage: "  " }).ok, false);
+  assert.equal(validateDesktopSettingsPatch({ ocrScaleFactor: 5 }).ok, false);
+  assert.equal(validateDesktopSettingsPatch({ visionMaxTokens: 1024 }).ok, false);
+  assert.equal(validateDesktopSettingsPatch({ pollIntervalMs: 500 }).ok, false);
 });

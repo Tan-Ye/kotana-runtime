@@ -33,6 +33,7 @@ const REQUIRED_SOURCE_ENTRIES = Object.freeze([
   "tools/butler/src/lib.js",
   "tools/task-analyzer/package.json",
   "tools/web-explorer/src/index.ts",
+  "tools/desktop-observer/src/index.ts",
   "surfaces/qq-channel/package.json",
 ]);
 
@@ -340,6 +341,16 @@ export function checkReleasePreflight(repoRoot) {
       label: "桌宠皮肤素材目录",
       requiredForPack: true,
       path: findUsablePetSkinsDir(root) ?? null,
+    },
+    {
+      name: "desktop-observer-helper-exe",
+      label: "桌面感知原生辅助程序",
+      requiredForPack: true,
+      path:
+        findFirstExisting(root, [
+          "tools/desktop-observer/native/target/release/desktop-observer-helper.exe",
+          "tools/desktop-observer/native/target/debug/desktop-observer-helper.exe",
+        ]) ?? null,
     },
     {
       name: "behavior-collector-exe",

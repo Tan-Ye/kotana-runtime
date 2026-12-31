@@ -19,6 +19,13 @@ import { isHomeSubdirectory } from "../domain/life.js";
 import type { PersonalWorkStatus, ReflectionPeriod } from "../domain/growth.js";
 import type { ControlledBodyAction } from "../domain/multimodal.js";
 import type {
+  DesktopBindingCoordinateSpace,
+  DesktopBindingCropRect,
+  DesktopBindingPrivacy,
+  DesktopReadingMode,
+  UpdateDesktopObserverSettingsInput,
+} from "../domain/desktop-observer.js";
+import type {
   UpdateWebExplorerConfigInput,
   WebExplorerSearchDepth,
   WebExplorerSearchSelection,
@@ -968,6 +975,187 @@ export function createWebConsoleService(
             : {}),
         });
       }
+      case "desktop.get":
+        return runtime.desktopObserverService.getSnapshot();
+      case "desktop.windows.list": {
+        const object = readObject(payload);
+        const pid = readOptionalPositiveInteger(payload, "pid");
+        return runtime.desktopObserverService.listWindows({
+          ...(typeof object.processName === "string" && object.processName.trim()
+            ? { processName: object.processName.trim() }
+            : {}),
+          ...(typeof object.titleContains === "string" && object.titleContains
+            ? { titleContains: object.titleContains }
+            : {}),
+          ...(pid === undefined ? {} : { pid }),
+          ...(typeof object.includeMinimized === "boolean"
+            ? { includeMinimized: object.includeMinimized }
+            : {}),
+          ...(typeof object.includeHidden === "boolean"
+            ? { includeHidden: object.includeHidden }
+            : {}),
+          ...(typeof object.includeCloaked === "boolean"
+            ? { includeCloaked: object.includeCloaked }
+            : {}),
+        });
+      }
+      case "desktop.observations.list": {
+        const object = readObject(payload);
+        const limit = readOptionalPositiveInteger(payload, "limit");
+        return runtime.desktopObserverService.listObservations({
+          ...(typeof object.bindingId === "string" && object.bindingId.trim()
+            ? { bindingId: object.bindingId.trim() }
+            : {}),
+          ...(limit === undefined ? {} : { limit }),
+        });
+      }
+      case "desktop.audit.list": {
+        const limit = readOptionalPositiveInteger(payload, "limit");
+        return runtime.desktopObserverService.listAudits(limit ?? 50);
+      }
+      case "desktop.settings.update": {
+        const object = readObject(payload);
+        const patch: UpdateDesktopObserverSettingsInput = {
+          ...(typeof object.visionOutboundEnabled === "boolean"
+            ? { visionOutboundEnabled: object.visionOutboundEnabled }
+            : {}),
+          ...(typeof object.ocrPreScreenEnabled === "boolean"
+            ? { ocrPreScreenEnabled: object.ocrPreScreenEnabled }
+            : {}),
+          ...(typeof object.ocrLanguage === "string"
+            ? { ocrLanguage: object.ocrLanguage }
+            : {}),
+          ...(typeof object.ocrScaleFactor === "number"
+            ? { ocrScaleFactor: object.ocrScaleFactor }
+            : {}),
+          ...(typeof object.visionMaxTokens === "number"
+            ? { visionMaxTokens: object.visionMaxTokens }
+            : {}),
+          ...(typeof object.pollingEnabled === "boolean"
+            ? { pollingEnabled: object.pollingEnabled }
+            : {}),
+          ...(typeof object.pollIntervalMs === "number"
+            ? { pollIntervalMs: object.pollIntervalMs }
+            : {}),
+          ...(typeof object.diffPixelDeltaThreshold === "number"
+            ? { diffPixelDeltaThreshold: object.diffPixelDeltaThreshold }
+            : {}),
+          ...(typeof object.diffMinChangedPixelRatio === "number"
+            ? { diffMinChangedPixelRatio: object.diffMinChangedPixelRatio }
+            : {}),
+          ...(typeof object.diffMinDHashDistance === "number"
+            ? { diffMinDHashDistance: object.diffMinDHashDistance }
+            : {}),
+        };
+        return runtime.desktopObserverService.updateSettings(patch);
+      }
+      case "desktop.binding.add": {
+        const object = readObject(payload);
+        const targetRaw = readObject(object.target);
+        const hwnd = readString(targetRaw, "hwnd");
+        const pid = readOptionalPositiveInteger(targetRaw, "pid");
+        const processStartTime = readString(targetRaw, "processStartTime");
+        if (pid === undefined) {
+          throw new Error("desktop.binding.add 的 target.pid 必须是正整数");
+        }
+        const crop = parseDesktopCropRect(object.crop);
+        const coordinateSpace: DesktopBindingCoordinateSpace =
+          object.coordinateSpace === "client" ? "client" : "window";
+        const readingMode: DesktopReadingMode =
+          object.readingMode === "general_screen"
+            ? "general_screen"
+            : "chat_transcript";
+        const privacy: DesktopBindingPrivacy =
+          object.privacy === "local_only" ? "local_only" : "private";
+        return runtime.desktopObserverService.bindWindow({
+          label: readString(payload, "label"),
+          target: { hwnd, pid, processStartTime },
+          ...(crop === undefined ? {} : { crop }),
+          coordinateSpace,
+          readingMode,
+          privacy,
+          ...(typeof object.visionEnabled === "boolean"
+            ? { visionEnabled: object.visionEnabled }
+            : {}),
+          ...(typeof object.requireOcrTextChange === "boolean"
+            ? { requireOcrTextChange: object.requireOcrTextChange }
+            : {}),
+          ...(typeof object.enabled === "boolean"
+            ? { enabled: object.enabled }
+            : {}),
+          confirm: object.confirm === true,
+        });
+      }
+      case "desktop.binding.update": {
+        const object = readObject(payload);
+        const bindingId = readString(payload, "bindingId");
+        const crop =
+          object.crop === null
+            ? null
+            : parseDesktopCropRect(object.crop);
+        return runtime.desktopObserverService.updateBinding(bindingId, {
+          ...(typeof object.label === "string" ? { label: object.label } : {}),
+          ...(crop === undefined ? {} : { crop }),
+          ...(object.coordinateSpace === "window" ||
+          object.coordinateSpace === "client"
+            ? { coordinateSpace: object.coordinateSpace }
+            : {}),
+          ...(object.readingMode === "chat_transcript" ||
+          object.readingMode === "general_screen"
+            ? { readingMode: object.readingMode }
+            : {}),
+          ...(object.privacy === "private" || object.privacy === "local_only"
+            ? { privacy: object.privacy }
+            : {}),
+          ...(typeof object.visionEnabled === "boolean"
+            ? { visionEnabled: object.visionEnabled }
+            : {}),
+          ...(typeof object.requireOcrTextChange === "boolean"
+            ? { requireOcrTextChange: object.requireOcrTextChange }
+            : {}),
+          ...(typeof object.enabled === "boolean"
+            ? { enabled: object.enabled }
+            : {}),
+        });
+      }
+      case "desktop.binding.remove":
+        return {
+          removed: await runtime.desktopObserverService.removeBinding(
+            readString(payload, "bindingId"),
+          ),
+        };
+      case "desktop.observe": {
+        const object = readObject(payload);
+        return runtime.desktopObserverService.observeBinding(
+          readString(payload, "bindingId"),
+          {
+            initiator: "user",
+            channel: "web",
+            ...(typeof object.forceVision === "boolean"
+              ? { forceVision: object.forceVision }
+              : {}),
+            ...(typeof object.customPrompt === "string" &&
+            object.customPrompt.trim()
+              ? { customPrompt: object.customPrompt.trim() }
+              : {}),
+          },
+        );
+      }
+      case "desktop.uia.inspect": {
+        const object = readObject(payload);
+        const maxDepth = readOptionalNonNegativeInteger(payload, "maxDepth");
+        const maxNodes = readOptionalPositiveInteger(payload, "maxNodes");
+        return runtime.desktopObserverService.inspectUiaTree(
+          readString(payload, "bindingId"),
+          {
+            ...(maxDepth === undefined ? {} : { maxDepth }),
+            ...(maxNodes === undefined ? {} : { maxNodes }),
+            ...(typeof object.includeOffscreen === "boolean"
+              ? { includeOffscreen: object.includeOffscreen }
+              : {}),
+          },
+        );
+      }
       case "proactive.trigger":
         return { text: await runtime.proactiveService.triggerNow() };
       case "pet.get": {
@@ -1546,6 +1734,48 @@ function readObject(value: unknown): Record<string, any> {
 /** 判断未知值是否为普通对象。 */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** 校验并解析桌面感知裁剪矩形。 */
+function parseDesktopCropRect(
+  raw: unknown,
+): DesktopBindingCropRect | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  const obj = readObject(raw);
+  const unit = obj.unit;
+  const x = obj.x;
+  const y = obj.y;
+  const width = obj.width;
+  const height = obj.height;
+  if (
+    (unit !== "normalized" && unit !== "pixels") ||
+    typeof x !== "number" ||
+    typeof y !== "number" ||
+    typeof width !== "number" ||
+    typeof height !== "number"
+  ) {
+    throw new Error(
+      "crop 必须包含合法的 unit (normalized|pixels) 与 x/y/width/height 数值",
+    );
+  }
+  return { unit, x, y, width, height };
+}
+
+/** 读取可选非负整数字段（未传返回 undefined，类型非法或负数抛错）。 */
+function readOptionalNonNegativeInteger(
+  payload: unknown,
+  field: string,
+): number | undefined {
+  if (!isPlainObject(payload) || payload[field] === undefined) {
+    return undefined;
+  }
+  const value = payload[field];
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new Error(`${field} 必须是非负整数`);
+  }
+  return value;
 }
 
 /** 读取可选正整数字段（未传返回 undefined，类型非法抛错）。 */

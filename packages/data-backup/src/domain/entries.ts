@@ -181,6 +181,15 @@ export const DATA_ENTRIES: readonly DataEntryDefinition[] = [
     credential: false,
   },
   {
+    id: "desktop-observer",
+    label: "桌面感知绑定与观测记录",
+    path: "desktop-observer",
+    kind: "directory",
+    backup: true,
+    clear: true,
+    credential: false,
+  },
+  {
     id: "proactive",
     label: "主动关心",
     path: "proactive.json",
