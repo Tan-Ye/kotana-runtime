@@ -43,6 +43,10 @@ import {
   DesktopObserverTab,
   type ObserverDesktopActions,
 } from "@/components/observer-desktop-panel";
+import {
+  GuiOperatorTab,
+  type ObserverGuiActions,
+} from "@/components/observer-gui-panel";
 import { formatDateTime, formatShortDateTime } from "@/lib/format";
 import {
   ATTENTION_LABELS,
@@ -111,7 +115,8 @@ export interface ObserverActions
     ObserverEnvironmentActions,
     ObserverMultimodalActions,
     ObserverWebActions,
-    ObserverDesktopActions {
+    ObserverDesktopActions,
+    ObserverGuiActions {
   readonly getLife: () => Promise<LifeSnapshotView>;
   readonly updateLifeSettings: (
     patch: UpdateLifeSettingsInput,
@@ -318,7 +323,11 @@ export function ObserverView({
                 ? "多模态与空间"
                 : tab === "web"
                   ? "网络探索"
-                  : "生命状态";
+                  : tab === "desktop"
+                    ? "桌面感知"
+                    : tab === "gui"
+                      ? "受控操作"
+                      : "生命状态";
 
   const summary =
     tab === "individual"
@@ -335,7 +344,11 @@ export function ObserverView({
                 ? "查看本地媒体解析记录，管理受控电脑空间与开放目录。"
                 : tab === "web"
                   ? "查看联网门禁状态、预算水位与累计计数，并配置自主网页探索订阅源与待读网页。"
-                  : "观察零成本本地潜意识状态（精力、心境、7 维情绪、10 维需求、注意力与检查点），随时可急停。";
+                  : tab === "desktop"
+                    ? "只读扫描候选窗口并管理强绑定三元组、本地 OCR 粗筛与云端视觉精读门禁。"
+                    : tab === "gui"
+                      ? "管理独立窗口操作许可、执行 T0 预检与受控 T1–T3 审批试操作，查看不可变回执与审计流水。"
+                      : "观察零成本本地潜意识状态（精力、心境、7 维情绪、10 维需求、注意力与检查点），随时可急停。";
 
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -475,6 +488,14 @@ export function ObserverView({
         />
       ) : tab === "desktop" ? (
         <DesktopObserverTab
+          busy={busy}
+          setBusy={setBusy}
+          setError={setError}
+          setNotice={setNotice}
+          actions={actions}
+        />
+      ) : tab === "gui" ? (
+        <GuiOperatorTab
           busy={busy}
           setBusy={setBusy}
           setError={setError}

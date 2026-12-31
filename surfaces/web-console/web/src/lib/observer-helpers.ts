@@ -14,7 +14,14 @@ import type {
   DesktopBindingPrivacy,
   DesktopObservationStatus,
   DesktopReadingMode,
+  GuiActionKindView,
+  GuiActionReceiptStatusView,
+  GuiAllowedKeyNameView,
+  GuiGrantHealthView,
+  GuiPointView,
+  GuiRegionRectView,
   UpdateDesktopObserverSettingsInputView,
+  UpdateDesktopOperatorSettingsInputView,
   EmotionKey,
   UserActivityCategory,
   UserPresenceState,
@@ -975,4 +982,241 @@ export function validateDesktopSettingsPatch(
     };
   }
   return { ok: true };
+}
+
+/** 路线 2 模块 4C：受控桌面操作阈值与纯函数校验。 */
+export const GUI_MAX_ACTIONS_PER_MINUTE_MIN = 1;
+export const GUI_MAX_ACTIONS_PER_MINUTE_MAX = 60;
+export const GUI_MAX_CONSECUTIVE_FAILURES_MIN = 1;
+export const GUI_MAX_CONSECUTIVE_FAILURES_MAX = 10;
+export const GUI_MAX_TEXT_LENGTH_MIN = 1;
+export const GUI_MAX_TEXT_LENGTH_MAX = 2_000;
+export const GUI_APPROVAL_TIMEOUT_MIN_MS = 5_000;
+export const GUI_APPROVAL_TIMEOUT_MAX_MS = 300_000;
+
+export const GUI_ACTION_KIND_ORDER: readonly GuiActionKindView[] = [
+  "click",
+  "scroll",
+  "type_text",
+  "hotkey",
+  "submit_key",
+  "submit_click",
+];
+
+export const GUI_ACTION_KIND_LABELS: Readonly<Record<GuiActionKindView, string>> =
+  {
+    click: "点击（T1）",
+    scroll: "滚动（T1）",
+    type_text: "输入文字（T2）",
+    hotkey: "编辑按键（T2）",
+    submit_key: "提交按键（T3）",
+    submit_click: "提交点击（T3）",
+  };
+
+export const GUI_GRANT_HEALTH_LABELS: Readonly<
+  Record<GuiGrantHealthView, string>
+> = {
+  active: "正常",
+  binding_mismatch: "身份失配（已禁用）",
+  circuit_open: "连续失败（已熔断）",
+  window_not_found: "窗口不存在",
+  minimized: "已最小化",
+  hidden: "已隐藏",
+  cloaked: "系统遮罩",
+};
+
+export const GUI_RECEIPT_STATUS_LABELS: Readonly<
+  Record<GuiActionReceiptStatusView, string>
+> = {
+  completed: "已完成",
+  blocked_paused: "急停拦截",
+  blocked_disabled: "总开关关闭",
+  blocked_grant_disabled: "许可已停用",
+  blocked_action_not_allowed: "动作不在范围",
+  blocked_confirm_required: "缺少二次确认",
+  blocked_t4: "高危操作拦截（T4）",
+  blocked_credential: "凭据拦截（T4）",
+  blocked_rate_limited: "速率限制",
+  approval_rejected: "审批已拒绝",
+  approval_expired: "审批已过期",
+  blocked_reverify_failed: "执行前复验未过",
+  binding_mismatch: "身份失配（已解防）",
+  failed: "执行失败",
+};
+
+/** 10 个 T2 允许的非提交编辑与导航按键白名单。 */
+export const GUI_ALLOWED_HOTKEYS_T2: readonly GuiAllowedKeyNameView[] = [
+  "ctrl+a",
+  "backspace",
+  "escape",
+  "tab",
+  "up",
+  "down",
+  "left",
+  "right",
+  "home",
+  "end",
+];
+
+/** 2 个 T3 提交键（强制审批，永不可豁免）。 */
+export const GUI_SUBMIT_KEYS_T3: readonly GuiAllowedKeyNameView[] = [
+  "enter",
+  "ctrl+enter",
+];
+
+/** 校验受控 GUI 设置补丁。 */
+export function validateGuiSettingsPatch(
+  patch: UpdateDesktopOperatorSettingsInputView,
+): { readonly ok: true } | { readonly ok: false; readonly error: string } {
+  if (
+    patch.maxActionsPerMinute !== undefined &&
+    (!Number.isInteger(patch.maxActionsPerMinute) ||
+      patch.maxActionsPerMinute < GUI_MAX_ACTIONS_PER_MINUTE_MIN ||
+      patch.maxActionsPerMinute > GUI_MAX_ACTIONS_PER_MINUTE_MAX)
+  ) {
+    return {
+      ok: false,
+      error: `每分钟动作上限必须是 ${GUI_MAX_ACTIONS_PER_MINUTE_MIN}..${GUI_MAX_ACTIONS_PER_MINUTE_MAX} 之间的整数。`,
+    };
+  }
+  if (
+    patch.maxConsecutiveFailures !== undefined &&
+    (!Number.isInteger(patch.maxConsecutiveFailures) ||
+      patch.maxConsecutiveFailures < GUI_MAX_CONSECUTIVE_FAILURES_MIN ||
+      patch.maxConsecutiveFailures > GUI_MAX_CONSECUTIVE_FAILURES_MAX)
+  ) {
+    return {
+      ok: false,
+      error: `连续失败熔断阈值必须是 ${GUI_MAX_CONSECUTIVE_FAILURES_MIN}..${GUI_MAX_CONSECUTIVE_FAILURES_MAX} 之间的整数。`,
+    };
+  }
+  if (
+    patch.maxTextLength !== undefined &&
+    (!Number.isInteger(patch.maxTextLength) ||
+      patch.maxTextLength < GUI_MAX_TEXT_LENGTH_MIN ||
+      patch.maxTextLength > GUI_MAX_TEXT_LENGTH_MAX)
+  ) {
+    return {
+      ok: false,
+      error: `单次输入长度上限必须是 ${GUI_MAX_TEXT_LENGTH_MIN}..${GUI_MAX_TEXT_LENGTH_MAX} 之间的整数。`,
+    };
+  }
+  if (
+    patch.approvalTimeoutMs !== undefined &&
+    (!Number.isInteger(patch.approvalTimeoutMs) ||
+      patch.approvalTimeoutMs < GUI_APPROVAL_TIMEOUT_MIN_MS ||
+      patch.approvalTimeoutMs > GUI_APPROVAL_TIMEOUT_MAX_MS)
+  ) {
+    return {
+      ok: false,
+      error: `审批超时必须是 ${GUI_APPROVAL_TIMEOUT_MIN_MS}..${GUI_APPROVAL_TIMEOUT_MAX_MS} 毫秒之间的整数。`,
+    };
+  }
+  return { ok: true };
+}
+
+/** 校验并解析非空允许操作区域（多行或分号分隔的 `x,y,width,height`）。 */
+export function parseGuiRegionsInput(
+  raw: string,
+  unit: "normalized" | "pixels",
+):
+  | { readonly ok: true; readonly regions: readonly GuiRegionRectView[] }
+  | { readonly ok: false; readonly error: string } {
+  const tokens = raw
+    .split(/[\r\n;]+/u)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  if (tokens.length === 0) {
+    return {
+      ok: false,
+      error: "操作许可至少需要一个允许区域（格式：x,y,width,height）。",
+    };
+  }
+  const regions: GuiRegionRectView[] = [];
+  for (const token of tokens) {
+    const parts = token.split(",").map((item) => item.trim());
+    if (parts.length !== 4 || parts.some((p) => p.length === 0)) {
+      return {
+        ok: false,
+        error: `区域「${token}」格式无效，需为 4 个逗号分隔数字：x,y,width,height。`,
+      };
+    }
+    const nums = parts.map((p) => Number(p));
+    if (nums.some((n) => !Number.isFinite(n))) {
+      return { ok: false, error: `区域「${token}」包含无效数字。` };
+    }
+    const [x, y, width, height] = nums as [number, number, number, number];
+    if (unit === "normalized") {
+      if (
+        x < 0 ||
+        y < 0 ||
+        width <= 0 ||
+        height <= 0 ||
+        x + width > 1 + 1e-9 ||
+        y + height > 1 + 1e-9
+      ) {
+        return {
+          ok: false,
+          error: `归一化区域「${token}」需满足 0<=x,y、w,h>0 且 x+w<=1、y+h<=1。`,
+        };
+      }
+      regions.push({ unit: "normalized", x, y, width, height });
+    } else {
+      if (
+        !Number.isInteger(x) ||
+        !Number.isInteger(y) ||
+        !Number.isInteger(width) ||
+        !Number.isInteger(height) ||
+        x < 0 ||
+        y < 0 ||
+        width <= 0 ||
+        height <= 0
+      ) {
+        return {
+          ok: false,
+          error: `像素区域「${token}」需为非负整数坐标与正整数宽高。`,
+        };
+      }
+      regions.push({ unit: "pixels", x, y, width, height });
+    }
+  }
+  return { ok: true, regions };
+}
+
+/** 校验并解析单个点坐标（`x,y`）。 */
+export function parseGuiPointInput(
+  raw: string,
+  unit: "normalized" | "pixels",
+):
+  | { readonly ok: true; readonly point: GuiPointView }
+  | { readonly ok: false; readonly error: string } {
+  const trimmed = raw.trim();
+  const parts = trimmed.split(",").map((item) => item.trim());
+  if (parts.length !== 2 || parts.some((p) => p.length === 0)) {
+    return { ok: false, error: "坐标格式需为两个逗号分隔数字：x,y。" };
+  }
+  const x = Number(parts[0]);
+  const y = Number(parts[1]);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    return { ok: false, error: "坐标必须为有效数字。" };
+  }
+  if (unit === "normalized") {
+    if (x < 0 || x > 1 || y < 0 || y > 1) {
+      return { ok: false, error: "归一化坐标 x/y 必须在 0 到 1 之间。" };
+    }
+    return { ok: true, point: { unit: "normalized", x, y } };
+  }
+  if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0) {
+    return { ok: false, error: "像素坐标 x/y 必须是非负整数。" };
+  }
+  return { ok: true, point: { unit: "pixels", x, y } };
+}
+
+/** 将允许区域数组格式化为可编辑多行文本。 */
+export function formatGuiRegionsText(
+  regions: readonly GuiRegionRectView[],
+): string {
+  return regions
+    .map((rect) => `${rect.x},${rect.y},${rect.width},${rect.height}`)
+    .join("\n");
 }

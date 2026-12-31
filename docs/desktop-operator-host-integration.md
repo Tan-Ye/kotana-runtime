@@ -79,13 +79,11 @@
 
 ---
 
-## 5. 已知限制（留待模块 4C）
+## 5. 已知限制（模块 4C 已收口项见新文档）
 
-- 尚未新增 Web 观测中心 React 面板（当前仅完成后端 `gui.*` 与 Tauri `ALLOWED_METHODS`）。
-- 尚未将 `tools/desktop-operator`（含 `desktop-operator-helper.exe`）纳入 `launcher/scripts/pack.mjs` 便携包分发与发版预检。
-- 尚未让日常对话模型自主发起点击/输入/发送（`runtime-service.ts`、`prompt-assembler.ts` 未改动）。
-- 尚未在 Medium Integrity 目录下对真实 QQNT 测试小号跑真实 `SendInput` 实机验收（模块 4B 全部测试均使用桩后端/桩端口，零真实 `SendInput`）。
-- 本机工作区 `D:\code-tasks\kotana-runtime` 带有 `Low Mandatory Level`，Tauri Rust 单测二进制运行在工作区内时需将 `TMP`/`TEMP` 指向工作区内可写子目录（未修改任何 ACL）。
+- Web 观测中心第 10 页签「受控操作」、`launcher/scripts/desktop-operator-pack.mjs` 便携包分发与发版预检、以及 Medium Integrity 实机验收（含 24 字/103 字中文零丢字验证与 T0–T4 全链路核验）均已在模块 4C 完成，详见 [desktop-operator-console-and-packaging.md](file:///d:/code-tasks/kotana-runtime/docs/desktop-operator-console-and-packaging.md)。
+- 仍**未**让日常对话模型自主发起点击/输入/发送（`runtime-service.ts`、`prompt-assembler.ts` 未改动，保留待后续独立会话评审）。
+- 本机工作区 `D:\code-tasks\kotana-runtime` 带有 `Low Mandatory Level`，Tauri Rust 单测二进制运行在工作区内时需将 `TMP`/`TEMP` 指向工作区内可写子目录，实机调用原生 helper 需在 Medium Integrity 目录运行（未修改任何 ACL）。
 
 ---
 

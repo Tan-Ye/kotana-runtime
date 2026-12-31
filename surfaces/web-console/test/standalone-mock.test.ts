@@ -379,3 +379,152 @@ test("离线桩支持桌面感知 10 个 desktop.* 接口并遵循 confirm/priva
   assert.equal(patched.notifyOnChange, true);
   assert.equal(patched.notifyCooldownMs, 60_000);
 });
+
+test("离线桩完整走通受控操作 9 个 gui.* 接口与 T2/T3 审批收件箱闭环", async () => {
+  const responder = createStandaloneMockResponder("D:/kotana-test-gui");
+  const invoke = createStandaloneMockInvoke(responder);
+  const transport = new TauriReadOnlyTransport({ invoke });
+  const store = new KotanaStore(transport as never);
+
+  const initial = await store.getGui();
+  assert.equal(initial.settings.enabled, false);
+  assert.equal(initial.grants.length, 0);
+
+  const winList = await store.listDesktopWindows({ processName: "QQ" });
+  const target = {
+    hwnd: winList.windows[0]!.hwnd,
+    pid: winList.windows[0]!.pid,
+    processStartTime: winList.windows[0]!.processStartTime,
+  };
+  const regions = [
+    { unit: "normalized" as const, x: 0.33, y: 0.75, width: 0.65, height: 0.22 },
+  ];
+
+  // 未 confirm=true 必须拒绝新增
+  await assert.rejects(
+    store.addGuiGrant({
+      label: "测试小号输入区",
+      target,
+      allowedActions: ["click", "type_text", "hotkey", "submit_key"],
+      allowedRegions: regions,
+      confirm: false as unknown as true,
+    }),
+  );
+
+  const grant = await store.addGuiGrant({
+    label: "测试小号输入区",
+    target,
+    allowedActions: ["click", "type_text", "hotkey", "submit_key"],
+    allowedRegions: regions,
+    confirm: true,
+  });
+
+  // 重复三元组（大小写不同）必须拒绝
+  await assert.rejects(
+    store.addGuiGrant({
+      label: "重复许可",
+      target: { ...target, hwnd: target.hwnd.toLowerCase() },
+      allowedActions: ["click"],
+      allowedRegions: regions,
+      confirm: true,
+    }),
+  );
+
+  // 开启 allowActivate 未传 confirm=true 必须拒绝
+  await assert.rejects(
+    store.updateGuiGrant(grant.id, { allowActivate: true }),
+  );
+  const updatedGrant = await store.updateGuiGrant(
+    grant.id,
+    { allowActivate: true },
+    true,
+  );
+  assert.equal(updatedGrant.allowActivate, true);
+
+  // T0 预检：区域内 operable=true，区域外包含 OUT_OF_ALLOWED_REGION
+  const okPf = await store.preflightGuiGrant(grant.id, {
+    point: { unit: "normalized", x: 0.5, y: 0.85 },
+  });
+  assert.equal(okPf.operable, true);
+  assert.equal(okPf.inAllowedRegion, true);
+
+  const outPf = await store.preflightGuiGrant(grant.id, {
+    point: { unit: "normalized", x: 0.1, y: 0.1 },
+  });
+  assert.equal(outPf.operable, false);
+  assert.ok(outPf.blockers.includes("OUT_OF_ALLOWED_REGION"));
+
+  // 总开关默认关闭：拦截写操作
+  const disabledRec = await store.executeGuiAction(
+    grant.id,
+    { kind: "click", point: { unit: "normalized", x: 0.5, y: 0.85 } },
+    true,
+  );
+  assert.equal(disabledRec.status, "blocked_disabled");
+
+  await store.updateGuiSettings({ enabled: true });
+
+  // T1 缺少 confirm=true 被拦截，有 confirm=true 正常完成
+  const unconfirmed = await store.executeGuiAction(
+    grant.id,
+    { kind: "click", point: { unit: "normalized", x: 0.5, y: 0.85 } },
+    false,
+  );
+  assert.equal(unconfirmed.status, "blocked_confirm_required");
+  const clicked = await store.executeGuiAction(
+    grant.id,
+    { kind: "click", point: { unit: "normalized", x: 0.5, y: 0.85 } },
+    true,
+  );
+  assert.equal(clicked.status, "completed");
+
+  // T4 危险热键与明文凭据永久硬阻断
+  const t4 = await store.executeGuiAction(grant.id, {
+    kind: "hotkey",
+    key: "alt+f4",
+  });
+  assert.equal(t4.status, "blocked_t4");
+  const cred = await store.executeGuiAction(grant.id, {
+    kind: "type_text",
+    text: "密码: secret123",
+  });
+  assert.equal(cred.status, "blocked_credential");
+
+  // T2 经 approval.respond 批准完成
+  const typePromise = store.executeGuiAction(grant.id, {
+    kind: "type_text",
+    text: "你好世界",
+  });
+  await store.refreshApprovals();
+  const typeApproval = store
+    .getSnapshot()
+    .approvals.find((item) => item.toolName === "gui.type_text");
+  assert.ok(typeApproval, "T2 type_text 应进入待审批收件箱");
+  await store.respondApproval(typeApproval!.id, true);
+  const typedReceipt = await typePromise;
+  assert.equal(typedReceipt.status, "completed");
+  assert.equal(typedReceipt.approvalStatus, "approved");
+
+  // T3 经 approval.respond 拒绝收敛为 approval_rejected
+  const submitPromise = store.executeGuiAction(grant.id, {
+    kind: "submit_key",
+    key: "enter",
+  });
+  await store.refreshApprovals();
+  const submitApproval = store
+    .getSnapshot()
+    .approvals.find((item) => item.toolName === "gui.submit_key");
+  assert.ok(submitApproval, "T3 submit_key 应进入待审批收件箱");
+  await store.respondApproval(submitApproval!.id, false);
+  const submitReceipt = await submitPromise;
+  assert.equal(submitReceipt.status, "approval_rejected");
+  assert.equal(submitReceipt.approvalStatus, "rejected");
+
+  const receipts = await store.listGuiReceipts({ grantId: grant.id });
+  assert.equal(receipts.length, 7);
+  const audits = await store.listGuiAudits();
+  assert.ok(audits.length >= 6);
+
+  const removed = await store.removeGuiGrant(grant.id);
+  assert.deepEqual(removed, { removed: true });
+});

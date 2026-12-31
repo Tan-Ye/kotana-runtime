@@ -8,6 +8,9 @@ import {
   DESKTOP_OBSERVATION_STATUS_LABELS,
   DESKTOP_PRIVACY_LABELS,
   DESKTOP_READING_MODE_LABELS,
+  GUI_ACTION_KIND_LABELS,
+  GUI_GRANT_HEALTH_LABELS,
+  GUI_RECEIPT_STATUS_LABELS,
   MAX_WEB_BOOKMARK_URLS,
   MAX_WEB_FEED_URLS,
   MEDIA_MODE_LABELS,
@@ -25,9 +28,12 @@ import {
   formatDndWindow,
   formatLifeDuration,
   groupHomeFilesBySubdir,
+  parseGuiPointInput,
+  parseGuiRegionsInput,
   parseNormalizedCropInput,
   resolveMemoryExperience,
   validateDesktopSettingsPatch,
+  validateGuiSettingsPatch,
   validateWebExploreUrl,
   validateWebSearchEndpoint,
 } from "../web/src/lib/observer-helpers.ts";
@@ -298,4 +304,46 @@ test("parseNormalizedCropInput 与 validateDesktopSettingsPatch 正确校验桌�
   assert.equal(validateDesktopSettingsPatch({ ocrScaleFactor: 5 }).ok, false);
   assert.equal(validateDesktopSettingsPatch({ visionMaxTokens: 1024 }).ok, false);
   assert.equal(validateDesktopSettingsPatch({ pollIntervalMs: 500 }).ok, false);
+});
+
+test("validateGuiSettingsPatch、parseGuiRegionsInput 与 parseGuiPointInput 校验受控操作参数", () => {
+  assert.equal(GUI_ACTION_KIND_LABELS.submit_key, "提交按键（T3）");
+  assert.equal(GUI_GRANT_HEALTH_LABELS.circuit_open, "连续失败（已熔断）");
+  assert.equal(GUI_RECEIPT_STATUS_LABELS.blocked_t4, "高危操作拦截（T4）");
+
+  assert.deepEqual(
+    validateGuiSettingsPatch({
+      maxActionsPerMinute: 12,
+      maxConsecutiveFailures: 3,
+      maxTextLength: 500,
+      approvalTimeoutMs: 120_000,
+    }),
+    { ok: true },
+  );
+  assert.equal(validateGuiSettingsPatch({ maxActionsPerMinute: 0 }).ok, false);
+  assert.equal(validateGuiSettingsPatch({ maxConsecutiveFailures: 11 }).ok, false);
+  assert.equal(validateGuiSettingsPatch({ maxTextLength: 2001 }).ok, false);
+  assert.equal(validateGuiSettingsPatch({ approvalTimeoutMs: 1000 }).ok, false);
+
+  assert.deepEqual(
+    parseGuiRegionsInput("0.33,0.75,0.65,0.22\n0,0,0.5,0.5", "normalized"),
+    {
+      ok: true,
+      regions: [
+        { unit: "normalized", x: 0.33, y: 0.75, width: 0.65, height: 0.22 },
+        { unit: "normalized", x: 0, y: 0, width: 0.5, height: 0.5 },
+      ],
+    },
+  );
+  assert.equal(parseGuiRegionsInput("   ", "normalized").ok, false);
+  assert.equal(parseGuiRegionsInput("0.6,0,0.5,1", "normalized").ok, false);
+  assert.equal(parseGuiRegionsInput("10,10.5,100,100", "pixels").ok, false);
+
+  assert.deepEqual(parseGuiPointInput("0.5, 0.8", "normalized"), {
+    ok: true,
+    point: { unit: "normalized", x: 0.5, y: 0.8 },
+  });
+  assert.equal(parseGuiPointInput("1.2,0.5", "normalized").ok, false);
+  assert.equal(parseGuiPointInput("10,20", "pixels").ok, true);
+  assert.equal(parseGuiPointInput("-1,20", "pixels").ok, false);
 });

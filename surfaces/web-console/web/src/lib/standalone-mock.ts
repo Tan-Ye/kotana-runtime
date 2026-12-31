@@ -75,6 +75,14 @@ import type {
   WebExplorerSearchDepthView,
   WebExplorerSearchSelectionView,
   WebExplorerStatusView,
+  DesktopOperatorSettingsView,
+  GuiActionKindView,
+  GuiActionReceiptStatusView,
+  GuiActionReceiptView,
+  GuiActionView,
+  GuiAuditRecordView,
+  GuiRegionRectView,
+  GuiWriteGrantView,
 } from "./types.ts";
 
 /** 独立桩宿主对外提供的两个处理入口（对应 Tauri 的两个 invoke 命令）。 */
@@ -1576,6 +1584,83 @@ export function createStandaloneMockResponder(
       createdAt: iso(-600_000),
     },
   ];
+  let mockGuiSettings: DesktopOperatorSettingsView = {
+    schemaVersion: 1,
+    enabled: false,
+    maxActionsPerMinute: 12,
+    maxConsecutiveFailures: 3,
+    maxTextLength: 500,
+    captureFrameFingerprints: true,
+    approvalTimeoutMs: 120_000,
+    updatedAt: iso(-600_000),
+  };
+  let mockGuiGrants: GuiWriteGrantView[] = [];
+  let mockGuiReceipts: GuiActionReceiptView[] = [];
+  let mockGuiAudits: GuiAuditRecordView[] = [
+    {
+      schemaVersion: 1,
+      id: "gaud-gui-seed-1",
+      kind: "settings.updated",
+      summary: "离线检视模式已初始化受控桌面操作默认设置（总开关关闭、零操作许可）",
+      createdAt: iso(-600_000),
+    },
+  ];
+  const mockGuiCounters = {
+    preflights: 0,
+    completed: 0,
+    blocked: 0,
+    failed: 0,
+    approvalDenied: 0,
+    rateLimited: 0,
+    mismatchDisarmed: 0,
+    circuitOpened: 0,
+  };
+  const pendingGuiApprovals = new Map<
+    string,
+    (approved: boolean) => void
+  >();
+  const appendGuiAudit = (
+    kind: GuiAuditRecordView["kind"],
+    summary: string,
+    grantId?: string,
+    receiptId?: string,
+  ): void => {
+    mockGuiAudits = [
+      ...mockGuiAudits,
+      {
+        schemaVersion: 1,
+        id: `gaud-gui-${Date.now().toString(36)}-${mockGuiAudits.length + 1}`,
+        kind,
+        summary,
+        ...(grantId ? { grantId } : {}),
+        ...(receiptId ? { receiptId } : {}),
+        createdAt: iso(),
+      },
+    ];
+  };
+  const VALID_GUI_ACTIONS = new Set<string>([
+    "click",
+    "scroll",
+    "type_text",
+    "hotkey",
+    "submit_key",
+    "submit_click",
+  ]);
+  const ALLOWED_GUI_HOTKEYS = new Set<string>([
+    "ctrl+a",
+    "backspace",
+    "escape",
+    "tab",
+    "up",
+    "down",
+    "left",
+    "right",
+    "home",
+    "end",
+  ]);
+  const ALLOWED_GUI_SUBMIT_KEYS = new Set<string>(["enter", "ctrl+enter"]);
+  const mockGuiCredentialRe =
+    /(?:sk-[A-Za-z0-9]{16,}|(?:密码|口令|password|token|api[_\s-]?key)\s*[:=：]\s*\S+)/iu;
   const mockDesktopCounters = {
     captures: 0,
     unchangedSkipped: 0,
@@ -3633,6 +3718,475 @@ export function createStandaloneMockResponder(
           durationMs: 14,
         };
       }
+      case "gui.get":
+        return {
+          settings: mockGuiSettings,
+          grants: mockGuiGrants,
+          recentReceipts: mockGuiReceipts.slice(-30),
+          recentAudits: mockGuiAudits.slice(-40),
+          counters: { ...mockGuiCounters },
+          paused: executionControl.paused,
+        };
+      case "gui.settings.update": {
+        mockGuiSettings = {
+          ...mockGuiSettings,
+          ...(typeof args["enabled"] === "boolean"
+            ? { enabled: args["enabled"] }
+            : {}),
+          ...(typeof args["maxActionsPerMinute"] === "number"
+            ? { maxActionsPerMinute: args["maxActionsPerMinute"] }
+            : {}),
+          ...(typeof args["maxConsecutiveFailures"] === "number"
+            ? { maxConsecutiveFailures: args["maxConsecutiveFailures"] }
+            : {}),
+          ...(typeof args["maxTextLength"] === "number"
+            ? { maxTextLength: args["maxTextLength"] }
+            : {}),
+          ...(typeof args["captureFrameFingerprints"] === "boolean"
+            ? { captureFrameFingerprints: args["captureFrameFingerprints"] }
+            : {}),
+          ...(typeof args["approvalTimeoutMs"] === "number"
+            ? { approvalTimeoutMs: args["approvalTimeoutMs"] }
+            : {}),
+          updatedAt: iso(),
+        };
+        appendGuiAudit(
+          "settings.updated",
+          `更新受控操作设置（enabled=${mockGuiSettings.enabled}, maxPerMin=${mockGuiSettings.maxActionsPerMinute}）`,
+        );
+        return mockGuiSettings;
+      }
+      case "gui.grant.add": {
+        if (args["confirm"] !== true) {
+          throw new Error("新增窗口操作许可需要显式确认（confirm=true）");
+        }
+        const label = String(args["label"] ?? "").trim();
+        if (!label) throw new Error("操作许可标签 label 不能为空");
+        const targetRaw = (args["target"] ?? {}) as Record<string, unknown>;
+        const hwnd = String(targetRaw["hwnd"] ?? "").trim();
+        const pid = Number(targetRaw["pid"] ?? 0);
+        const processStartTime = String(
+          targetRaw["processStartTime"] ?? "",
+        ).trim();
+        if (!hwnd || !Number.isInteger(pid) || pid <= 0 || !processStartTime) {
+          throw new Error("target 必须包含完整的 hwnd、pid 与 processStartTime");
+        }
+        const actionsRaw = Array.isArray(args["allowedActions"])
+          ? (args["allowedActions"] as string[])
+          : [];
+        if (
+          actionsRaw.length === 0 ||
+          actionsRaw.some((item) => !VALID_GUI_ACTIONS.has(item))
+        ) {
+          throw new Error("allowedActions 必须是非空的有效动作数组");
+        }
+        const regionsRaw = Array.isArray(args["allowedRegions"])
+          ? (args["allowedRegions"] as GuiRegionRectView[])
+          : [];
+        if (regionsRaw.length === 0) {
+          throw new Error("allowedRegions 必须是非空允许区域数组");
+        }
+        const duplicate = mockGuiGrants.find(
+          (g) =>
+            g.target.hwnd.toLowerCase() === hwnd.toLowerCase() &&
+            g.target.pid === pid &&
+            g.target.processStartTime === processStartTime,
+        );
+        if (duplicate) {
+          throw new Error(`该窗口三元组已存在操作许可（grantId=${duplicate.id}）`);
+        }
+        const matched = mockDesktopWindows.find(
+          (w) =>
+            w.hwnd.toLowerCase() === hwnd.toLowerCase() &&
+            w.pid === pid &&
+            w.processStartTime === processStartTime,
+        );
+        const nowIso = iso();
+        const grant: GuiWriteGrantView = {
+          id: `gui-${(mockGuiGrants.length + 1).toString().padStart(2, "0")}`,
+          label,
+          target: { hwnd: matched?.hwnd ?? hwnd, pid, processStartTime },
+          allowedActions: [...new Set(actionsRaw)] as GuiActionKindView[],
+          allowedRegions: regionsRaw,
+          coordinateSpace:
+            args["coordinateSpace"] === "window" ? "window" : "client",
+          allowActivate: args["allowActivate"] === true,
+          ...(typeof args["observerBindingId"] === "string" &&
+          args["observerBindingId"].trim()
+            ? { observerBindingId: args["observerBindingId"].trim() }
+            : {}),
+          enabled: args["enabled"] !== false,
+          health: matched?.isMinimized ? "minimized" : "active",
+          consecutiveFailures: 0,
+          windowTitleSnapshot: matched?.title ?? label,
+          processNameSnapshot: matched?.processName ?? "Unknown.exe",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        mockGuiGrants = [...mockGuiGrants, grant];
+        appendGuiAudit(
+          "grant.added",
+          `新增窗口操作许可：${grant.label}（${grant.processNameSnapshot} ${grant.target.hwnd}）`,
+          grant.id,
+        );
+        return grant;
+      }
+      case "gui.grant.update": {
+        const grantId = String(args["grantId"] ?? "");
+        const idx = mockGuiGrants.findIndex((g) => g.id === grantId);
+        if (idx === -1) throw new Error(`未找到操作许可：${grantId}`);
+        const current = mockGuiGrants[idx]!;
+        if (args["enabled"] === true && current.health === "binding_mismatch") {
+          throw new Error("身份失配的操作许可禁止原地启用，请移除后重新扫描创建。");
+        }
+        const enablingActivate =
+          args["allowActivate"] === true && !current.allowActivate;
+        if (enablingActivate && args["confirm"] !== true) {
+          throw new Error("开启 allowActivate 必须显式确认（confirm=true）");
+        }
+        const resettingCircuit =
+          args["enabled"] === true && current.health === "circuit_open";
+        if (resettingCircuit && args["confirm"] !== true) {
+          throw new Error("解除熔断并重新启用必须显式确认（confirm=true）");
+        }
+        const next: GuiWriteGrantView = {
+          ...current,
+          ...(typeof args["label"] === "string" && args["label"].trim()
+            ? { label: args["label"].trim() }
+            : {}),
+          ...(Array.isArray(args["allowedActions"]) &&
+          args["allowedActions"].length > 0
+            ? {
+                allowedActions: [
+                  ...new Set(args["allowedActions"] as string[]),
+                ] as GuiActionKindView[],
+              }
+            : {}),
+          ...(Array.isArray(args["allowedRegions"]) &&
+          args["allowedRegions"].length > 0
+            ? { allowedRegions: args["allowedRegions"] as GuiRegionRectView[] }
+            : {}),
+          ...(args["coordinateSpace"] === "client" ||
+          args["coordinateSpace"] === "window"
+            ? { coordinateSpace: args["coordinateSpace"] }
+            : {}),
+          ...(typeof args["allowActivate"] === "boolean"
+            ? { allowActivate: args["allowActivate"] }
+            : {}),
+          ...(typeof args["enabled"] === "boolean"
+            ? { enabled: args["enabled"] }
+            : {}),
+          ...(resettingCircuit
+            ? { health: "active" as const, consecutiveFailures: 0 }
+            : {}),
+          updatedAt: iso(),
+        };
+        mockGuiGrants = mockGuiGrants.map((g, i) => (i === idx ? next : g));
+        appendGuiAudit("grant.updated", `更新操作许可：${next.label}`, next.id);
+        return next;
+      }
+      case "gui.grant.remove": {
+        const grantId = String(args["grantId"] ?? "");
+        const before = mockGuiGrants.length;
+        mockGuiGrants = mockGuiGrants.filter((g) => g.id !== grantId);
+        if (mockGuiGrants.length < before) {
+          appendGuiAudit("grant.removed", `移除操作许可：${grantId}`, grantId);
+          return { removed: true };
+        }
+        return { removed: false };
+      }
+      case "gui.preflight": {
+        const grantId = String(args["grantId"] ?? "");
+        const grant = mockGuiGrants.find((g) => g.id === grantId);
+        if (!grant) throw new Error(`未找到操作许可：${grantId}`);
+        mockGuiCounters.preflights += 1;
+        const point = args["point"] as
+          | { unit: "normalized" | "pixels"; x: number; y: number }
+          | undefined;
+        let inAllowedRegion: boolean | undefined;
+        let resolvedPoint:
+          | { localX: number; localY: number; screenX: number; screenY: number }
+          | undefined;
+        if (point) {
+          const matched = mockDesktopWindows.find(
+            (w) => w.hwnd.toLowerCase() === grant.target.hwnd.toLowerCase(),
+          );
+          const cw = matched?.clientBounds.width ?? 840;
+          const ch = matched?.clientBounds.height ?? 560;
+          const cx = matched?.clientBounds.x ?? 120;
+          const cy = matched?.clientBounds.y ?? 80;
+          const localX =
+            point.unit === "normalized" ? Math.round(point.x * cw) : point.x;
+          const localY =
+            point.unit === "normalized" ? Math.round(point.y * ch) : point.y;
+          resolvedPoint = {
+            localX,
+            localY,
+            screenX: cx + localX,
+            screenY: cy + localY,
+          };
+          inAllowedRegion = grant.allowedRegions.some((r) => {
+            if (r.unit === point.unit) {
+              return (
+                point.x >= r.x &&
+                point.y >= r.y &&
+                point.x <= r.x + r.width &&
+                point.y <= r.y + r.height
+              );
+            }
+            return true;
+          });
+        }
+        const blockers: string[] = [];
+        if (grant.health === "minimized") blockers.push("WINDOW_MINIMIZED");
+        if (inAllowedRegion === false) blockers.push("OUT_OF_ALLOWED_REGION");
+        appendGuiAudit(
+          "preflight.checked",
+          `预检操作许可「${grant.label}」：operable=${blockers.length === 0}`,
+          grant.id,
+        );
+        return {
+          schemaVersion: 1,
+          checkedAt: iso(),
+          target: grant.target,
+          window: {
+            hwnd: grant.target.hwnd,
+            pid: grant.target.pid,
+            processStartTime: grant.target.processStartTime,
+            processName: grant.processNameSnapshot,
+            title: grant.windowTitleSnapshot,
+            className: "Chrome_WidgetWin_1",
+            state: grant.health === "minimized" ? "minimized" : "normal",
+            bounds: { x: 120, y: 80, width: 840, height: 560 },
+            clientBounds: { x: 120, y: 80, width: 840, height: 560 },
+            dpi: 96,
+            scaleFactor: 1,
+            isForeground: true,
+            isMinimized: grant.health === "minimized",
+            isVisible: true,
+            isCloaked: false,
+          },
+          operable: blockers.length === 0,
+          blockers,
+          isForeground: true,
+          ...(resolvedPoint === undefined ? {} : { resolvedPoint }),
+          ...(inAllowedRegion === undefined ? {} : { inAllowedRegion }),
+          ...(resolvedPoint === undefined ? {} : { occluded: false }),
+        };
+      }
+      case "gui.action.execute": {
+        const grantId = String(args["grantId"] ?? "");
+        const grant = mockGuiGrants.find((g) => g.id === grantId);
+        if (!grant) throw new Error(`未找到操作许可：${grantId}`);
+        const action = (args["action"] ?? {}) as GuiActionView;
+        const focusPolicy = grant.allowActivate
+          ? ("allow_activate" as const)
+          : ("require_foreground" as const);
+        const makeReceipt = (
+          status: GuiActionReceiptStatusView,
+          tier: GuiActionReceiptView["tier"],
+          summary: string,
+          extra?: Partial<GuiActionReceiptView>,
+        ): GuiActionReceiptView => {
+          const rec: GuiActionReceiptView = {
+            schemaVersion: 1,
+            id: `guir-${Date.now().toString(36)}-${mockGuiReceipts.length + 1}`,
+            grantId: grant.id,
+            grantLabel: grant.label,
+            target: grant.target,
+            actionKind: action.kind,
+            tier,
+            status,
+            summary,
+            focusPolicy,
+            durationMs: 18,
+            executedAt: iso(),
+            ...extra,
+          };
+          mockGuiReceipts = [...mockGuiReceipts, rec];
+          if (status === "completed") mockGuiCounters.completed += 1;
+          else if (status === "approval_rejected" || status === "approval_expired")
+            mockGuiCounters.approvalDenied += 1;
+          else if (status === "failed") mockGuiCounters.failed += 1;
+          else mockGuiCounters.blocked += 1;
+          appendGuiAudit(
+            status === "completed"
+              ? "action.completed"
+              : status === "approval_rejected" || status === "approval_expired"
+                ? "action.approval_denied"
+                : status === "failed"
+                  ? "action.failed"
+                  : "action.blocked",
+            summary,
+            grant.id,
+            rec.id,
+          );
+          return rec;
+        };
+
+        const tier: GuiActionReceiptView["tier"] =
+          action.kind === "click" || action.kind === "scroll"
+            ? "T1"
+            : action.kind === "submit_key" || action.kind === "submit_click"
+              ? "T3"
+              : "T2";
+
+        if (executionControl.paused) {
+          return makeReceipt("blocked_paused", tier, `急停拦截：${action.kind}`, {
+            errorCode: "PAUSED",
+          });
+        }
+        if (!mockGuiSettings.enabled) {
+          return makeReceipt(
+            "blocked_disabled",
+            tier,
+            `总开关未开启，已拦截：${action.kind}`,
+            { errorCode: "GUI_DISABLED" },
+          );
+        }
+        if (!grant.enabled || grant.health === "binding_mismatch" || grant.health === "circuit_open") {
+          return makeReceipt(
+            "blocked_grant_disabled",
+            tier,
+            `许可「${grant.label}」未启用或已禁用`,
+            { errorCode: "GRANT_DISABLED" },
+          );
+        }
+        if (
+          action.kind === "type_text" &&
+          mockGuiCredentialRe.test(action.text)
+        ) {
+          return makeReceipt(
+            "blocked_credential",
+            "T4",
+            "待输入文本疑似包含明文凭据，已拦截。",
+            { errorCode: "CREDENTIAL_BLOCKED" },
+          );
+        }
+        if (
+          action.kind === "hotkey" &&
+          !ALLOWED_GUI_HOTKEYS.has(action.key.trim().toLowerCase())
+        ) {
+          return makeReceipt(
+            "blocked_t4",
+            "T4",
+            `高危或非白名单按键已永久阻断：${action.key}`,
+            { errorCode: "T4_BLOCKED" },
+          );
+        }
+        if (
+          action.kind === "submit_key" &&
+          !ALLOWED_GUI_SUBMIT_KEYS.has(action.key.trim().toLowerCase())
+        ) {
+          return makeReceipt(
+            "blocked_t4",
+            "T4",
+            `非法提交键已阻断：${action.key}`,
+            { errorCode: "T4_BLOCKED" },
+          );
+        }
+        if (!grant.allowedActions.includes(action.kind)) {
+          return makeReceipt(
+            "blocked_action_not_allowed",
+            tier,
+            `动作 ${action.kind} 不在许可允许列表内`,
+            { errorCode: "ACTION_NOT_ALLOWED" },
+          );
+        }
+        if (tier === "T1") {
+          if (args["confirm"] !== true) {
+            return makeReceipt(
+              "blocked_confirm_required",
+              "T1",
+              `T1 动作缺少 confirm=true：${action.kind}`,
+              { errorCode: "CONFIRM_REQUIRED" },
+            );
+          }
+          return makeReceipt(
+            "completed",
+            "T1",
+            `已完成 T1 ${action.kind}（离线模拟）`,
+            { frameChanged: true },
+          );
+        }
+
+        // T2 / T3：进入审批队列并等待 approval.respond 收敛
+        const approvalId = `appr-gui-${Date.now().toString(36)}-${mockGuiReceipts.length + 1}`;
+        const detailText =
+          action.kind === "type_text"
+            ? `输入 ${Array.from(action.text).length} 字`
+            : action.kind === "hotkey" || action.kind === "submit_key"
+              ? `按键 ${action.key}`
+              : `提交点击 (${action.point.x},${action.point.y})`;
+        const req: ApprovalRequest = {
+          schemaVersion: 1,
+          id: approvalId,
+          origin: "web",
+          title: `${tier} 桌面操作：${action.kind}`,
+          detail: `目标许可：${grant.label}（${grant.target.hwnd}）\n${detailText}`,
+          toolName: `gui.${action.kind}`,
+          argsPreview: detailText,
+          preview: {
+            kind: "desktop",
+            action: `gui.${action.kind}`,
+            target: grant.processNameSnapshot,
+            window: `${grant.label} (${grant.target.hwnd})`,
+            content: detailText,
+            summary: `${tier} ${action.kind} @ ${grant.label}`,
+            detail: detailText,
+          },
+          risk: "write",
+          status: "pending",
+          createdAt: iso(),
+          expiresAt: iso(mockGuiSettings.approvalTimeoutMs),
+        };
+        approvals = [req, ...approvals];
+        return new Promise<GuiActionReceiptView>((resolve) => {
+          pendingGuiApprovals.set(approvalId, (approved) => {
+            if (approved) {
+              resolve(
+                makeReceipt(
+                  "completed",
+                  tier,
+                  `审批通过并完成 ${tier} ${action.kind}（离线模拟）`,
+                  {
+                    approvalId,
+                    approvalStatus: "approved",
+                    frameChanged: true,
+                  },
+                ),
+              );
+            } else {
+              resolve(
+                makeReceipt(
+                  "approval_rejected",
+                  tier,
+                  `审批已拒绝：${action.kind}`,
+                  {
+                    approvalId,
+                    approvalStatus: "rejected",
+                    errorCode: "APPROVAL_REJECTED",
+                  },
+                ),
+              );
+            }
+          });
+        });
+      }
+      case "gui.receipts.list": {
+        const gid =
+          typeof args["grantId"] === "string" ? args["grantId"].trim() : "";
+        const st =
+          typeof args["status"] === "string" ? args["status"].trim() : "";
+        const limit = Math.max(1, Number(args["limit"] ?? 50));
+        return mockGuiReceipts
+          .filter((r) => (!gid || r.grantId === gid) && (!st || r.status === st))
+          .slice(-limit);
+      }
+      case "gui.audit.list": {
+        const limit = Math.max(1, Number(args["limit"] ?? 50));
+        return mockGuiAudits.slice(-limit);
+      }
       case "proactive.get":
         return proactive;
       case "proactive.update":
@@ -3788,6 +4342,11 @@ export function createStandaloneMockResponder(
         const nextStatus = approved ? ("approved" as const) : ("rejected" as const);
         const updated: ApprovalRequest = { ...target, status: nextStatus };
         approvals = approvals.filter((item) => item.id !== id);
+        const guiResolver = pendingGuiApprovals.get(id);
+        if (guiResolver) {
+          pendingGuiApprovals.delete(id);
+          guiResolver(approved);
+        }
 
         const followUp = {
           id: `msg-appr-${Date.now().toString(36)}`,

@@ -34,6 +34,7 @@ const REQUIRED_SOURCE_ENTRIES = Object.freeze([
   "tools/task-analyzer/package.json",
   "tools/web-explorer/src/index.ts",
   "tools/desktop-observer/src/index.ts",
+  "tools/desktop-operator/src/index.ts",
   "surfaces/qq-channel/package.json",
 ]);
 
@@ -350,6 +351,16 @@ export function checkReleasePreflight(repoRoot) {
         findFirstExisting(root, [
           "tools/desktop-observer/native/target/release/desktop-observer-helper.exe",
           "tools/desktop-observer/native/target/debug/desktop-observer-helper.exe",
+        ]) ?? null,
+    },
+    {
+      name: "desktop-operator-helper-exe",
+      label: "受控桌面操作原生辅助程序",
+      requiredForPack: true,
+      path:
+        findFirstExisting(root, [
+          "tools/desktop-operator/native/target/release/desktop-operator-helper.exe",
+          "tools/desktop-operator/native/target/debug/desktop-operator-helper.exe",
         ]) ?? null,
     },
     {

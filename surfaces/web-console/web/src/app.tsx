@@ -395,6 +395,32 @@ export function App({
         bindingId: string,
         options?: Parameters<typeof store.inspectDesktopUia>[1],
       ) => store.inspectDesktopUia(bindingId, options),
+      getGui: () => store.getGui(),
+      updateGuiSettings: (
+        patch: Parameters<typeof store.updateGuiSettings>[0],
+      ) => store.updateGuiSettings(patch),
+      addGuiGrant: (input: Parameters<typeof store.addGuiGrant>[0]) =>
+        store.addGuiGrant(input),
+      updateGuiGrant: (
+        grantId: string,
+        patch: Parameters<typeof store.updateGuiGrant>[1],
+        confirm?: boolean,
+      ) => store.updateGuiGrant(grantId, patch, confirm),
+      removeGuiGrant: (grantId: string) => store.removeGuiGrant(grantId),
+      preflightGuiGrant: (
+        grantId: string,
+        options?: Parameters<typeof store.preflightGuiGrant>[1],
+      ) => store.preflightGuiGrant(grantId, options),
+      executeGuiAction: (
+        grantId: string,
+        action: Parameters<typeof store.executeGuiAction>[1],
+        confirm?: boolean,
+      ) => store.executeGuiAction(grantId, action, confirm),
+      listGuiReceipts: (
+        options?: Parameters<typeof store.listGuiReceipts>[0],
+      ) => store.listGuiReceipts(options),
+      listGuiAudits: (limit?: number) => store.listGuiAudits(limit),
+      refreshApprovals: () => store.refreshApprovals(),
     }),
     [store],
   );
@@ -666,7 +692,8 @@ export function App({
     tab === "environment" ||
     tab === "multimodal" ||
     tab === "web" ||
-    tab === "desktop"
+    tab === "desktop" ||
+    tab === "gui"
       ? tab
       : "vitals";
   const automationTab: AutomationTab = tab === "agents" ? "agents" : "watch";

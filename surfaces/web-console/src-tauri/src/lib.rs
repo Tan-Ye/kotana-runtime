@@ -989,6 +989,21 @@ fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
     }
 }
 
+/// 默认 JSONL 请求等待超时。
+const KOTANA_DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 受控 GUI 操作最长需等待审批（MAX_GUI_APPROVAL_TIMEOUT_MS = 300s）+ 执行余量。
+const KOTANA_GUI_EXECUTE_TIMEOUT: Duration = Duration::from_secs(330);
+
+/// 按方法选择 JSONL 请求超时时间。
+fn kotana_request_timeout(method: &str) -> Duration {
+    if method == "gui.action.execute" {
+        KOTANA_GUI_EXECUTE_TIMEOUT
+    } else {
+        KOTANA_DEFAULT_TIMEOUT
+    }
+}
+
 /// 通过 JSONL 向父进程 Kotana 发送请求并同步等待响应。
 fn request(bridge: &BridgeState, method: &str, payload: Value) -> Result<Value, String> {
     if !wait_connected(bridge, Duration::from_millis(HANDSHAKE_TIMEOUT_MS)) {
@@ -1029,7 +1044,7 @@ fn request(bridge: &BridgeState, method: &str, payload: Value) -> Result<Value, 
         }
     }
 
-    match receiver.recv_timeout(Duration::from_secs(120)) {
+    match receiver.recv_timeout(kotana_request_timeout(method)) {
         Ok(result) => result,
         Err(mpsc::RecvTimeoutError::Timeout) => {
             if let Ok(mut pending) = bridge.pending.lock() {
@@ -1510,6 +1525,16 @@ mod tests {
         assert_eq!(launcher_timeout("/status"), LAUNCHER_TIMEOUT);
         assert_eq!(launcher_timeout("/pet"), LAUNCHER_PET_TIMEOUT);
         assert_eq!(launcher_timeout("/collector/start"), LAUNCHER_COLLECTOR_TIMEOUT);
+    }
+
+    #[test]
+    fn kotana_request_timeout_covers_gui_approval_wait() {
+        assert_eq!(kotana_request_timeout("gui.get"), KOTANA_DEFAULT_TIMEOUT);
+        assert_eq!(
+            kotana_request_timeout("gui.action.execute"),
+            KOTANA_GUI_EXECUTE_TIMEOUT
+        );
+        assert!(KOTANA_GUI_EXECUTE_TIMEOUT >= Duration::from_secs(300));
     }
 
     #[test]

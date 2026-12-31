@@ -26,6 +26,18 @@ import type {
   DesktopUiaTreeResultView,
   UpdateDesktopBindingPatchView,
   UpdateDesktopObserverSettingsInputView,
+  AddGuiGrantInputView,
+  DesktopOperatorPreflightResultView,
+  DesktopOperatorSettingsView,
+  DesktopOperatorSnapshotView,
+  GuiActionReceiptStatusView,
+  GuiActionReceiptView,
+  GuiActionView,
+  GuiAuditRecordView,
+  GuiWriteGrantView,
+  PreflightGuiGrantOptionsView,
+  UpdateDesktopOperatorSettingsInputView,
+  UpdateGuiGrantPatchView,
   CreatePersonInputView,
   CreatePersonResultView,
   ExternalChannel,
@@ -682,6 +694,50 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
 
   inspectDesktopUia(bindingId: string, options?: { readonly maxDepth?: number; readonly maxNodes?: number; readonly includeOffscreen?: boolean }): Promise<DesktopUiaTreeResultView> {
     return this.request("desktop.uia.inspect", { bindingId, ...(options ?? {}) });
+  }
+
+  getGui(): Promise<DesktopOperatorSnapshotView> {
+    return this.request("gui.get", null);
+  }
+
+  updateGuiSettings(patch: UpdateDesktopOperatorSettingsInputView): Promise<DesktopOperatorSettingsView> {
+    return this.request("gui.settings.update", patch);
+  }
+
+  addGuiGrant(input: AddGuiGrantInputView): Promise<GuiWriteGrantView> {
+    return this.request("gui.grant.add", input);
+  }
+
+  updateGuiGrant(grantId: string, patch: UpdateGuiGrantPatchView, confirm?: boolean): Promise<GuiWriteGrantView> {
+    return this.request("gui.grant.update", {
+      grantId,
+      ...patch,
+      ...(confirm === undefined ? {} : { confirm }),
+    });
+  }
+
+  removeGuiGrant(grantId: string): Promise<{ readonly removed: boolean }> {
+    return this.request("gui.grant.remove", { grantId });
+  }
+
+  preflightGuiGrant(grantId: string, options?: PreflightGuiGrantOptionsView): Promise<DesktopOperatorPreflightResultView> {
+    return this.request("gui.preflight", { grantId, ...(options ?? {}) });
+  }
+
+  executeGuiAction(grantId: string, action: GuiActionView, confirm?: boolean): Promise<GuiActionReceiptView> {
+    return this.request("gui.action.execute", {
+      grantId,
+      action,
+      ...(confirm === undefined ? {} : { confirm }),
+    });
+  }
+
+  listGuiReceipts(options?: { readonly grantId?: string; readonly status?: GuiActionReceiptStatusView; readonly limit?: number }): Promise<readonly GuiActionReceiptView[]> {
+    return this.request("gui.receipts.list", options ?? {});
+  }
+
+  listGuiAudits(limit?: number): Promise<readonly GuiAuditRecordView[]> {
+    return this.request("gui.audit.list", limit === undefined ? {} : { limit });
   }
 
   getWebStatus(): Promise<WebExplorerStatusView> {

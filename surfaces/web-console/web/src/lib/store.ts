@@ -28,6 +28,18 @@ import type {
   DesktopUiaTreeResultView,
   UpdateDesktopBindingPatchView,
   UpdateDesktopObserverSettingsInputView,
+  AddGuiGrantInputView,
+  DesktopOperatorPreflightResultView,
+  DesktopOperatorSettingsView,
+  DesktopOperatorSnapshotView,
+  GuiActionReceiptStatusView,
+  GuiActionReceiptView,
+  GuiActionView,
+  GuiAuditRecordView,
+  GuiWriteGrantView,
+  PreflightGuiGrantOptionsView,
+  UpdateDesktopOperatorSettingsInputView,
+  UpdateGuiGrantPatchView,
   CreatePersonInputView,
   CreatePersonResultView,
   ExternalChannel,
@@ -1133,6 +1145,59 @@ export class KotanaStore {
     },
   ): Promise<DesktopUiaTreeResultView> {
     return this.bridge.inspectDesktopUia(bindingId, options);
+  }
+
+  getGui(): Promise<DesktopOperatorSnapshotView> {
+    return this.bridge.getGui();
+  }
+
+  updateGuiSettings(
+    patch: UpdateDesktopOperatorSettingsInputView,
+  ): Promise<DesktopOperatorSettingsView> {
+    return this.bridge.updateGuiSettings(patch);
+  }
+
+  addGuiGrant(input: AddGuiGrantInputView): Promise<GuiWriteGrantView> {
+    return this.bridge.addGuiGrant(input);
+  }
+
+  updateGuiGrant(
+    grantId: string,
+    patch: UpdateGuiGrantPatchView,
+    confirm?: boolean,
+  ): Promise<GuiWriteGrantView> {
+    return this.bridge.updateGuiGrant(grantId, patch, confirm);
+  }
+
+  removeGuiGrant(grantId: string): Promise<{ readonly removed: boolean }> {
+    return this.bridge.removeGuiGrant(grantId);
+  }
+
+  preflightGuiGrant(
+    grantId: string,
+    options?: PreflightGuiGrantOptionsView,
+  ): Promise<DesktopOperatorPreflightResultView> {
+    return this.bridge.preflightGuiGrant(grantId, options);
+  }
+
+  executeGuiAction(
+    grantId: string,
+    action: GuiActionView,
+    confirm?: boolean,
+  ): Promise<GuiActionReceiptView> {
+    return this.bridge.executeGuiAction(grantId, action, confirm);
+  }
+
+  listGuiReceipts(options?: {
+    readonly grantId?: string;
+    readonly status?: GuiActionReceiptStatusView;
+    readonly limit?: number;
+  }): Promise<readonly GuiActionReceiptView[]> {
+    return this.bridge.listGuiReceipts(options);
+  }
+
+  listGuiAudits(limit?: number): Promise<readonly GuiAuditRecordView[]> {
+    return this.bridge.listGuiAudits(limit);
   }
 
   /** 读取人格。 */

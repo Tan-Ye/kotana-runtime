@@ -70,6 +70,7 @@ async function writeValidFixture(root, version = "0.1.0") {
   await writeText(root, "tools/task-analyzer/package.json", '{"name":"task-analyzer"}\n');
   await writeText(root, "tools/web-explorer/src/index.ts", "// entry\n");
   await writeText(root, "tools/desktop-observer/src/index.ts", "// entry\n");
+  await writeText(root, "tools/desktop-operator/src/index.ts", "// entry\n");
   await writeText(root, "surfaces/qq-channel/package.json", '{"name":"qq-channel"}\n');
 }
 
@@ -94,10 +95,16 @@ test("完整一致的最小仓库夹具通过硬校验，并准确报告产物 m
     assert.equal(byName["kotana-pet-skins"].status, "ready");
     assert.equal(byName["web-console-exe"].status, "missing");
     assert.equal(byName["desktop-observer-helper-exe"].status, "missing");
+    assert.equal(byName["desktop-operator-helper-exe"].status, "missing");
 
     await writeText(
       root,
       "tools/desktop-observer/native/target/release/desktop-observer-helper.exe",
+      "exe",
+    );
+    await writeText(
+      root,
+      "tools/desktop-operator/native/target/release/desktop-operator-helper.exe",
       "exe",
     );
     const afterHelper = checkReleasePreflight(root);
@@ -105,6 +112,10 @@ test("完整一致的最小仓库夹具通过硬校验，并准确报告产物 m
       (item) => item.name === "desktop-observer-helper-exe",
     );
     assert.equal(helperEntry?.status, "ready");
+    const operatorHelperEntry = afterHelper.artifacts.find(
+      (item) => item.name === "desktop-operator-helper-exe",
+    );
+    assert.equal(operatorHelperEntry?.status, "ready");
   });
 });
 
@@ -161,10 +172,12 @@ test("缺少核心工具入口时校验失败", async () => {
   await withFixtureRepo(async (root) => {
     await rm(join(root, "tools/butler/src/lib.js"));
     await rm(join(root, "tools/web-explorer/src/index.ts"));
+    await rm(join(root, "tools/desktop-operator/src/index.ts"));
     const report = checkReleasePreflight(root);
     assert.equal(report.ok, false);
     assert.ok(report.errors.some((msg) => msg.includes("tools/butler/src/lib.js")));
     assert.ok(report.errors.some((msg) => msg.includes("tools/web-explorer/src/index.ts")));
+    assert.ok(report.errors.some((msg) => msg.includes("tools/desktop-operator/src/index.ts")));
   });
 });
 

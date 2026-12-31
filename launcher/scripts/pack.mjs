@@ -23,6 +23,7 @@ import {
 } from "./portable-manifest.mjs";
 import { stageWebExplorerTool } from "./web-explorer-pack.mjs";
 import { stageDesktopObserverTool } from "./desktop-observer-pack.mjs";
+import { stageDesktopOperatorTool } from "./desktop-operator-pack.mjs";
 
 const launcherDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(launcherDir, "..");
@@ -36,6 +37,7 @@ function parseArgs(argv) {
     webConsoleExe: undefined,
     petDir: undefined,
     desktopObserverHelper: undefined,
+    desktopOperatorHelper: undefined,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -57,6 +59,9 @@ function parseArgs(argv) {
       case "--desktop-observer-helper":
         options.desktopObserverHelper = argv[++index];
         break;
+      case "--desktop-operator-helper":
+        options.desktopOperatorHelper = argv[++index];
+        break;
       case "--out":
         options.out = argv[++index];
         break;
@@ -69,7 +74,8 @@ function parseArgs(argv) {
   --launcher-exe <路径>    指定启动器 exe
   --web-console-exe <路径> 指定主界面 exe
   --pet-dir <路径>         指定桌宠目录（包含 kotana-pet.exe 与 skins/）
-  --desktop-observer-helper <路径>  指定 desktop-observer-helper.exe`);
+  --desktop-observer-helper <路径>  指定 desktop-observer-helper.exe
+  --desktop-operator-helper <路径>  指定 desktop-operator-helper.exe`);
         process.exit(0);
         break;
       default:
@@ -450,6 +456,47 @@ try {
   });
   console.log(
     `desktop-observer 已暂存：${stagedDesktop.targetDir}（${stagedDesktop.fileCount} 个文件，helper ${formatBytes(stagedDesktop.helperBytes)}）`,
+  );
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error));
+}
+
+// desktop-operator 为零 npm 运行时依赖 + 独立 Rust 原生辅助程序，
+// 暂存至 <outDir>/tools/desktop-operator/{package.json,src/,desktop-operator-helper.exe}。
+const desktopOperatorDir = join(repoRoot, "tools", "desktop-operator");
+const desktopOperatorHelper = options.desktopOperatorHelper
+  ? resolve(repoRoot, options.desktopOperatorHelper)
+  : firstFile([
+      join(
+        desktopOperatorDir,
+        "native",
+        "target",
+        "release",
+        "desktop-operator-helper.exe",
+      ),
+      join(
+        desktopOperatorDir,
+        "native",
+        "target",
+        "debug",
+        "desktop-operator-helper.exe",
+      ),
+    ]);
+
+if (!desktopOperatorHelper || !existsSync(desktopOperatorHelper)) {
+  fail(
+    "没有找到 desktop-operator-helper.exe。请先执行 `pnpm --dir tools/desktop-operator build:native`，或通过 --desktop-operator-helper 指定。",
+  );
+}
+
+try {
+  const stagedOperator = stageDesktopOperatorTool({
+    toolDir: desktopOperatorDir,
+    helperExe: desktopOperatorHelper,
+    outDir,
+  });
+  console.log(
+    `desktop-operator 已暂存：${stagedOperator.targetDir}（${stagedOperator.fileCount} 个文件，helper ${formatBytes(stagedOperator.helperBytes)}）`,
   );
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));

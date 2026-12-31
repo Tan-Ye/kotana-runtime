@@ -32,7 +32,8 @@ export type ObserverTab =
   | "environment"
   | "multimodal"
   | "web"
-  | "desktop";
+  | "desktop"
+  | "gui";
 
 /** 自动化一级页下的二级页签。 */
 export type AutomationTab = "watch" | "agents";
@@ -145,6 +146,7 @@ const OBSERVER_TABS: readonly SubTab[] = [
   { value: "multimodal", label: "多模态与空间" },
   { value: "web", label: "网络探索" },
   { value: "desktop", label: "桌面感知" },
+  { value: "gui", label: "受控操作" },
 ];
 
 const AUTOMATION_TABS: readonly SubTab[] = [

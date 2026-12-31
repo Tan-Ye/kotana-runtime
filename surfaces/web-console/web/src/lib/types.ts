@@ -2744,3 +2744,314 @@ export interface DesktopUiaTreeResultView {
   readonly maxDepthReached: boolean;
   readonly durationMs: number;
 }
+
+// ======================== Module 4B/4C: 受控桌面 GUI 操作 ========================
+
+export interface GuiWindowTargetView {
+  readonly hwnd: string;
+  readonly pid: number;
+  readonly processStartTime: string;
+}
+
+export type GuiCoordinateSpaceView = "client" | "window";
+
+export type GuiFocusPolicyView = "require_foreground" | "allow_activate";
+
+export type GuiMouseButtonView = "left" | "right";
+
+export type GuiClickCountView = 1 | 2;
+
+export type GuiPointView =
+  | {
+      readonly unit: "normalized";
+      readonly x: number;
+      readonly y: number;
+    }
+  | {
+      readonly unit: "pixels";
+      readonly x: number;
+      readonly y: number;
+    };
+
+export type GuiRegionRectView =
+  | {
+      readonly unit: "normalized";
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    }
+  | {
+      readonly unit: "pixels";
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    };
+
+export type GuiAllowedKeyNameView =
+  | "ctrl+a"
+  | "backspace"
+  | "escape"
+  | "tab"
+  | "up"
+  | "down"
+  | "left"
+  | "right"
+  | "home"
+  | "end"
+  | "enter"
+  | "ctrl+enter";
+
+export type GuiActionKindView =
+  | "click"
+  | "scroll"
+  | "type_text"
+  | "hotkey"
+  | "submit_key"
+  | "submit_click";
+
+export type GuiRiskTierView = "T0" | "T1" | "T2" | "T3" | "T4";
+
+export type GuiActionView =
+  | {
+      readonly kind: "click";
+      readonly point: GuiPointView;
+      readonly button?: GuiMouseButtonView;
+      readonly clickCount?: GuiClickCountView;
+      readonly coordinateSpace?: GuiCoordinateSpaceView;
+      readonly intentSummary?: string;
+    }
+  | {
+      readonly kind: "scroll";
+      readonly point: GuiPointView;
+      readonly deltaY: number;
+      readonly deltaX?: number;
+      readonly coordinateSpace?: GuiCoordinateSpaceView;
+      readonly intentSummary?: string;
+    }
+  | {
+      readonly kind: "type_text";
+      readonly text: string;
+      readonly intentSummary?: string;
+    }
+  | {
+      readonly kind: "hotkey";
+      readonly key: string;
+      readonly intentSummary?: string;
+    }
+  | {
+      readonly kind: "submit_key";
+      readonly key: string;
+      readonly intentSummary?: string;
+    }
+  | {
+      readonly kind: "submit_click";
+      readonly point: GuiPointView;
+      readonly button?: GuiMouseButtonView;
+      readonly clickCount?: GuiClickCountView;
+      readonly coordinateSpace?: GuiCoordinateSpaceView;
+      readonly intentSummary?: string;
+    };
+
+export type GuiGrantHealthView =
+  | "active"
+  | "binding_mismatch"
+  | "circuit_open"
+  | "window_not_found"
+  | "minimized"
+  | "hidden"
+  | "cloaked";
+
+export interface GuiWriteGrantView {
+  readonly id: string;
+  readonly label: string;
+  readonly target: GuiWindowTargetView;
+  readonly allowedActions: readonly GuiActionKindView[];
+  readonly allowedRegions: readonly GuiRegionRectView[];
+  readonly coordinateSpace: GuiCoordinateSpaceView;
+  readonly allowActivate: boolean;
+  readonly observerBindingId?: string;
+  readonly enabled: boolean;
+  readonly health: GuiGrantHealthView;
+  readonly consecutiveFailures: number;
+  readonly lastFailureReason?: string;
+  readonly windowTitleSnapshot: string;
+  readonly processNameSnapshot: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly lastExecutedAt?: string;
+}
+
+export interface DesktopOperatorSettingsView {
+  readonly schemaVersion: 1;
+  readonly enabled: boolean;
+  readonly maxActionsPerMinute: number;
+  readonly maxConsecutiveFailures: number;
+  readonly maxTextLength: number;
+  readonly captureFrameFingerprints: boolean;
+  readonly approvalTimeoutMs: number;
+  readonly updatedAt: string;
+}
+
+export interface UpdateDesktopOperatorSettingsInputView {
+  readonly enabled?: boolean;
+  readonly maxActionsPerMinute?: number;
+  readonly maxConsecutiveFailures?: number;
+  readonly maxTextLength?: number;
+  readonly captureFrameFingerprints?: boolean;
+  readonly approvalTimeoutMs?: number;
+}
+
+export interface GuiFrameFingerprintSnapshotView {
+  readonly sha256: string;
+  readonly dHash: string;
+  readonly capturedAt: string;
+}
+
+export type GuiActionReceiptStatusView =
+  | "completed"
+  | "blocked_paused"
+  | "blocked_disabled"
+  | "blocked_grant_disabled"
+  | "blocked_action_not_allowed"
+  | "blocked_confirm_required"
+  | "blocked_t4"
+  | "blocked_credential"
+  | "blocked_rate_limited"
+  | "approval_rejected"
+  | "approval_expired"
+  | "blocked_reverify_failed"
+  | "binding_mismatch"
+  | "failed";
+
+export interface GuiActionReceiptView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly grantId: string;
+  readonly grantLabel: string;
+  readonly target: GuiWindowTargetView;
+  readonly actionKind: GuiActionKindView;
+  readonly tier: GuiRiskTierView;
+  readonly status: GuiActionReceiptStatusView;
+  readonly summary: string;
+  readonly focusPolicy: GuiFocusPolicyView;
+  readonly approvalId?: string;
+  readonly approvalStatus?: "approved" | "rejected" | "expired";
+  readonly errorCode?: string;
+  readonly errorMessage?: string;
+  readonly beforeFrameFingerprint?: GuiFrameFingerprintSnapshotView;
+  readonly afterFrameFingerprint?: GuiFrameFingerprintSnapshotView;
+  readonly frameChanged?: boolean;
+  readonly durationMs: number;
+  readonly executedAt: string;
+}
+
+export type GuiAuditKindView =
+  | "settings.updated"
+  | "grant.added"
+  | "grant.updated"
+  | "grant.removed"
+  | "grant.mismatch_disarmed"
+  | "grant.circuit_opened"
+  | "preflight.checked"
+  | "action.completed"
+  | "action.blocked"
+  | "action.failed"
+  | "action.approval_denied";
+
+export interface GuiAuditRecordView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly kind: GuiAuditKindView;
+  readonly summary: string;
+  readonly grantId?: string;
+  readonly receiptId?: string;
+  readonly createdAt: string;
+}
+
+export interface DesktopOperatorCountersView {
+  readonly preflights: number;
+  readonly completed: number;
+  readonly blocked: number;
+  readonly failed: number;
+  readonly approvalDenied: number;
+  readonly rateLimited: number;
+  readonly mismatchDisarmed: number;
+  readonly circuitOpened: number;
+}
+
+export interface DesktopOperatorSnapshotView {
+  readonly settings: DesktopOperatorSettingsView;
+  readonly grants: readonly GuiWriteGrantView[];
+  readonly recentReceipts: readonly GuiActionReceiptView[];
+  readonly recentAudits: readonly GuiAuditRecordView[];
+  readonly counters: DesktopOperatorCountersView;
+  readonly paused: boolean;
+}
+
+export interface AddGuiGrantInputView {
+  readonly label: string;
+  readonly target: GuiWindowTargetView;
+  readonly allowedActions: readonly GuiActionKindView[];
+  readonly allowedRegions: readonly GuiRegionRectView[];
+  readonly coordinateSpace?: GuiCoordinateSpaceView;
+  readonly allowActivate?: boolean;
+  readonly observerBindingId?: string;
+  readonly enabled?: boolean;
+  readonly confirm: true;
+}
+
+export interface UpdateGuiGrantPatchView {
+  readonly label?: string;
+  readonly allowedActions?: readonly GuiActionKindView[];
+  readonly allowedRegions?: readonly GuiRegionRectView[];
+  readonly coordinateSpace?: GuiCoordinateSpaceView;
+  readonly allowActivate?: boolean;
+  readonly observerBindingId?: string | null;
+  readonly enabled?: boolean;
+}
+
+export interface PreflightGuiGrantOptionsView {
+  readonly coordinateSpace?: GuiCoordinateSpaceView;
+  readonly point?: GuiPointView;
+}
+
+export interface DesktopOperatorWindowSnapshotView {
+  readonly hwnd: string;
+  readonly pid: number;
+  readonly processStartTime: string;
+  readonly processName: string;
+  readonly title: string;
+  readonly className: string;
+  readonly state: "normal" | "minimized" | "maximized" | "hidden" | "cloaked";
+  readonly bounds: DesktopPixelRectView;
+  readonly clientBounds: DesktopPixelRectView;
+  readonly dpi: number;
+  readonly scaleFactor: number;
+  readonly isForeground: boolean;
+  readonly isMinimized: boolean;
+  readonly isVisible: boolean;
+  readonly isCloaked: boolean;
+}
+
+export interface DesktopOperatorResolvedPointView {
+  readonly localX: number;
+  readonly localY: number;
+  readonly screenX: number;
+  readonly screenY: number;
+}
+
+export interface DesktopOperatorPreflightResultView {
+  readonly schemaVersion: 1;
+  readonly checkedAt: string;
+  readonly target: GuiWindowTargetView;
+  readonly window: DesktopOperatorWindowSnapshotView;
+  readonly operable: boolean;
+  readonly blockers: readonly string[];
+  readonly isForeground: boolean;
+  readonly resolvedPoint?: DesktopOperatorResolvedPointView;
+  readonly inAllowedRegion?: boolean;
+  readonly occluded?: boolean;
+  readonly hitRootHwnd?: string;
+}

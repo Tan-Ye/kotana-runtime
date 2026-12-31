@@ -46,6 +46,18 @@ import type {
   DesktopUiaTreeResultView,
   UpdateDesktopBindingPatchView,
   UpdateDesktopObserverSettingsInputView,
+  AddGuiGrantInputView,
+  DesktopOperatorPreflightResultView,
+  DesktopOperatorSettingsView,
+  DesktopOperatorSnapshotView,
+  GuiActionReceiptStatusView,
+  GuiActionReceiptView,
+  GuiActionView,
+  GuiAuditRecordView,
+  GuiWriteGrantView,
+  PreflightGuiGrantOptionsView,
+  UpdateDesktopOperatorSettingsInputView,
+  UpdateGuiGrantPatchView,
   CreatePersonInputView,
   CreatePersonResultView,
   ExternalChannel,
@@ -382,6 +394,32 @@ export interface RuntimeBridge {
       readonly includeOffscreen?: boolean;
     },
   ): Promise<DesktopUiaTreeResultView>;
+  getGui(): Promise<DesktopOperatorSnapshotView>;
+  updateGuiSettings(
+    patch: UpdateDesktopOperatorSettingsInputView,
+  ): Promise<DesktopOperatorSettingsView>;
+  addGuiGrant(input: AddGuiGrantInputView): Promise<GuiWriteGrantView>;
+  updateGuiGrant(
+    grantId: string,
+    patch: UpdateGuiGrantPatchView,
+    confirm?: boolean,
+  ): Promise<GuiWriteGrantView>;
+  removeGuiGrant(grantId: string): Promise<{ readonly removed: boolean }>;
+  preflightGuiGrant(
+    grantId: string,
+    options?: PreflightGuiGrantOptionsView,
+  ): Promise<DesktopOperatorPreflightResultView>;
+  executeGuiAction(
+    grantId: string,
+    action: GuiActionView,
+    confirm?: boolean,
+  ): Promise<GuiActionReceiptView>;
+  listGuiReceipts(options?: {
+    readonly grantId?: string;
+    readonly status?: GuiActionReceiptStatusView;
+    readonly limit?: number;
+  }): Promise<readonly GuiActionReceiptView[]>;
+  listGuiAudits(limit?: number): Promise<readonly GuiAuditRecordView[]>;
   /** 读取人格。 */
   getPersona(): Promise<Persona>;
   /** 修改人格并立即持久化。 */
@@ -592,6 +630,18 @@ export function createRuntimeBridge(customInvoke?: TauriInvoke): RuntimeBridge {
       transport.observeDesktopBinding(bindingId, options),
     inspectDesktopUia: (bindingId, options) =>
       transport.inspectDesktopUia(bindingId, options),
+    getGui: () => transport.getGui(),
+    updateGuiSettings: (patch) => transport.updateGuiSettings(patch),
+    addGuiGrant: (input) => transport.addGuiGrant(input),
+    updateGuiGrant: (grantId, patch, confirm) =>
+      transport.updateGuiGrant(grantId, patch, confirm),
+    removeGuiGrant: (grantId) => transport.removeGuiGrant(grantId),
+    preflightGuiGrant: (grantId, options) =>
+      transport.preflightGuiGrant(grantId, options),
+    executeGuiAction: (grantId, action, confirm) =>
+      transport.executeGuiAction(grantId, action, confirm),
+    listGuiReceipts: (options) => transport.listGuiReceipts(options),
+    listGuiAudits: (limit) => transport.listGuiAudits(limit),
     getPersona: () => transport.getPersona(),
     updatePersona: (input) => transport.updatePersona(input),
     resetPersona: () => transport.resetPersona(),

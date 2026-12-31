@@ -174,6 +174,7 @@ test("已完成 v2 改造的页面不再包含破坏夜班深色主题的硬编�
     "observer-view.tsx",
     "observer-web-panel.tsx",
     "observer-desktop-panel.tsx",
+    "observer-gui-panel.tsx",
     "web-explorer-config-card.tsx",
     "onboarding-view.tsx",
     "orders-view.tsx",
@@ -227,6 +228,7 @@ test("app.tsx 遵守 Hooks 调用顺序且观测页签路由覆盖 multimodal", 
     "multimodal",
     "web",
     "desktop",
+    "gui",
   ]) {
     assert.ok(
       observerTabMatch[0].includes(`tab === "${expectedTab}"`),
