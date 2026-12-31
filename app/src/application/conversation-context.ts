@@ -189,6 +189,7 @@ export class ConversationContextService {
     }
 
     selectedReversed.reverse();
+    const sanitizedMessages = sanitizeToolMessageSequence(selectedReversed);
 
     let summaryText: string | undefined;
     if (hasValidSummary && summary.text.trim()) {
@@ -203,7 +204,7 @@ export class ConversationContextService {
     }
 
     return {
-      messages: selectedReversed,
+      messages: sanitizedMessages,
       ...(summaryText === undefined ? {} : { summaryText }),
       truncated,
       estimatedTokens: usedTokens,
@@ -252,7 +253,23 @@ export class ConversationContextService {
       return null;
     }
 
-    const toSummarize = tail.slice(0, tail.length - this.windowSize);
+    let splitIndex = tail.length - this.windowSize;
+    // 保证摘要切分点不会拆散一对 assistant(toolCalls) + role="tool" 消息。
+    while (splitIndex > 0 && splitIndex < tail.length) {
+      const prev = tail[splitIndex - 1]!;
+      const curr = tail[splitIndex]!;
+      if (prev.role === "assistant" && (prev.toolCalls?.length ?? 0) > 0) {
+        splitIndex -= 1;
+        continue;
+      }
+      if (curr.role === "tool") {
+        splitIndex -= 1;
+        continue;
+      }
+      break;
+    }
+
+    const toSummarize = tail.slice(0, splitIndex);
     const lastCovered = toSummarize.at(-1);
 
     if (toSummarize.length === 0 || lastCovered === undefined) {
@@ -277,6 +294,59 @@ export class ConversationContextService {
       updatedAt: this.now(),
     });
   }
+}
+
+/**
+ * 生成摘要前后的协议完整性保护：
+ * - 丢弃窗口开头或不成对的孤儿 `role: "tool"` 消息；
+ * - 若带 `toolCalls` 的 `assistant` 消息未能紧跟覆盖全部 `toolCall.id` 的 `tool` 消息，
+ *   剥离其 `toolCalls`（正文为空时整条剔除），防止 OpenAI/DeepSeek API 返回 HTTP 400。
+ */
+function sanitizeToolMessageSequence(messages: readonly Message[]): readonly Message[] {
+  const result: Message[] = [];
+  let index = 0;
+
+  while (index < messages.length) {
+    const message = messages[index]!;
+
+    if (message.role === "tool") {
+      // 跳过任何没有前驱 assistant(toolCalls) 的孤儿 tool 消息。
+      index += 1;
+      continue;
+    }
+
+    if (message.role === "assistant" && message.toolCalls && message.toolCalls.length > 0) {
+      const expectedIds = new Set(message.toolCalls.map((tc) => tc.id));
+      const matchedTools: Message[] = [];
+      let cursor = index + 1;
+      while (cursor < messages.length && messages[cursor]!.role === "tool") {
+        const toolMsg = messages[cursor]!;
+        if (toolMsg.toolCallId && expectedIds.has(toolMsg.toolCallId)) {
+          matchedTools.push(toolMsg);
+        }
+        cursor += 1;
+      }
+
+      const matchedIds = new Set(matchedTools.map((msg) => msg.toolCallId!));
+      const allCovered =
+        expectedIds.size > 0 &&
+        [...expectedIds].every((id) => matchedIds.has(id));
+
+      if (allCovered) {
+        result.push(message, ...matchedTools);
+      } else if (message.content.trim().length > 0) {
+        const { toolCalls: _stripped, ...withoutTools } = message;
+        result.push(withoutTools);
+      }
+      index = cursor;
+      continue;
+    }
+
+    result.push(message);
+    index += 1;
+  }
+
+  return result;
 }
 
 /** 用当前 Provider 把早前对话压缩成一段摘要。 */

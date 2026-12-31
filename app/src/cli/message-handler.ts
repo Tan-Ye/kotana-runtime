@@ -36,6 +36,10 @@ import {
   sanitizeUntrustedDesktopText,
   type DesktopBinding,
 } from "../domain/desktop-observer.js";
+import {
+  filterChatProposableGrants,
+  isChatGuiProposalIntent,
+} from "../domain/chat-gui-proposal.js";
 import type { RuntimeComponents } from "../runtime/create-runtime.js";
 import {
   PERSONALITY_TRAIT_KEYS,
@@ -548,6 +552,26 @@ async function dispatchMessage(
     }
   }
 
+  // 主人本机明确请求操作已许可桌面窗口时，在双开关开启的前提下分流到对话提案层，
+  // 由原生工具生成待审批 T1/T2 提案，避免被派活分类器直接拒绝。
+  if (
+    !isExternalPerson &&
+    options.origin !== "qq" &&
+    runtime.desktopOperatorService !== undefined
+  ) {
+    const guiSettings = await runtime.desktopOperatorService
+      .getSettings()
+      .catch(() => undefined);
+    if (guiSettings?.enabled && guiSettings.allowChatProposals) {
+      const grants = await runtime.desktopOperatorService
+        .listGrants()
+        .catch(() => []);
+      if (isChatGuiProposalIntent(line, filterChatProposableGrants(grants))) {
+        return runChatTurn(options, line, sessionId);
+      }
+    }
+  }
+
   // 纯只读网页阅读或实时查资料请求直接进入对话层（由 RuntimeService 触发查资料与防护），
   // 避免误派活给外部执行者；带写文件/代码交付物的任务仍走下方分类与派活。
   if (
@@ -660,6 +684,18 @@ async function runChatTurn(
         commandResult.error ? `，原因：${commandResult.error.message}` : ""
       }\n`,
     );
+  }
+
+  for (const proposal of result.guiProposals ?? []) {
+    if (proposal.status === "queued") {
+      if (!result.response.content.includes(proposal.approvalId)) {
+        write(
+          `\n[待审批] id=${proposal.approvalId}（${proposal.tier} ${proposal.actionKind}，还没有执行）\n`,
+        );
+      }
+    } else if (!result.response.content.includes(proposal.reason)) {
+      write(`\n[提案已拦截] ${proposal.reason}\n`);
+    }
   }
 
   return result.session.id;
@@ -2751,9 +2787,9 @@ async function handleGuiCommand(
   if (sub === "status") {
     const snap = await service.getSnapshot();
     const lines = [
-      `受控 GUI 状态：${snap.paused ? "已急停" : "就绪"} | 全局开关：${snap.settings.enabled ? "开启" : "关闭"} | 速率上限：${snap.settings.maxActionsPerMinute}/min | 熔断阈值：${snap.settings.maxConsecutiveFailures} 次 | 文本上限：${snap.settings.maxTextLength} 字`,
+      `受控 GUI 状态：${snap.paused ? "已急停" : "就绪"} | 全局开关：${snap.settings.enabled ? "开启" : "关闭"} | 对话提案：${snap.settings.allowChatProposals ? "开启" : "关闭"} | 速率上限：${snap.settings.maxActionsPerMinute}/min | 熔断阈值：${snap.settings.maxConsecutiveFailures} 次 | 文本上限：${snap.settings.maxTextLength} 字`,
       `帧指纹记录：${snap.settings.captureFrameFingerprints ? "开启" : "关闭"} | 审批超时：${snap.settings.approvalTimeoutMs}ms`,
-      `操作许可：${snap.grants.length} 个 | 累计：预检 ${snap.counters.preflights} / 完成 ${snap.counters.completed} / 拦截 ${snap.counters.blocked} / 失败 ${snap.counters.failed} / 审批拒绝 ${snap.counters.approvalDenied} / 限流 ${snap.counters.rateLimited} / 失配解防 ${snap.counters.mismatchDisarmed} / 熔断 ${snap.counters.circuitOpened}`,
+      `操作许可：${snap.grants.length} 个 | 累计：预检 ${snap.counters.preflights} / 完成 ${snap.counters.completed} / 拦截 ${snap.counters.blocked} / 失败 ${snap.counters.failed} / 审批拒绝 ${snap.counters.approvalDenied} / 限流 ${snap.counters.rateLimited} / 失配解防 ${snap.counters.mismatchDisarmed} / 熔断 ${snap.counters.circuitOpened} | 对话提案：入队 ${snap.counters.chatProposalsQueued} / 拦截 ${snap.counters.chatProposalsBlocked}`,
     ];
     for (const g of snap.grants) {
       lines.push(
@@ -2775,6 +2811,7 @@ async function handleGuiCommand(
   if (sub === "settings") {
     const patch: {
       enabled?: boolean;
+      allowChatProposals?: boolean;
       maxActionsPerMinute?: number;
       maxConsecutiveFailures?: number;
       maxTextLength?: number;
@@ -2785,6 +2822,11 @@ async function handleGuiCommand(
       const token = args[i];
       if (token === "--enabled") {
         patch.enabled = parseStrictToggleArg(args[++i], "--enabled");
+      } else if (token === "--chat-proposals") {
+        patch.allowChatProposals = parseStrictToggleArg(
+          args[++i],
+          "--chat-proposals",
+        );
       } else if (token === "--max-per-min") {
         patch.maxActionsPerMinute = parseStrictPosIntArg(args[++i], "--max-per-min");
       } else if (token === "--max-failures") {
@@ -2801,7 +2843,7 @@ async function handleGuiCommand(
     }
     const next = await service.updateSettings(patch);
     write(
-      `已更新受控 GUI 设置：enabled=${next.enabled} | maxPerMin=${next.maxActionsPerMinute} | maxFailures=${next.maxConsecutiveFailures} | maxText=${next.maxTextLength} | fingerprints=${next.captureFrameFingerprints} | approvalTimeout=${next.approvalTimeoutMs}ms\n`,
+      `已更新受控 GUI 设置：enabled=${next.enabled} | allowChatProposals=${next.allowChatProposals} | maxPerMin=${next.maxActionsPerMinute} | maxFailures=${next.maxConsecutiveFailures} | maxText=${next.maxTextLength} | fingerprints=${next.captureFrameFingerprints} | approvalTimeout=${next.approvalTimeoutMs}ms\n`,
     );
     return;
   }

@@ -525,7 +525,16 @@ test("离线桩完整走通受控操作 9 个 gui.* 接口与 T2/T3 审批收件
   const audits = await store.listGuiAudits();
   assert.ok(audits.length >= 6);
 
-  // 回归：gui.settings.update 校验整数与上下界
+  // 回归：gui.settings.update 校验整数与上下界，且 allowChatProposals 默认关闭可切换
+  const initialGui = await store.getGui();
+  assert.equal(initialGui.settings.allowChatProposals, false);
+  assert.equal(initialGui.counters.chatProposalsQueued, 0);
+  assert.equal(initialGui.counters.chatProposalsBlocked, 0);
+  const enabledProposals = await store.updateGuiSettings({
+    allowChatProposals: true,
+  });
+  assert.equal(enabledProposals.allowChatProposals, true);
+  await store.updateGuiSettings({ allowChatProposals: false });
   await assert.rejects(store.updateGuiSettings({ maxActionsPerMinute: 0 }));
   await assert.rejects(store.updateGuiSettings({ maxActionsPerMinute: 12.5 }));
   await assert.rejects(store.updateGuiSettings({ approvalTimeoutMs: 1000 }));

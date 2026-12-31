@@ -75,11 +75,11 @@
 
 ## 4. 已知限制与后续建议
 
-1. **未接入自由对话自主触发（严格沿用 3A）**：`runtime-service.ts` 与 `prompt-assembler.ts` 未改动，目前仅开放 CLI `/gui` 与 Web 观测中心「受控操作」页签显式触发。
+1. **模块 5 已落地（日常对话受控 T1/T2 提案，默认关闭）**：通过 `allowChatProposals` 独立开关与原生 `propose_gui_action` 工具接入非阻塞审批闭环（永久禁 T3 提交动作、禁远程 QQ 与外部联系人、锁内二次复验与消息序列净化），详见 [desktop-operator-chat-proposals.md](file:///d:/code-tasks/kotana-runtime/docs/desktop-operator-chat-proposals.md)。
 2. **Windows 前台锁限制**：后台无用户交互进程调用 `allowActivate=true` 时，Windows 系统前台锁可能阻断 `SetForegroundWindow` 并返回 `ACTIVATION_FAILED`；用户需先点亮目标窗口，或由用户发起的交互流程触发。
 3. **Low Mandatory Level 工作区提示**：若源码仓库本身带 NTFS Low Mandatory Level 标签，正式便携包应解压/安装至普通 Medium Integrity 目录运行（不修改仓库 ACL）。
 4. **中文风控词敏感度提示**：`risk-policy.ts` 会将包含「删除」「清空」等词的 `intentSummary` 或 `type_text` 文本判为 T4 拦截；合法输入框编辑说明建议使用「退格移除」「全选替换」等中性词。
-5. **后续可选评审**：模块 4A–4C 全链路已稳定，如需让日常对话在受控条件下提出 GUI 操作建议（仍走 `ApprovalService` 强制审批），建议开启新会话单独评审设计。
+5. **后续可选评审**：模块 4A–5 离线全链路已收口；如需让真实在线模型联调或评估多步编排，建议开启新会话推进。
 
 ---
 

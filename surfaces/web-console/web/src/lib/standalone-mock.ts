@@ -1590,6 +1590,7 @@ export function createStandaloneMockResponder(
     maxActionsPerMinute: 12,
     maxConsecutiveFailures: 3,
     maxTextLength: 500,
+    allowChatProposals: false,
     captureFrameFingerprints: true,
     approvalTimeoutMs: 120_000,
     updatedAt: iso(-600_000),
@@ -1614,6 +1615,8 @@ export function createStandaloneMockResponder(
     rateLimited: 0,
     mismatchDisarmed: 0,
     circuitOpened: 0,
+    chatProposalsQueued: 0,
+    chatProposalsBlocked: 0,
   };
   const pendingGuiApprovals = new Map<
     string,
@@ -3762,6 +3765,9 @@ export function createStandaloneMockResponder(
           ...(typeof args["enabled"] === "boolean"
             ? { enabled: args["enabled"] }
             : {}),
+          ...(typeof args["allowChatProposals"] === "boolean"
+            ? { allowChatProposals: args["allowChatProposals"] }
+            : {}),
           ...(maxActionsPerMinute === undefined ? {} : { maxActionsPerMinute }),
           ...(maxConsecutiveFailures === undefined
             ? {}
@@ -3775,7 +3781,7 @@ export function createStandaloneMockResponder(
         };
         appendGuiAudit(
           "settings.updated",
-          `更新受控操作设置（enabled=${mockGuiSettings.enabled}, maxPerMin=${mockGuiSettings.maxActionsPerMinute}）`,
+          `更新受控操作设置（enabled=${mockGuiSettings.enabled}, allowChatProposals=${mockGuiSettings.allowChatProposals}, maxPerMin=${mockGuiSettings.maxActionsPerMinute}）`,
         );
         return mockGuiSettings;
       }

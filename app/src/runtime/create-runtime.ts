@@ -16,6 +16,7 @@ import { DesktopObserverService } from "../application/desktop-observer-service.
 import { DesktopOperatorAdapter } from "../adapters/desktop/desktop-operator-adapter.js";
 import { FileDesktopOperatorStore } from "../adapters/persistence/file-desktop-operator-store.js";
 import { DesktopOperatorService } from "../application/desktop-operator-service.js";
+import { ChatGuiProposalService } from "../application/chat-gui-proposal-service.js";
 import { MAX_GUI_MAX_TEXT_LENGTH } from "../domain/desktop-operator.js";
 import { ChatWebResearchService } from "../application/chat-web-research-service.js";
 import { RiskAssessmentService } from "../application/risk-assessment-service.js";
@@ -789,6 +790,7 @@ export function createRuntime(
 
   let multimodalServiceRef: MultimodalBodyService | undefined;
   let desktopObserverServiceRef: DesktopObserverService | undefined;
+  let desktopOperatorServiceRef: DesktopOperatorService | undefined;
   const companion = assembleCompanionSystem({
     dataDir: config.dataDir,
     writeQueues,
@@ -796,6 +798,7 @@ export function createRuntime(
     providerConfig,
     getMultimodalService: () => multimodalServiceRef,
     getDesktopObserverService: () => desktopObserverServiceRef,
+    getDesktopOperatorService: () => desktopOperatorServiceRef,
     cognitionGateway,
     executionControlService,
     expressionRouter,
@@ -934,6 +937,7 @@ export function createRuntime(
       observerPort: desktopObserverPort,
       ...(now ? { now } : {}),
     });
+  desktopOperatorServiceRef = desktopOperatorService;
 
   // 6. 首次引导、备份恢复、启动自检、一键诊断包与 JSONL 容量巡检。
   const operations = assembleOperationsServices({
@@ -1260,6 +1264,7 @@ function assembleCompanionSystem(input: {
   readonly providerConfig: ProviderConfig;
   readonly getMultimodalService: () => MultimodalBodyService | undefined;
   readonly getDesktopObserverService: () => DesktopObserverService | undefined;
+  readonly getDesktopOperatorService: () => DesktopOperatorService | undefined;
   readonly cognitionGateway: CognitionGateway;
   readonly executionControlService: ExecutionControlService;
   readonly expressionRouter: ExpressionRouterService;
@@ -1282,6 +1287,7 @@ function assembleCompanionSystem(input: {
     providerConfig,
     getMultimodalService,
     getDesktopObserverService,
+    getDesktopOperatorService,
     cognitionGateway,
     executionControlService,
     expressionRouter,
@@ -1488,6 +1494,10 @@ function assembleCompanionSystem(input: {
         ),
       ...(now ? { now } : {}),
     });
+  const chatGuiProposalService = new ChatGuiProposalService({
+    getDesktopOperatorService,
+    ...(now ? { now } : {}),
+  });
   const runtimeService = new RuntimeService({
     sessionStore,
     sessionService,
@@ -1538,15 +1548,19 @@ function assembleCompanionSystem(input: {
       getPromptContext: async () =>
         getDesktopObserverService()?.getPromptContext(),
     },
+    guiProposalObserver: chatGuiProposalService,
     selfCapabilityObserver: {
       getPromptContext: async () => {
         const body = getMultimodalService();
         const desktop = getDesktopObserverService();
-        const [bodySettings, webStatus, desktopSnap] = await Promise.all([
-          body ? body.getSettings().catch(() => undefined) : Promise.resolve(undefined),
-          webExplorerService.getStatus().catch(() => undefined),
-          desktop ? desktop.getSnapshot().catch(() => undefined) : Promise.resolve(undefined),
-        ]);
+        const operator = getDesktopOperatorService();
+        const [bodySettings, webStatus, desktopSnap, operatorSnap] =
+          await Promise.all([
+            body ? body.getSettings().catch(() => undefined) : Promise.resolve(undefined),
+            webExplorerService.getStatus().catch(() => undefined),
+            desktop ? desktop.getSnapshot().catch(() => undefined) : Promise.resolve(undefined),
+            operator ? operator.getSnapshot().catch(() => undefined) : Promise.resolve(undefined),
+          ]);
         const rootCount = bodySettings?.authorizedRoots.length ?? 0;
         const controlledBodySummary = bodySettings
           ? bodySettings.bodyEnabled
@@ -1562,6 +1576,15 @@ function assembleCompanionSystem(input: {
           activeBindings.length > 0
             ? `按强绑定只读观察已授权桌面窗口（当前绑定：${activeBindings.map((b) => b.label).join("、")}；云端视觉精读${desktopSnap?.settings.visionOutboundEnabled ? "已开启" : "未开启"}）`
             : "支持显式强绑定后的只读桌面窗口观察（当前尚未绑定任何窗口，可通过 /desktop 或观测中心绑定）";
+        const activeGuiGrants =
+          operatorSnap?.grants.filter(
+            (g) => g.enabled && g.health === "active",
+          ) ?? [];
+        const chatProposalReady =
+          operatorSnap?.settings.enabled === true &&
+          operatorSnap.settings.allowChatProposals &&
+          !operatorSnap.paused &&
+          activeGuiGrants.length > 0;
         return {
           platform: process.platform === "win32" ? "Windows" : process.platform,
           onlineModelActive: providerConfig.provider !== "fake",
@@ -1574,13 +1597,20 @@ function assembleCompanionSystem(input: {
             `读写个人空间（${path.join(dataDir, "home")}）`,
             "本地图片/音频解析与视觉理解",
             desktopSenseLine,
+            ...(chatProposalReady
+              ? [
+                  `受控 T1/T2 桌面操作提案（已开启，仅限已许可窗口：${activeGuiGrants.map((g) => g.label).join("、")}；全部操作必须先经人工审批，绝不自动执行）`,
+                ]
+              : []),
             "通过已扫码绑定的 QQ 官方机器人（QQBot）私聊通道（主界面设置中心或 /qq 绑定，绑定的是机器人及允许私聊的白名单，而非接管个人 QQ 号）及 /relations 与已登记联系人以自身 AI 身份交流",
           ],
           missingCapabilities: [
             ...(searchReady
               ? []
               : ["联网关键词搜索（当前尚未配置搜索源，可直接读取用户提供的网页链接）"]),
-            "全屏盲抓未授权桌面窗口、模拟鼠标键盘点击输入，以及自动还原/激活窗口或接管未授权的个人 QQ/微信桌面客户端",
+            ...(chatProposalReady
+              ? ["在日常对话中直接提交/发送（T3）、未经审批自动执行点击输入、全屏盲抓未授权桌面窗口以及自动还原/激活窗口"]
+              : ["全屏盲抓未授权桌面窗口、未经审批的模拟鼠标键盘点击输入，以及自动还原/激活窗口或接管未授权的个人 QQ/微信桌面客户端"]),
           ],
         };
       },

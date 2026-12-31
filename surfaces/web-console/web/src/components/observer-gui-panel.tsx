@@ -134,6 +134,7 @@ export function GuiOperatorTab({
 
   // 全局设置草稿
   const [enabled, setEnabled] = useState(false);
+  const [allowChatProposals, setAllowChatProposals] = useState(false);
   const [captureFrameFingerprints, setCaptureFrameFingerprints] =
     useState(true);
   const [maxActionsPerMinute, setMaxActionsPerMinute] = useState("12");
@@ -237,6 +238,7 @@ export function GuiOperatorTab({
 
   const applySettings = useCallback((settings: DesktopOperatorSettingsView) => {
     setEnabled(settings.enabled);
+    setAllowChatProposals(settings.allowChatProposals);
     setCaptureFrameFingerprints(settings.captureFrameFingerprints);
     setMaxActionsPerMinute(String(settings.maxActionsPerMinute));
     setMaxConsecutiveFailures(String(settings.maxConsecutiveFailures));
@@ -316,6 +318,7 @@ export function GuiOperatorTab({
   async function saveSettings(): Promise<void> {
     const patch: UpdateDesktopOperatorSettingsInputView = {
       enabled,
+      allowChatProposals,
       captureFrameFingerprints,
       maxActionsPerMinute: parseStrictIntegerInput(maxActionsPerMinute),
       maxConsecutiveFailures: parseStrictIntegerInput(maxConsecutiveFailures),
@@ -802,7 +805,9 @@ export function GuiOperatorTab({
           </p>
           <p className="mt-1 text-[11px] text-desk-muted">
             自动熔断 {counters?.circuitOpened ?? 0} · 失配禁用{" "}
-            {counters?.mismatchDisarmed ?? 0}
+            {counters?.mismatchDisarmed ?? 0} · 对话提案{" "}
+            {counters?.chatProposalsQueued ?? 0}/拦截{" "}
+            {counters?.chatProposalsBlocked ?? 0}
           </p>
         </div>
       </div>
@@ -854,6 +859,23 @@ export function GuiOperatorTab({
               }}
             />
             记录操作前后帧指纹（仅哈希摘要，不长期保存原图）
+          </label>
+          <label className="flex items-start gap-2 rounded-xl border border-desk-line bg-desk-surface-2 px-3 py-2 text-[12px] text-desk-ink md:col-span-2">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={allowChatProposals}
+              onChange={(e) => {
+                setAllowChatProposals(e.target.checked);
+                setSettingsDirty(true);
+              }}
+            />
+            <span>
+              允许日常对话提出 T1/T2 操作提案（默认关闭）
+              <span className="mt-0.5 block text-[11px] text-desk-muted">
+                仅限已许可活跃窗口的点击、滚动、输入文本与编辑导航键；禁止对话提案提交或发送（T3），单轮最多 1 条，每次均需在对话上方审批条或右上角审批收件箱手动批准，绝不自动执行。
+              </span>
+            </span>
           </label>
         </div>
 

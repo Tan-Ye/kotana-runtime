@@ -1179,6 +1179,10 @@ export function createWebConsoleService(
       case "gui.settings.update": {
         const object = readObject(payload);
         const enabled = readOptionalBooleanField(object, "enabled");
+        const allowChatProposals = readOptionalBooleanField(
+          object,
+          "allowChatProposals",
+        );
         const maxActionsPerMinute = readOptionalNumberStrict(
           object,
           "maxActionsPerMinute",
@@ -1198,6 +1202,7 @@ export function createWebConsoleService(
         );
         const patch: UpdateDesktopOperatorSettingsInput = {
           ...(enabled === undefined ? {} : { enabled }),
+          ...(allowChatProposals === undefined ? {} : { allowChatProposals }),
           ...(maxActionsPerMinute === undefined ? {} : { maxActionsPerMinute }),
           ...(maxConsecutiveFailures === undefined
             ? {}

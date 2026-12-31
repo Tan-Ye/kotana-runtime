@@ -41,6 +41,17 @@ import type {
 } from "./prompt-assembler.js";
 import type { ChatWebResearchOutcome } from "./chat-web-research-service.js";
 import type { ChatWebResearchPromptContext } from "../domain/chat-web-research.js";
+import {
+  CHAT_GUI_PROPOSAL_TOOL_NAME,
+  MAX_CHAT_GUI_PROPOSALS_PER_TURN,
+  formatChatGuiProposalFallbackReply,
+  formatChatGuiProposalToolMessage,
+  type ChatGuiProposalOutcome,
+} from "../domain/chat-gui-proposal.js";
+import type {
+  PreparedChatGuiProposal,
+  SubmitChatGuiProposalInput,
+} from "./chat-gui-proposal-service.js";
 import type { RuntimeStateReader } from "./mode-task-service.js";
 import type { SessionService } from "./session-service.js";
 import type {
@@ -134,6 +145,17 @@ export interface RuntimeServiceOptions {
       readonly signal?: AbortSignal;
     }) => Promise<ChatWebResearchOutcome | undefined>;
   };
+  /** 可选：日常对话受控 GUI 操作提案钩子（仅主人本机且双开关开启时挂载工具）。 */
+  readonly guiProposalObserver?: {
+    readonly prepareForTurn: (input: {
+      readonly userText: string;
+      readonly origin?: MessageOrigin;
+      readonly isExternalContact?: boolean;
+    }) => Promise<PreparedChatGuiProposal | undefined>;
+    readonly submitToolProposal: (
+      input: SubmitChatGuiProposalInput,
+    ) => Promise<ChatGuiProposalOutcome>;
+  };
   /** 会话滑动窗口与摘要；未提供时仍发送完整会话。 */
   readonly conversationContext?: ConversationContextService;
   /** 对话摘要器；提供且消息超过窗口时生成摘要。 */
@@ -179,6 +201,8 @@ export interface RuntimeRunResult {
   readonly commandResults: readonly RuntimeCommandExecutionResult[];
   /** 本轮检索到的候选记忆；实际写进提示的条数受 token 预算限制。 */
   readonly memoryResults: readonly Memory[];
+  /** 本轮触发的受控桌面操作提案结果（仅已入待审批或被拦截，绝不自动执行）。 */
+  readonly guiProposals?: readonly ChatGuiProposalOutcome[];
 }
 
 /** Runtime 流式输出的文本增量事件。 */
@@ -325,6 +349,7 @@ export class RuntimeService {
       const response = await this.options.provider.complete({
         messages: prepared.window.messages,
         ...(prepared.systemPrompt ? { system: prepared.systemPrompt } : {}),
+        ...(prepared.tools?.length ? { tools: prepared.tools } : {}),
         metadata: {
           runId,
           sessionId: session.id,
@@ -438,6 +463,7 @@ export class RuntimeService {
       for await (const event of this.options.provider.stream({
         messages: prepared.window.messages,
         ...(prepared.systemPrompt ? { system: prepared.systemPrompt } : {}),
+        ...(prepared.tools?.length ? { tools: prepared.tools } : {}),
         metadata: {
           runId,
           sessionId: session.id,
@@ -482,6 +508,10 @@ export class RuntimeService {
       session = finalized.session;
       terminalLogged = true;
       succeeded = true;
+
+      if (streamedTextLength === 0 && finalized.response.content) {
+        yield { type: "text.delta", text: finalized.response.content };
+      }
 
       yield {
         type: "completed",
@@ -589,6 +619,7 @@ export class RuntimeService {
     readonly memoryResults: readonly Memory[];
     readonly window: ReturnType<RuntimeService["buildConversationWindow"]>;
     readonly systemPrompt: string | undefined;
+    readonly tools?: PreparedChatGuiProposal["tools"];
   }> {
     const {
       runId,
@@ -724,6 +755,17 @@ export class RuntimeService {
       }
     }
 
+    const preparedGuiProposal =
+      !isExternalContact && this.options.guiProposalObserver
+        ? await this.options.guiProposalObserver
+            .prepareForTurn({
+              userText: input.content,
+              ...(input.origin === undefined ? {} : { origin: input.origin }),
+              isExternalContact: false,
+            })
+            .catch(() => undefined)
+        : undefined;
+
     const window = this.buildConversationWindow(session);
     await this.appendLog(runId, {
       eventType: "provider.requested",
@@ -739,6 +781,9 @@ export class RuntimeService {
           ? {}
           : { estimatedWindowTokens: window.estimatedTokens }),
         memoryCount: memoryResults.length,
+        ...(preparedGuiProposal?.tools.length
+          ? { toolCount: preparedGuiProposal.tools.length }
+          : {}),
         ...(streaming ? { streaming: true } : {}),
       },
     });
@@ -753,6 +798,7 @@ export class RuntimeService {
         relationship,
         isExternalContact,
         webResearch: webResearchOutcome?.context,
+        guiProposal: preparedGuiProposal?.promptContext,
       },
     );
 
@@ -763,6 +809,9 @@ export class RuntimeService {
       memoryResults,
       window,
       systemPrompt,
+      ...(preparedGuiProposal?.tools.length
+        ? { tools: preparedGuiProposal.tools }
+        : {}),
     };
   }
 
@@ -794,9 +843,109 @@ export class RuntimeService {
       },
     });
 
+    const guiProposals: ChatGuiProposalOutcome[] = [];
+    const toolResultMessages: Array<{
+      readonly toolCallId: string;
+      readonly content: string;
+    }> = [];
+    if (response.toolCalls.length > 0) {
+      let guiProposalCount = 0;
+      for (const toolCall of response.toolCalls) {
+        if (toolCall.name === CHAT_GUI_PROPOSAL_TOOL_NAME) {
+          if (guiProposalCount >= MAX_CHAT_GUI_PROPOSALS_PER_TURN) {
+            const capped: ChatGuiProposalOutcome = {
+              status: "blocked",
+              toolCallId: toolCall.id,
+              code: "MAX_PROPOSALS_PER_TURN_EXCEEDED",
+              reason: `单轮对话最多提交 ${MAX_CHAT_GUI_PROPOSALS_PER_TURN} 条桌面操作提案。`,
+            };
+            guiProposals.push(capped);
+            toolResultMessages.push({
+              toolCallId: toolCall.id,
+              content: formatChatGuiProposalToolMessage(capped),
+            });
+            await this.appendLog(runId, {
+              eventType: "tool.failed",
+              level: "warn",
+              sessionId: session.id,
+              payload: {
+                tool: CHAT_GUI_PROPOSAL_TOOL_NAME,
+                status: "blocked",
+                errorCode: capped.code,
+              },
+            });
+            continue;
+          }
+          guiProposalCount += 1;
+          const outcome: ChatGuiProposalOutcome = this.options.guiProposalObserver
+            ? await this.options.guiProposalObserver.submitToolProposal({
+                toolCall,
+                userText: input.content,
+                ...(input.origin === undefined ? {} : { origin: input.origin }),
+                sessionId: session.id,
+                runId,
+              })
+            : {
+                status: "blocked",
+                toolCallId: toolCall.id,
+                code: "PROPOSAL_SERVICE_UNAVAILABLE",
+                reason: "当前环境未开启受控桌面操作提案。",
+              };
+          guiProposals.push(outcome);
+          toolResultMessages.push({
+            toolCallId: toolCall.id,
+            content: formatChatGuiProposalToolMessage(outcome),
+          });
+          await this.appendLog(runId, {
+            eventType: outcome.status === "queued" ? "tool.completed" : "tool.failed",
+            level: outcome.status === "queued" ? "info" : "warn",
+            sessionId: session.id,
+            payload: {
+              tool: CHAT_GUI_PROPOSAL_TOOL_NAME,
+              status: outcome.status,
+              ...(outcome.status === "queued"
+                ? { approvalId: outcome.approvalId, tier: outcome.tier }
+                : { errorCode: outcome.code }),
+            },
+          });
+          continue;
+        }
+
+        const unknownOutcome: ChatGuiProposalOutcome = {
+          status: "blocked",
+          toolCallId: toolCall.id,
+          code: "UNKNOWN_TOOL",
+          reason: `不支持的工具调用：${toolCall.name}`,
+        };
+        toolResultMessages.push({
+          toolCallId: toolCall.id,
+          content: formatChatGuiProposalToolMessage(unknownOutcome),
+        });
+        await this.appendLog(runId, {
+          eventType: "tool.failed",
+          level: "warn",
+          sessionId: session.id,
+          payload: {
+            tool: toolCall.name,
+            status: "blocked",
+            errorCode: "UNKNOWN_TOOL",
+          },
+        });
+      }
+    }
+
+    const assistantContent =
+      response.content.trim().length === 0 && guiProposals.length > 0
+        ? formatChatGuiProposalFallbackReply(guiProposals)
+        : response.content;
+    const finalResponse: ProviderResponse =
+      assistantContent === response.content
+        ? response
+        : { ...response, content: assistantContent };
+
     const assistantMessage = createMessage({
       role: "assistant",
-      content: response.content,
+      content: assistantContent,
       toolCalls: response.toolCalls,
       createdAt: this.now(),
     });
@@ -806,6 +955,21 @@ export class RuntimeService {
       this.now(),
     );
     await this.appendMessageLog(runId, session, "assistant", assistantMessage.id);
+
+    // 为每条 toolCall 紧跟配对的 role="tool" 结果消息，防止次轮模型请求出现 400。
+    for (const toolResult of toolResultMessages) {
+      const toolMessage = createMessage({
+        role: "tool",
+        toolCallId: toolResult.toolCallId,
+        content: toolResult.content,
+        createdAt: this.now(),
+      });
+      session = await this.appendMessageToSession(
+        session.id,
+        toolMessage,
+        this.now(),
+      );
+    }
 
     if (response.commands?.length && this.options.runtimeCommandService) {
       const results = await this.options.runtimeCommandService.executeAll(
@@ -818,7 +982,7 @@ export class RuntimeService {
     // 若本轮模型已经直接执行了 memory.create / memory.update，跳过后台重复抽取，
     // 避免同一句话产生多条高度重合的碎片记忆，同时省去一次额外模型调用。
     if (!hasExecutedMemoryWrite(commandResults)) {
-      void this.captureConversation(session, input, response.content, runId);
+      void this.captureConversation(session, input, assistantContent, runId);
     }
 
     if (input.personId) {
@@ -828,7 +992,7 @@ export class RuntimeService {
           ...(input.origin === undefined ? {} : { origin: input.origin }),
           sessionId: session.id,
           userText: input.content,
-          assistantText: response.content,
+          assistantText: assistantContent,
           evidenceId: assistantMessage.id,
         }),
       ).catch(() => undefined);
@@ -841,11 +1005,18 @@ export class RuntimeService {
         messageCount: session.messages.length,
         commandResultCount: commandResults.length,
         memoryResultCount: memoryResults.length,
+        ...(guiProposals.length > 0 ? { guiProposalCount: guiProposals.length } : {}),
         ...(streaming ? { streaming: true } : {}),
       },
     });
 
-    return { session, response, commandResults, memoryResults };
+    return {
+      session,
+      response: finalResponse,
+      commandResults,
+      memoryResults,
+      ...(guiProposals.length > 0 ? { guiProposals } : {}),
+    };
   }
 
   /** 加载指定会话，或创建并持久化一个新会话。 */
@@ -892,6 +1063,7 @@ export class RuntimeService {
       readonly relationship?: RelationshipPromptContext | undefined;
       readonly isExternalContact?: boolean;
       readonly webResearch?: ChatWebResearchPromptContext | undefined;
+      readonly guiProposal?: PreparedChatGuiProposal["promptContext"] | undefined;
     },
   ): Promise<string | undefined> {
     const assembler = this.options.promptAssembler;
@@ -941,6 +1113,9 @@ export class RuntimeService {
     const outboundWebResearch = isExternalContact
       ? undefined
       : precomputed?.webResearch;
+    const outboundGuiProposal = isExternalContact
+      ? undefined
+      : precomputed?.guiProposal;
     const outboundMemories = filterOutboundMemories(memories);
     const prompt = assembler
       .assemble({
@@ -977,6 +1152,9 @@ export class RuntimeService {
         ...(outboundWebResearch === undefined
           ? {}
           : { webResearch: outboundWebResearch }),
+        ...(outboundGuiProposal === undefined
+          ? {}
+          : { guiProposal: outboundGuiProposal }),
         ...(!isExternalContact && state && state.tasks.length > 0
           ? { tasks: state.tasks }
           : {}),

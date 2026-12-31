@@ -200,6 +200,8 @@ export interface GuiWriteGrant {
 export interface DesktopOperatorSettings {
   readonly schemaVersion: typeof DESKTOP_OPERATOR_SCHEMA_VERSION;
   readonly enabled: boolean;
+  /** 是否允许主人日常对话中提出 T1/T2 审批提案（默认关闭；与 enabled 双门禁串联）。 */
+  readonly allowChatProposals: boolean;
   readonly maxActionsPerMinute: number;
   readonly maxConsecutiveFailures: number;
   readonly maxTextLength: number;
@@ -211,6 +213,7 @@ export interface DesktopOperatorSettings {
 /** 更新设置的局部补丁。 */
 export interface UpdateDesktopOperatorSettingsInput {
   readonly enabled?: boolean;
+  readonly allowChatProposals?: boolean;
   readonly maxActionsPerMinute?: number;
   readonly maxConsecutiveFailures?: number;
   readonly maxTextLength?: number;
@@ -277,7 +280,9 @@ export type GuiAuditKind =
   | "action.completed"
   | "action.blocked"
   | "action.failed"
-  | "action.approval_denied";
+  | "action.approval_denied"
+  | "chat_proposal.queued"
+  | "chat_proposal.blocked";
 
 /** 不可变审计记录。 */
 export interface GuiAuditRecord {
@@ -390,6 +395,7 @@ export function createDefaultDesktopOperatorSettings(
   return {
     schemaVersion: DESKTOP_OPERATOR_SCHEMA_VERSION,
     enabled: false,
+    allowChatProposals: false,
     maxActionsPerMinute: DEFAULT_GUI_MAX_ACTIONS_PER_MINUTE,
     maxConsecutiveFailures: DEFAULT_GUI_MAX_CONSECUTIVE_FAILURES,
     maxTextLength: DEFAULT_GUI_MAX_TEXT_LENGTH,
@@ -411,6 +417,10 @@ export function normalizeDesktopOperatorSettings(
   return {
     schemaVersion: DESKTOP_OPERATOR_SCHEMA_VERSION,
     enabled: raw.enabled,
+    allowChatProposals:
+      typeof raw.allowChatProposals === "boolean"
+        ? raw.allowChatProposals
+        : defaults.allowChatProposals,
     maxActionsPerMinute:
       typeof raw.maxActionsPerMinute === "number" &&
       Number.isInteger(raw.maxActionsPerMinute) &&
@@ -460,6 +470,10 @@ export function mergeDesktopOperatorSettings(
     patch.enabled === undefined
       ? current.enabled
       : assertBoolean(patch.enabled, "enabled");
+  const allowChatProposals =
+    patch.allowChatProposals === undefined
+      ? current.allowChatProposals
+      : assertBoolean(patch.allowChatProposals, "allowChatProposals");
   const captureFrameFingerprints =
     patch.captureFrameFingerprints === undefined
       ? current.captureFrameFingerprints
@@ -508,6 +522,7 @@ export function mergeDesktopOperatorSettings(
   return {
     schemaVersion: DESKTOP_OPERATOR_SCHEMA_VERSION,
     enabled,
+    allowChatProposals,
     maxActionsPerMinute,
     maxConsecutiveFailures,
     maxTextLength,

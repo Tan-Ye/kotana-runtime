@@ -1,0 +1,371 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FileApprovalStore } from "../../src/adapters/persistence/file-approval-store.js";
+import { FileDesktopOperatorStore } from "../../src/adapters/persistence/file-desktop-operator-store.js";
+import { FileExecutionControlStore } from "../../src/adapters/persistence/file-execution-control-store.js";
+import { ApprovalService } from "../../src/application/approval-service.js";
+import { ChatGuiProposalService } from "../../src/application/chat-gui-proposal-service.js";
+import { DesktopOperatorService } from "../../src/application/desktop-operator-service.js";
+import { ExecutionControlService } from "../../src/application/execution-control-service.js";
+import type { GuiWindowTarget } from "../../src/domain/desktop-operator.js";
+import type {
+  DesktopOperatorPort,
+  DesktopOperatorPreflightResult,
+} from "../../src/ports/desktop-operator.js";
+
+const TARGET: GuiWindowTarget = {
+  hwnd: "0x001A0B2C",
+  pid: 4096,
+  processStartTime: "134000000000000001",
+};
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "kotana-chat-gui-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) await rm(dir, { recursive: true, force: true });
+  }
+});
+
+function makePreflight(
+  overrides?: Partial<DesktopOperatorPreflightResult>,
+): DesktopOperatorPreflightResult {
+  return {
+    schemaVersion: 1,
+    checkedAt: "2027-01-01T00:00:00.000Z",
+    target: TARGET,
+    window: {
+      hwnd: TARGET.hwnd,
+      pid: TARGET.pid,
+      processStartTime: TARGET.processStartTime,
+      processName: "QQ.exe",
+      title: "QQ测试小号",
+      className: "Chrome_WidgetWin_1",
+      state: "normal",
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      clientBounds: { x: 0, y: 0, width: 800, height: 600 },
+      dpi: 96,
+      scaleFactor: 1,
+      isForeground: true,
+      isMinimized: false,
+      isVisible: true,
+      isCloaked: false,
+    },
+    operable: true,
+    blockers: [],
+    isForeground: true,
+    inAllowedRegion: true,
+    occluded: false,
+    ...overrides,
+  };
+}
+
+async function createHarness(portOverrides?: Partial<DesktopOperatorPort>) {
+  const dataDir = await makeTempDir();
+  const store = new FileDesktopOperatorStore({ dataDir });
+  const approvalService = new ApprovalService({
+    store: new FileApprovalStore({ dataDir }),
+  });
+  const executionControl = new ExecutionControlService({
+    store: new FileExecutionControlStore({ dataDir }),
+  });
+  const port: DesktopOperatorPort = {
+    preflight: vi.fn(async () => makePreflight()),
+    click: vi.fn(async () => ({
+      schemaVersion: 1 as const,
+      executedAt: "2027-01-01T00:00:01.000Z",
+      action: "click" as const,
+      target: TARGET,
+      activated: false,
+      screenPoint: { x: 400, y: 480 },
+      localPoint: { x: 400, y: 480 },
+      button: "left" as const,
+      clickCount: 1 as const,
+      eventsInjected: 2,
+      postVerified: true as const,
+      durationMs: 12,
+    })),
+    scroll: vi.fn(async () => ({
+      schemaVersion: 1 as const,
+      executedAt: "2027-01-01T00:00:01.000Z",
+      action: "scroll" as const,
+      target: TARGET,
+      activated: false,
+      screenPoint: { x: 400, y: 480 },
+      localPoint: { x: 400, y: 480 },
+      deltaX: 0,
+      deltaY: -120,
+      eventsInjected: 1,
+      postVerified: true as const,
+      durationMs: 8,
+    })),
+    typeText: vi.fn(async (_target, req) => ({
+      schemaVersion: 1 as const,
+      executedAt: "2027-01-01T00:00:01.000Z",
+      action: "type_text" as const,
+      target: TARGET,
+      activated: false,
+      charCount: Array.from(req.text).length,
+      utf16UnitCount: req.text.length,
+      eventsInjected: req.text.length * 2,
+      postVerified: true as const,
+      durationMs: 20,
+    })),
+    pressKey: vi.fn(async (_target, req) => ({
+      schemaVersion: 1 as const,
+      executedAt: "2027-01-01T00:00:01.000Z",
+      action: "press_key" as const,
+      target: TARGET,
+      activated: false,
+      key: req.key,
+      eventsInjected: 2,
+      postVerified: true as const,
+      durationMs: 6,
+    })),
+    ...portOverrides,
+  };
+  const operatorService = new DesktopOperatorService({
+    port,
+    store,
+    approvalService,
+    executionControl,
+  });
+  const proposalService = new ChatGuiProposalService({
+    getDesktopOperatorService: () => operatorService,
+  });
+  const grant = await operatorService.addGrant({
+    label: "QQ测试小号",
+    target: TARGET,
+    allowedActions: ["click", "scroll", "type_text", "hotkey", "submit_key"],
+    allowedRegions: [
+      { unit: "normalized", x: 0.3, y: 0.7, width: 0.65, height: 0.2 },
+    ],
+    confirm: true,
+  });
+  return { operatorService, proposalService, approvalService, executionControl, port, grant };
+}
+
+describe("Module 5 application: ChatGuiProposalService & non-blocking queue", () => {
+  it("stays disabled unless both enabled and allowChatProposals are true and origin is local owner", async () => {
+    const h = await createHarness();
+    // 默认双关
+    expect(
+      await h.proposalService.prepareForTurn({
+        userText: "帮我在 QQ测试小号 点击 (0.5, 0.8)",
+        origin: "web",
+      }),
+    ).toBeUndefined();
+
+    // 仅开 enabled
+    await h.operatorService.updateSettings({ enabled: true, allowChatProposals: false });
+    expect(
+      await h.proposalService.prepareForTurn({
+        userText: "帮我在 QQ测试小号 点击 (0.5, 0.8)",
+        origin: "web",
+      }),
+    ).toBeUndefined();
+
+    // 双开但来自 QQ 或外部联系人
+    await h.operatorService.updateSettings({ enabled: true, allowChatProposals: true });
+    expect(
+      await h.proposalService.prepareForTurn({
+        userText: "帮我在 QQ测试小号 点击 (0.5, 0.8)",
+        origin: "qq",
+      }),
+    ).toBeUndefined();
+    expect(
+      await h.proposalService.prepareForTurn({
+        userText: "帮我在 QQ测试小号 点击 (0.5, 0.8)",
+        origin: "web",
+        isExternalContact: true,
+      }),
+    ).toBeUndefined();
+
+    // 主人本机 + 明确意图才挂载工具（且枚举中不含 T3 submit_key）
+    const prepared = await h.proposalService.prepareForTurn({
+      userText: "帮我在 QQ测试小号 点击输入框 (0.5, 0.8)",
+      origin: "web",
+    });
+    expect(prepared).toBeDefined();
+    expect(prepared!.tools).toHaveLength(1);
+    const props = prepared!.tools[0]!.inputSchema["properties"] as Record<string, { enum?: string[] }>;
+    expect(props["actionKind"]?.enum).not.toContain("submit_key");
+    expect(props["actionKind"]?.enum).not.toContain("submit_click");
+  });
+
+  it("queues T1 click non-blockingly for mandatory approval and executes only after approve + lock reverify", async () => {
+    const h = await createHarness();
+    await h.operatorService.updateSettings({ enabled: true, allowChatProposals: true });
+
+    const queued = await h.operatorService.queueChatProposal({
+      grantId: h.grant.id,
+      action: {
+        kind: "click",
+        point: { unit: "normalized", x: 0.5, y: 0.8 },
+        intentSummary: "点击输入框",
+      },
+      origin: "web",
+      taskText: "帮我在 QQ测试小号 点击输入框",
+    });
+
+    expect(queued.status).toBe("queued");
+    if (queued.status !== "queued") return;
+    // 关键不变量：未批准前绝不调用底层 click！
+    expect(h.port.click).not.toHaveBeenCalled();
+
+    const preflightCallsBeforeApprove = (h.port.preflight as ReturnType<typeof vi.fn>).mock.calls.length;
+    const respond = await h.approvalService.respond(queued.approvalRequest.id, true, {
+      origin: "web",
+    });
+    expect(respond.ok).toBe(true);
+
+    const receipt = await queued.whenSettled;
+    expect(receipt.status).toBe("completed");
+    expect(receipt.tier).toBe("T1");
+    expect(receipt.approvalStatus).toBe("approved");
+    // 审批通过后必须在锁内再次执行 preflight 二次复验并传递点位
+    expect((h.port.preflight as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(
+      preflightCallsBeforeApprove,
+    );
+    expect(h.port.click).toHaveBeenCalledTimes(1);
+
+    const snap = await h.operatorService.getSnapshot();
+    expect(snap.counters.chatProposalsQueued).toBe(1);
+    expect(snap.recentAudits.some((a) => a.kind === "chat_proposal.queued")).toBe(true);
+  });
+
+  it("blocks queued proposal in lock if allowChatProposals is turned off before approval", async () => {
+    const h = await createHarness();
+    await h.operatorService.updateSettings({ enabled: true, allowChatProposals: true });
+
+    const queued = await h.operatorService.queueChatProposal({
+      grantId: h.grant.id,
+      action: {
+        kind: "type_text",
+        text: "你好世界",
+        intentSummary: "输入测试文字",
+      },
+      origin: "web",
+      taskText: "输入你好世界",
+    });
+    expect(queued.status).toBe("queued");
+    if (queued.status !== "queued") return;
+
+    await h.operatorService.updateSettings({ allowChatProposals: false });
+    await h.approvalService.respond(queued.approvalRequest.id, true, { origin: "web" });
+
+    const receipt = await queued.whenSettled;
+    expect(receipt.status).toBe("blocked_disabled");
+    expect(receipt.errorCode).toBe("CHAT_PROPOSALS_DISABLED");
+    expect(h.port.typeText).not.toHaveBeenCalled();
+  });
+
+  it("expires pending proposal as blocked_paused when emergency stop triggers", async () => {
+    const h = await createHarness();
+    await h.operatorService.updateSettings({ enabled: true, allowChatProposals: true });
+
+    const queued = await h.operatorService.queueChatProposal({
+      grantId: h.grant.id,
+      action: {
+        kind: "click",
+        point: { unit: "normalized", x: 0.5, y: 0.8 },
+        intentSummary: "点击输入框",
+      },
+      origin: "web",
+      taskText: "点击输入框",
+    });
+    expect(queued.status).toBe("queued");
+    if (queued.status !== "queued") return;
+
+    await h.executionControl.pause("测试急停");
+    const receipt = await queued.whenSettled;
+    expect(receipt.status).toBe("blocked_paused");
+    expect(h.port.click).not.toHaveBeenCalled();
+  });
+
+  it("rejects T3 submit_key, out-of-region click, credentials, and QQ origin via ChatGuiProposalService", async () => {
+    const h = await createHarness();
+    await h.operatorService.updateSettings({ enabled: true, allowChatProposals: true });
+
+    const t3 = await h.proposalService.submitToolProposal({
+      toolCall: {
+        id: "tc-t3",
+        name: "propose_gui_action",
+        arguments: {
+          grantId: h.grant.id,
+          actionKind: "submit_key",
+          key: "enter",
+          intentSummary: "回车发送",
+        },
+      },
+      userText: "按回车",
+      origin: "web",
+      sessionId: "s1",
+      runId: "r1",
+    });
+    expect(t3).toMatchObject({ status: "blocked", code: "CHAT_PROPOSAL_T3_FORBIDDEN" });
+
+    const outClick = await h.proposalService.submitToolProposal({
+      toolCall: {
+        id: "tc-out",
+        name: "propose_gui_action",
+        arguments: {
+          grantId: h.grant.id,
+          actionKind: "click",
+          point: { unit: "normalized", x: 0.05, y: 0.05 },
+          intentSummary: "点击角落",
+        },
+      },
+      userText: "点击左上角",
+      origin: "web",
+      sessionId: "s1",
+      runId: "r2",
+    });
+    expect(outClick).toMatchObject({ status: "blocked", code: "OUT_OF_ALLOWED_REGION" });
+
+    const cred = await h.proposalService.submitToolProposal({
+      toolCall: {
+        id: "tc-cred",
+        name: "propose_gui_action",
+        arguments: {
+          grantId: h.grant.id,
+          actionKind: "type_text",
+          text: "api_key=sk-1234567890abcdef123456",
+          intentSummary: "输入密钥",
+        },
+      },
+      userText: "帮我输入",
+      origin: "web",
+      sessionId: "s1",
+      runId: "r3",
+    });
+    expect(cred).toMatchObject({ status: "blocked", code: "CREDENTIAL_BLOCKED" });
+
+    const qq = await h.proposalService.submitToolProposal({
+      toolCall: {
+        id: "tc-qq",
+        name: "propose_gui_action",
+        arguments: {
+          grantId: h.grant.id,
+          actionKind: "click",
+          point: { unit: "normalized", x: 0.5, y: 0.8 },
+          intentSummary: "远程点击",
+        },
+      },
+      userText: "点击",
+      origin: "qq",
+      sessionId: "s1",
+      runId: "r4",
+    });
+    expect(qq).toMatchObject({ status: "blocked", code: "REMOTE_ORIGIN_FORBIDDEN" });
+  });
+});

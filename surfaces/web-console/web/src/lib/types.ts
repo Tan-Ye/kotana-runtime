@@ -2886,6 +2886,7 @@ export interface GuiWriteGrantView {
 export interface DesktopOperatorSettingsView {
   readonly schemaVersion: 1;
   readonly enabled: boolean;
+  readonly allowChatProposals: boolean;
   readonly maxActionsPerMinute: number;
   readonly maxConsecutiveFailures: number;
   readonly maxTextLength: number;
@@ -2896,6 +2897,7 @@ export interface DesktopOperatorSettingsView {
 
 export interface UpdateDesktopOperatorSettingsInputView {
   readonly enabled?: boolean;
+  readonly allowChatProposals?: boolean;
   readonly maxActionsPerMinute?: number;
   readonly maxConsecutiveFailures?: number;
   readonly maxTextLength?: number;
@@ -2958,7 +2960,9 @@ export type GuiAuditKindView =
   | "action.completed"
   | "action.blocked"
   | "action.failed"
-  | "action.approval_denied";
+  | "action.approval_denied"
+  | "chat_proposal.queued"
+  | "chat_proposal.blocked";
 
 export interface GuiAuditRecordView {
   readonly schemaVersion: 1;
@@ -2979,6 +2983,8 @@ export interface DesktopOperatorCountersView {
   readonly rateLimited: number;
   readonly mismatchDisarmed: number;
   readonly circuitOpened: number;
+  readonly chatProposalsQueued: number;
+  readonly chatProposalsBlocked: number;
 }
 
 export interface DesktopOperatorSnapshotView {

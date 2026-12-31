@@ -14,6 +14,10 @@
  * 9. 每分钟速率上限、连续失败 3 次自动熔断（circuit_open）、三元组失配立即禁用（binding_mismatch），
  *    并可选调用只读 observerPort 记录操作前后帧指纹至不可变回执。
  */
+import {
+  isPointWithinNormalizedGrantRegions,
+  type ChatGuiAllowedActionKind,
+} from "../domain/chat-gui-proposal.js";
 import type { ApprovalOrigin, ApprovalRequest } from "../domain/approval.js";
 import {
   DESKTOP_OPERATOR_SCHEMA_VERSION,
@@ -89,6 +93,8 @@ export interface DesktopOperatorCounters {
   readonly rateLimited: number;
   readonly mismatchDisarmed: number;
   readonly circuitOpened: number;
+  readonly chatProposalsQueued: number;
+  readonly chatProposalsBlocked: number;
 }
 
 export interface DesktopOperatorSnapshot {
@@ -139,9 +145,45 @@ export interface ExecuteGuiActionInput {
   readonly origin?: ApprovalOrigin;
   readonly requesterId?: string;
   readonly taskId?: string;
+  /** 强制走审批流（日常对话提案对 T1 也强制审批，永不自动执行）。 */
+  readonly forceApproval?: boolean;
+  /** 触发来源：显式入口或日常对话提案。 */
+  readonly proposalSource?: "explicit" | "chat_proposal";
+  /** 关联的用户原话摘要（脱敏后写入审批请求）。 */
+  readonly taskText?: string;
   readonly onApprovalRequested?: (request: ApprovalRequest) => void | Promise<void>;
   readonly signal?: AbortSignal;
 }
+
+export interface QueueChatGuiProposalInput {
+  readonly grantId: string;
+  readonly action: GuiAction;
+  readonly origin: ApprovalOrigin;
+  readonly taskText: string;
+  readonly taskId?: string;
+  readonly requesterId?: string;
+  readonly signal?: AbortSignal;
+}
+
+export type QueueChatGuiProposalResult =
+  | {
+      readonly status: "queued";
+      readonly approvalRequest: ApprovalRequest;
+      readonly grantId: string;
+      readonly grantLabel: string;
+      readonly tier: "T1" | "T2";
+      readonly actionKind: ChatGuiAllowedActionKind;
+      readonly summary: string;
+      readonly whenSettled: Promise<GuiActionReceipt>;
+    }
+  | {
+      readonly status: "blocked";
+      readonly code: string;
+      readonly reason: string;
+      readonly grantId?: string;
+      readonly actionKind?: string;
+      readonly receipt?: GuiActionReceipt;
+    };
 
 export class DesktopOperatorService {
   private readonly port: DesktopOperatorPort;
@@ -176,6 +218,8 @@ export class DesktopOperatorService {
     rateLimited: 0,
     mismatchDisarmed: 0,
     circuitOpened: 0,
+    chatProposalsQueued: 0,
+    chatProposalsBlocked: 0,
   };
 
   constructor(options: DesktopOperatorServiceOptions) {
@@ -223,7 +267,7 @@ export class DesktopOperatorService {
     await this.store.saveSettings(next);
     await this.appendAudit(
       "settings.updated",
-      `更新受控 GUI 设置（enabled=${next.enabled}, maxPerMin=${next.maxActionsPerMinute}, maxFailures=${next.maxConsecutiveFailures}, maxText=${next.maxTextLength}, fingerprints=${next.captureFrameFingerprints}）`,
+      `更新受控 GUI 设置（enabled=${next.enabled}, allowChatProposals=${next.allowChatProposals}, maxPerMin=${next.maxActionsPerMinute}, maxFailures=${next.maxConsecutiveFailures}, maxText=${next.maxTextLength}, fingerprints=${next.captureFrameFingerprints}）`,
     );
     return next;
   }
@@ -495,6 +539,243 @@ export class DesktopOperatorService {
     }
   }
 
+  /** 记录日常对话提案在进入审批队列前被拦截的审计事件。 */
+  async recordChatProposalBlocked(
+    reason: string,
+    grantId?: string,
+  ): Promise<void> {
+    this.counters.chatProposalsBlocked += 1;
+    await this.appendAudit(
+      "chat_proposal.blocked",
+      `日常对话 GUI 提案已拦截：${sanitizeGuiAuditText(reason, 220)}`,
+      grantId,
+    );
+  }
+
+  /**
+   * 将日常对话提出的 T1/T2 动作非阻塞入队至统一审批流。
+   *
+   * 强边界：
+   * - 禁远程 QQ 来源、禁全局急停态、禁双开关任一关闭；
+   * - 永久禁止 T3（submit_key / submit_click）对话提案；
+   * - 强制走 ApprovalService 审批（含 T1 click/scroll），审批落盘即返回，绝不阻塞 chat.send；
+   * - 用户批准后在后台由 executeAction 固定写锁与锁内二次复验执行。
+   */
+  async queueChatProposal(
+    input: QueueChatGuiProposalInput,
+  ): Promise<QueueChatGuiProposalResult> {
+    const block = async (
+      code: string,
+      reason: string,
+      opts?: { readonly grantId?: string; readonly actionKind?: string; readonly receipt?: GuiActionReceipt },
+    ): Promise<QueueChatGuiProposalResult> => {
+      await this.recordChatProposalBlocked(
+        `${code}：${reason}`,
+        opts?.grantId ?? input.grantId,
+      );
+      return {
+        status: "blocked",
+        code,
+        reason,
+        ...(opts?.grantId === undefined ? {} : { grantId: opts.grantId }),
+        ...(opts?.actionKind === undefined ? {} : { actionKind: opts.actionKind }),
+        ...(opts?.receipt === undefined ? {} : { receipt: opts.receipt }),
+      };
+    };
+
+    if (input.origin === "qq") {
+      return block(
+        "REMOTE_ORIGIN_FORBIDDEN",
+        "日常对话 GUI 提案仅支持本机入口，不允许从 QQ 远程发起。",
+        { actionKind: input.action.kind },
+      );
+    }
+
+    if (this.executionControl?.isPaused()) {
+      return block("PAUSED", PAUSED_MESSAGE, { actionKind: input.action.kind });
+    }
+
+    const settings = await this.getSettings();
+    if (!settings.enabled || !settings.allowChatProposals) {
+      return block(
+        "CHAT_PROPOSALS_DISABLED",
+        "尚未同时开启受控操作总开关与日常对话提案开关（enabled / allowChatProposals）。",
+        { actionKind: input.action.kind },
+      );
+    }
+
+    if (
+      input.action.kind === "submit_key" ||
+      input.action.kind === "submit_click"
+    ) {
+      return block(
+        "CHAT_PROPOSAL_T3_FORBIDDEN",
+        "日常对话禁止提案 T3 提交动作（submit_key / submit_click）。",
+        { actionKind: input.action.kind },
+      );
+    }
+
+    const grants = await this.store.listGrants();
+    const grant = grants.find((item) => item.id === input.grantId);
+    if (grant === undefined) {
+      return block(
+        "GRANT_NOT_FOUND",
+        `未找到对应的操作许可：${input.grantId}`,
+        { actionKind: input.action.kind },
+      );
+    }
+
+    if (
+      !grant.enabled ||
+      grant.health === "binding_mismatch" ||
+      grant.health === "circuit_open" ||
+      grant.health !== "active"
+    ) {
+      return block(
+        "GRANT_NOT_ACTIVE",
+        `操作许可「${grant.label}」当前不可用（enabled=${grant.enabled}, health=${grant.health}）。`,
+        { grantId: grant.id, actionKind: input.action.kind },
+      );
+    }
+
+    if (!grant.allowedActions.includes(input.action.kind)) {
+      return block(
+        "ACTION_NOT_ALLOWED",
+        `操作许可「${grant.label}」不允许动作 ${input.action.kind}。`,
+        { grantId: grant.id, actionKind: input.action.kind },
+      );
+    }
+
+    let classification: ReturnType<typeof classifyGuiAction>;
+    try {
+      classification = classifyGuiAction(input.action, {
+        maxTextLength: settings.maxTextLength,
+      });
+    } catch (error) {
+      return block(
+        "INVALID_ACTION",
+        error instanceof Error ? error.message : String(error),
+        { grantId: grant.id, actionKind: input.action.kind },
+      );
+    }
+
+    if (classification.outcome === "block") {
+      const receipt = await this.recordReceipt({
+        id: `guir-${createDomainId().slice(0, 12)}`,
+        grant,
+        actionKind: input.action.kind,
+        tier: "T4",
+        status: classification.status,
+        summary: `对话提案被安全规则拦截：${sanitizeGuiAuditText(classification.reason, 200)}`,
+        focusPolicy: grant.allowActivate
+          ? "allow_activate"
+          : "require_foreground",
+        errorCode:
+          classification.status === "blocked_credential"
+            ? "CREDENTIAL_BLOCKED"
+            : "T4_BLOCKED",
+        errorMessage: sanitizeGuiAuditText(classification.reason, 200),
+        startedMs: Date.now(),
+        auditKind: "action.blocked",
+      });
+      return block(
+        classification.status === "blocked_credential"
+          ? "CREDENTIAL_BLOCKED"
+          : "T4_BLOCKED",
+        classification.reason,
+        { grantId: grant.id, actionKind: input.action.kind, receipt },
+      );
+    }
+
+    if (
+      (input.action.kind === "click" || input.action.kind === "scroll") &&
+      !isPointWithinNormalizedGrantRegions(
+        input.action.point,
+        grant.allowedRegions,
+      )
+    ) {
+      return block(
+        "OUT_OF_ALLOWED_REGION",
+        `坐标点不在操作许可「${grant.label}」的允许区域内。`,
+        { grantId: grant.id, actionKind: input.action.kind },
+      );
+    }
+
+    if (this.isRateLimited(settings.maxActionsPerMinute)) {
+      this.counters.rateLimited += 1;
+      return block(
+        "RATE_LIMITED",
+        `超出每分钟操作上限（${settings.maxActionsPerMinute}/min）。`,
+        { grantId: grant.id, actionKind: input.action.kind },
+      );
+    }
+
+    const tier = classification.tier as "T1" | "T2";
+    const actionKind = input.action.kind as ChatGuiAllowedActionKind;
+
+    let resolveRegistered!: (request: ApprovalRequest) => void;
+    const approvalRegisteredPromise = new Promise<ApprovalRequest>((resolve) => {
+      resolveRegistered = resolve;
+    });
+
+    const executionPromise = this.executeAction({
+      grantId: grant.id,
+      action: input.action,
+      origin: input.origin,
+      forceApproval: true,
+      proposalSource: "chat_proposal",
+      taskText: input.taskText,
+      ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+      ...(input.requesterId === undefined
+        ? {}
+        : { requesterId: input.requesterId }),
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+      onApprovalRequested: (request) => {
+        resolveRegistered(request);
+      },
+    });
+    // 后台等待审批结果时防止产生未捕获 Promise 拒绝。
+    executionPromise.catch(() => undefined);
+
+    const raced = await Promise.race([
+      approvalRegisteredPromise.then((request) => ({
+        kind: "registered" as const,
+        request,
+      })),
+      executionPromise.then((receipt) => ({
+        kind: "settled" as const,
+        receipt,
+      })),
+    ]);
+
+    if (raced.kind === "registered") {
+      const summary =
+        raced.request.preview?.summary ?? describeGuiActionBrief(input.action);
+      this.counters.chatProposalsQueued += 1;
+      await this.appendAudit(
+        "chat_proposal.queued",
+        `日常对话提案已入审批队列（${tier} ${actionKind}，id=${raced.request.id}）：${summary}`,
+        grant.id,
+      );
+      return {
+        status: "queued",
+        approvalRequest: raced.request,
+        grantId: grant.id,
+        grantLabel: grant.label,
+        tier,
+        actionKind,
+        summary,
+        whenSettled: executionPromise,
+      };
+    }
+
+    return block(
+      raced.receipt.errorCode ?? raced.receipt.status.toUpperCase(),
+      raced.receipt.errorMessage ?? raced.receipt.summary,
+      { grantId: grant.id, actionKind, receipt: raced.receipt },
+    );
+  }
+
   /** 执行受控 GUI 写动作（T1–T4 全门禁 + 审批闭环 + 不可变回执）。 */
   async executeAction(input: ExecuteGuiActionInput): Promise<GuiActionReceipt> {
     const startedMs = Date.now();
@@ -606,7 +887,11 @@ export class DesktopOperatorService {
       });
     }
 
-    if (classification.requiresConfirm && input.confirm !== true) {
+    const forceApproval = input.forceApproval === true;
+    const requiresApproval = classification.requiresApproval || forceApproval;
+    const requiresConfirm = !forceApproval && classification.requiresConfirm;
+
+    if (requiresConfirm && input.confirm !== true) {
       return this.recordReceipt({
         id: receiptId,
         grant,
@@ -639,11 +924,15 @@ export class DesktopOperatorService {
       });
     }
 
-    // 3. T2 / T3 走统一 ApprovalService 审批（绝不在持锁期间等待审批；T3 永不可豁免）
+    // 3. T2 / T3 或强制审批的对话提案走统一 ApprovalService（绝不在持锁期间等待审批）
     let approvalId: string | undefined;
     let approvalStatus: "approved" | "rejected" | "expired" | undefined;
-    if (classification.requiresApproval) {
+    if (requiresApproval) {
       const preview = buildGuiActionPreview(grant, action, classification.tier);
+      const isChatProposal = input.proposalSource === "chat_proposal";
+      const safeTaskText = input.taskText
+        ? sanitizeGuiAuditText(input.taskText, 300)
+        : undefined;
       const pending = await this.approvalService.request(
         {
           origin,
@@ -651,8 +940,11 @@ export class DesktopOperatorService {
             ? {}
             : { requesterId: input.requesterId }),
           ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
-          title: `${classification.tier} 桌面 GUI 操作：${action.kind}`,
+          title: isChatProposal
+            ? `[对话提案] ${classification.tier} 桌面操作：${action.kind}`
+            : `${classification.tier} 桌面 GUI 操作：${action.kind}`,
           detail: preview.detail,
+          ...(safeTaskText === undefined ? {} : { taskText: safeTaskText }),
           toolName: `gui.${action.kind}`,
           argsPreview: sanitizeGuiAuditText(preview.content ?? brief, 300),
           preview,
@@ -790,6 +1082,26 @@ export class DesktopOperatorService {
         }
 
         if (
+          input.proposalSource === "chat_proposal" &&
+          !latestSettings.allowChatProposals
+        ) {
+          return this.recordReceipt({
+            id: receiptId,
+            grant: latestGrant,
+            actionKind: action.kind,
+            tier: classification.tier,
+            status: "blocked_disabled",
+            summary: `执行前复验发现日常对话提案开关已关闭，已拦截：${brief}`,
+            focusPolicy: latestFocusPolicy,
+            approvalId,
+            approvalStatus,
+            errorCode: "CHAT_PROPOSALS_DISABLED",
+            startedMs,
+            auditKind: "action.blocked",
+          });
+        }
+
+        if (
           !latestGrant.enabled ||
           latestGrant.health === "binding_mismatch" ||
           latestGrant.health === "circuit_open" ||
@@ -830,9 +1142,12 @@ export class DesktopOperatorService {
         }
 
         return this.withAbortControl(input.signal, async (signal) => {
-          // 4.3 T3 审批通过后强制二次复验（三元组、状态、前景与遮挡）
-          if (classification.tier === "T3") {
-            const reverifyError = await this.reverifyForT3(
+          // 4.3 T3 及所有日常对话提案在审批通过后强制锁内二次复验（三元组、状态、区域、前景与遮挡）
+          if (
+            classification.tier === "T3" ||
+            input.proposalSource === "chat_proposal"
+          ) {
+            const reverifyError = await this.reverifyLockedAction(
               latestGrant,
               effectiveAllowActivate,
               action,
@@ -850,7 +1165,7 @@ export class DesktopOperatorService {
                   actionKind: action.kind,
                   tier: classification.tier,
                   status: "binding_mismatch",
-                  summary: `T3 审批后复验发现窗口三元组失配，已自动禁用授权：${brief}`,
+                  summary: `${classification.tier} 审批后复验发现窗口三元组失配，已自动禁用操作许可：${brief}`,
                   focusPolicy: latestFocusPolicy,
                   approvalId,
                   approvalStatus,
@@ -874,7 +1189,7 @@ export class DesktopOperatorService {
                 actionKind: action.kind,
                 tier: classification.tier,
                 status: "blocked_reverify_failed",
-                summary: `T3 审批后二次复验未通过（${reverifyError.code}）：${sanitizeGuiAuditText(reverifyError.message, 160)}`,
+                summary: `${classification.tier} 审批后二次复验未通过（${reverifyError.code}）：${sanitizeGuiAuditText(reverifyError.message, 160)}`,
                 focusPolicy: latestFocusPolicy,
                 approvalId,
                 approvalStatus,
@@ -996,7 +1311,7 @@ export class DesktopOperatorService {
     );
   }
 
-  private async reverifyForT3(
+  private async reverifyLockedAction(
     grant: GuiWriteGrant,
     effectiveAllowActivate: boolean,
     action: GuiAction,
@@ -1011,11 +1326,17 @@ export class DesktopOperatorService {
     | null
   > {
     const coordinateSpace = actionCoordinateSpace(action, grant);
+    const point =
+      action.kind === "click" ||
+      action.kind === "scroll" ||
+      action.kind === "submit_click"
+        ? action.point
+        : undefined;
     let preflight: DesktopOperatorPreflightResult;
     try {
       preflight = await this.port.preflight(grant.target, {
         coordinateSpace,
-        ...(action.kind === "submit_click" ? { point: action.point } : {}),
+        ...(point === undefined ? {} : { point }),
         allowedRegions: grant.allowedRegions,
         signal,
       });
@@ -1040,7 +1361,7 @@ export class DesktopOperatorService {
       return {
         kind: "blocked",
         code: DESKTOP_OPERATOR_PORT_ERROR_CODES.OUT_OF_ALLOWED_REGION,
-        message: "提交点击坐标不在允许区域白名单内",
+        message: "目标坐标点不在允许区域白名单内",
       };
     }
 
