@@ -441,7 +441,8 @@ export function DesktopObserverTab({
             {counters?.visionCalls ?? 0}
           </p>
           <p className="mt-1 text-[11px] text-desk-muted">
-            思考截断 {counters?.visionTruncated ?? 0} · maxTokens{" "}
+            思考截断 {counters?.visionTruncated ?? 0} · 轻通知{" "}
+            {counters?.notificationsDelivered ?? 0} · maxTokens{" "}
             {snapshot?.settings.visionMaxTokens ?? 4096}
           </p>
         </div>

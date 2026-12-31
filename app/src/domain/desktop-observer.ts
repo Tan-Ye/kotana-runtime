@@ -674,13 +674,21 @@ export function sanitizeUntrustedDesktopText(
   return `${cleaned.slice(0, Math.max(1, safeMax - 1))}…`;
 }
 
-/** 写操作或派活指令词（命中时绝不走只读桌面观察分流）。 */
+/** 写操作或派活指令词（收窄为施动/祈使表达，避免误杀“有没有人回复/发了什么”等只读查询）。 */
 const DESKTOP_WRITE_OR_DISPATCH_PATTERN =
-  /(?:发消息|回复|发送|点击|输入|改代码|写文件|保存|删除|打开|关闭|启动)/u;
+  /(?:(?:给|向)(?!谁)(?:(?!有没有|是否|谁|看看|看下|看一下).){0,10}(?:发消息|发一条|发送|回复)|(?:帮我|替我|请)\s*(?:直接)?\s*(?:发消息|发一条|发送|回复)|(?:发消息|点击|输入|改代码|写文件|保存|删除|打开|关闭|启动))/u;
 
 /** 只读观察意图词。 */
 const DESKTOP_INSPECTION_INTENT_PATTERN =
   /(?:看看|看下|看一下|查下|查一下|有没有新消息|有消息吗|什么消息|显示什么|画面|最新消息|有没有人发|谁发了|聊了什么|说了什么|什么内容|更新了吗|有没有变化|帮我看)/u;
+
+/** 桌面/消息语境词（短标签或含外部查资料词时用于二次确认，避免误截胡联网查询）。 */
+const DESKTOP_MESSAGE_OR_WINDOW_CONTEXT_PATTERN =
+  /(?:消息|窗口|画面|聊了|发了|回复|动态|小号|记录|内容|更新|变化|屏幕|在线|未读)/u;
+
+/** 明显属于外部网页/查资料/下载的词。 */
+const DESKTOP_EXTERNAL_WEB_LOOKUP_PATTERN =
+  /(?:官网|网址|链接|搜索|百度|谷歌|音乐|下载|怎么买|多少钱|新闻)/u;
 
 /** 显式指代绑定窗口的词。 */
 const DESKTOP_EXPLICIT_BINDING_REF_PATTERN =
@@ -694,7 +702,8 @@ const MAX_MATCHED_DESKTOP_BINDINGS = 2;
  *
  * - 仅匹配 `enabled && health !== "binding_mismatch"` 的活跃绑定；
  * - 写操作/派活词硬排除，避免误吞发消息、点击或文件操作；
- * - 优先精确匹配绑定标签（长度 ≥ 2），否则仅在显式指代绑定窗口时返回活跃绑定。
+ * - 优先精确匹配绑定标签（长度 ≥ 2），短标签或含外部官网/下载词时需同时命中桌面/消息语境；
+ * - 否则仅在显式指代绑定窗口时返回活跃绑定。
  */
 export function matchDesktopInspectionBindings(
   userText: string,
@@ -712,9 +721,17 @@ export function matchDesktopInspectionBindings(
   if (!DESKTOP_INSPECTION_INTENT_PATTERN.test(text)) return [];
 
   const lower = text.toLowerCase();
+  const hasDesktopContext = DESKTOP_MESSAGE_OR_WINDOW_CONTEXT_PATTERN.test(text);
+  const hasExternalWebHint = DESKTOP_EXTERNAL_WEB_LOOKUP_PATTERN.test(text);
   const byLabel = active.filter((item) => {
     const label = item.label.trim().toLowerCase();
-    return label.length >= 2 && lower.includes(label);
+    if (label.length < 2 || !lower.includes(label)) {
+      return false;
+    }
+    if (label.length <= 3 || hasExternalWebHint) {
+      return hasDesktopContext && !hasExternalWebHint;
+    }
+    return true;
   });
   if (byLabel.length > 0) {
     return byLabel.slice(0, MAX_MATCHED_DESKTOP_BINDINGS);

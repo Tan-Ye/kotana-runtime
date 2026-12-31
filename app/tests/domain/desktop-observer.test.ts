@@ -97,10 +97,20 @@ describe("desktop-observer domain", () => {
       health: "binding_mismatch",
     };
     expect(matchDesktopInspectionBindings("帮我看看测试小号有没有新消息", [baseBinding, disarmed])).toEqual([baseBinding]);
+    expect(matchDesktopInspectionBindings("帮我看看测试小号有没有人回复我", [baseBinding, disarmed])).toEqual([baseBinding]);
+    expect(matchDesktopInspectionBindings("帮我给测试小号回复一下", [baseBinding])).toEqual([]);
     expect(matchDesktopInspectionBindings("看看小号窗口显示什么", [baseBinding, disarmed])).toEqual([baseBinding]);
     expect(matchDesktopInspectionBindings("帮我给测试小号发消息", [baseBinding])).toEqual([]);
     expect(matchDesktopInspectionBindings("今天天气不错", [baseBinding])).toEqual([]);
     expect(matchDesktopInspectionBindings("看看坏绑定有没有变化", [disarmed])).toEqual([]);
+
+    const shortLabelBinding: DesktopBinding = {
+      ...baseBinding,
+      id: "bind-short",
+      label: "QQ",
+    };
+    expect(matchDesktopInspectionBindings("帮我查一下 QQ 音乐官网是什么", [shortLabelBinding])).toEqual([]);
+    expect(matchDesktopInspectionBindings("帮我看看 QQ 有没有新消息", [shortLabelBinding])).toEqual([shortLabelBinding]);
   });
 
   it("mergeDesktopObserverSettings 严格校验边界并拒绝非法参数", () => {

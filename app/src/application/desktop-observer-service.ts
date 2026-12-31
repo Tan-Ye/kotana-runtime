@@ -268,7 +268,15 @@ export class DesktopObserverService {
         : DEFAULT_PROMPT_CONTEXT_MAX_AGE_MS;
     const cutoffMs = Number.isFinite(nowMs) ? nowMs - maxAgeMs : 0;
 
-    const observations = await this.store.listObservations({ limit: 60 });
+    const observations = await this.store.listObservations({
+      statuses: [
+        "observed",
+        "vision_disabled",
+        "budget_blocked",
+        "vision_truncated",
+      ],
+      limit: Math.max(60, bindings.length * 10),
+    });
     const latestByBinding = new Map<string, DesktopObservationRecord>();
     for (let i = observations.length - 1; i >= 0; i -= 1) {
       const rec = observations[i]!;
@@ -378,7 +386,7 @@ export class DesktopObserverService {
     await this.store.saveSettings(next);
     await this.appendAudit(
       "settings.updated",
-      `更新桌面感知设置（visionOutbound=${next.visionOutboundEnabled}, ocrPreScreen=${next.ocrPreScreenEnabled}, maxTokens=${next.visionMaxTokens}, polling=${next.pollingEnabled}）`,
+      `更新桌面感知设置（visionOutbound=${next.visionOutboundEnabled}, ocrPreScreen=${next.ocrPreScreenEnabled}, maxTokens=${next.visionMaxTokens}, polling=${next.pollingEnabled}, injectToPrompt=${next.injectToPrompt}, notifyOnChange=${next.notifyOnChange}）`,
     );
     // 联动轮询定时器热生效：急停态或关闭开关时立即停止，开启或改间隔时按新配置重建
     if (!next.pollingEnabled || this.executionControl?.isPaused()) {
@@ -1404,7 +1412,8 @@ export class DesktopObserverService {
       evidenceIds: [`desktop:${record.id}`],
       privacy: binding.privacy,
       verification: isParsedVision ? "confirmed" : "unverified",
-      topicKey: `desktop:binding:${binding.id}`,
+      // 桌面观察属于时间线事件流，避免同一绑定不同时间点的摘要共用 topicKey 触发假 disputed 冲突。
+      topicKey: `desktop:binding:${binding.id}:${record.id}`,
       tags: ["desktop-observer", binding.readingMode],
       occurredAt: record.capturedAt,
     });

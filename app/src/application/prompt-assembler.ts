@@ -791,7 +791,7 @@ export class LocalPromptAssembler implements PromptAssembler {
       }
 
       if (!item.recentObservation) {
-        const line = `${meta}：近 24 小时内暂无可用文字摘要。`;
+        const line = `${meta}：近 24 小时内没有可用的画面摘要。`;
         const cost = estimateTokens(line) + 2;
         if (remaining < cost && renderedBindings.length > 0) break;
         renderedBindings.push(line);

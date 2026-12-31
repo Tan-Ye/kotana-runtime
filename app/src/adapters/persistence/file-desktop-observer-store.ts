@@ -108,9 +108,13 @@ export class FileDesktopObserverStore implements DesktopObserverStore {
       this.observationsPath,
       "桌面感知观测记录",
     );
-    const filtered = options.bindingId
+    let filtered = options.bindingId
       ? all.filter((item) => item.bindingId === options.bindingId)
       : all;
+    if (options.statuses && options.statuses.length > 0) {
+      const allowed = new Set(options.statuses);
+      filtered = filtered.filter((item) => allowed.has(item.status));
+    }
     const limit = Math.max(1, options.limit ?? 50);
     return filtered.slice(-limit);
   }

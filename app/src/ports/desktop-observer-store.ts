@@ -5,11 +5,13 @@ import type {
   DesktopAuditRecord,
   DesktopBinding,
   DesktopObservationRecord,
+  DesktopObservationStatus,
   DesktopObserverSettings,
 } from "../domain/desktop-observer.js";
 
 export interface DesktopObservationListOptions {
   readonly bindingId?: string;
+  readonly statuses?: readonly DesktopObservationStatus[];
   readonly limit?: number;
 }
 

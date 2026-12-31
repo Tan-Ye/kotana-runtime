@@ -1,11 +1,18 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { MemoryService, MemoryWriter } from "persistent-memory";
+import { FileMemoryStore, FileWriteQueue } from "persistent-memory/adapters";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FileDesktopObserverStore } from "../../src/adapters/persistence/file-desktop-observer-store.js";
 import { DesktopObserverService } from "../../src/application/desktop-observer-service.js";
+import { ExperienceService } from "../../src/application/experience-service.js";
 import { handleMessage } from "../../src/cli/message-handler.js";
 import { CognitionGatewayError } from "../../src/domain/cognition.js";
+import {
+  createExperienceTopicConflictResolver,
+  getExperienceScopeKey,
+} from "../../src/domain/experience.js";
 import { ExecutionPausedError } from "../../src/domain/execution-control.js";
 import {
   DESKTOP_OBSERVER_PORT_ERROR_CODES,
@@ -776,5 +783,182 @@ describe("DesktopObserverService", () => {
     const staleCtx = await service.getPromptContext();
     const stalePriv = staleCtx?.bindings.find((b) => b.bindingId === priv.id);
     expect(stalePriv?.recentObservation).toBeUndefined();
+  });
+
+  it("回归：80 条 unchanged 不冲刷 24h 摘要、真实 ExperienceService 不误报假冲突、按需分支遵守隔离与去重", async () => {
+    const dataDir = await makeTempDir();
+    const store = new FileDesktopObserverStore({ dataDir });
+    const nowIso = "2026-12-31T10:00:00.000Z";
+    const now = () => nowIso;
+
+    const writeQueue = new FileWriteQueue();
+    const memoryService = new MemoryService({
+      memoryStore: new FileMemoryStore({ dataDir, writeQueue }),
+      now,
+    });
+    const memoryWriter = new MemoryWriter({
+      memoryService,
+      scopeKey: getExperienceScopeKey,
+      resolveTopicConflict: createExperienceTopicConflictResolver(now),
+      now,
+    });
+    const experienceService = new ExperienceService({
+      memoryService,
+      memoryWriter,
+      now,
+    });
+
+    let frameSeq = 0;
+    const summaries = [
+      "Alice 发来一条项目进度同步。",
+      "Alice 说：明天可能晚点开会。",
+    ];
+    const harness = createHarness({
+      captureImpl: async (target, opts) => {
+        frameSeq += 1;
+        if (opts?.outputPath) {
+          await writeFile(opts.outputPath, Buffer.from(`obs-${frameSeq}`));
+        }
+        return {
+          schemaVersion: 1 as const,
+          target,
+          windowSize: { width: 840, height: 560 },
+          coordinateSpace: "window",
+          appliedCrop: { x: 0, y: 0, width: 840, height: 560 },
+          imageSize: { width: 840, height: 560 },
+          dpi: 96,
+          scaleFactor: 1,
+          outputPath: opts?.outputPath ?? null,
+          byteLength: 16,
+          fingerprint: {
+            sha256: `sha-exp-${frameSeq}`,
+            dHash: `fedcba987654321${frameSeq % 10}`,
+            meanLuma: 190,
+            lumaStdDev: 32,
+            isLikelyBlank: false,
+          },
+          capturedAt: nowIso,
+          durationMs: 10,
+        };
+      },
+      completeImpl: async () => {
+        const summary = summaries[Math.min(frameSeq - 1, summaries.length - 1)]!;
+        return {
+          content: JSON.stringify({
+            activePeer: "Alice",
+            summary,
+            confidence: "high",
+            messages: [{ sender: "Alice", side: "left", text: summary }],
+          }),
+          toolCalls: [],
+          finishReason: "stop",
+        };
+      },
+    });
+
+    const service = new DesktopObserverService({
+      port: harness.port,
+      store,
+      cacheDir: path.join(dataDir, "cache", "desktop-observer"),
+      cognitionGateway: harness.cognitionGateway,
+      executionControl: harness.executionControl,
+      experienceService,
+      now,
+    });
+    await service.updateSettings({ visionOutboundEnabled: true });
+
+    const binding = await service.bindWindow({
+      label: "测试小号",
+      target: TARGET,
+      privacy: "private",
+      confirm: true,
+    });
+
+    // 1. 连续两次真实观测（第 2 条含“明天/可能”），不得互相触发假 disputed 冲突
+    const first = await service.observeBinding(binding.id);
+    const second = await service.observeBinding(binding.id);
+    expect(first.status).toBe("observed");
+    expect(second.status).toBe("observed");
+    expect(await experienceService.listConflicts()).toHaveLength(0);
+
+    // 2. 在 2 条 observed 之后追加 80 条 unchanged，getPromptContext 仍能命中最新 observed
+    for (let i = 0; i < 80; i += 1) {
+      await store.appendObservation({
+        schemaVersion: 1,
+        id: `dobs-unchanged-${i}`,
+        bindingId: binding.id,
+        bindingLabel: binding.label,
+        status: "unchanged",
+        changed: false,
+        usedCloudApi: false,
+        capturedAt: nowIso,
+        durationMs: 5,
+      });
+    }
+    const ctxAfterFlood = await service.getPromptContext();
+    const item = ctxAfterFlood?.bindings.find((b) => b.bindingId === binding.id);
+    expect(item?.recentObservation?.source).toBe("vision");
+    expect(item?.recentObservation?.summary).toContain("明天可能晚点开会");
+
+    // 3. handleMessage 按需分支：person-chat: 会话（未传 personId）硬屏蔽，不调 observeBinding
+    const observeSpy = vi.spyOn(service, "observeBinding");
+    const streamCalls: Array<{ liveObservations?: readonly string[] }> = [];
+    const mockRuntime = {
+      desktopObserverService: service,
+      sessionService: {
+        get: async () => ({ id: "person-chat:p1", messages: [], status: "active" }),
+      },
+      dispatchService: { assessRisk: async () => ({ decision: null, modelAttempted: false }) },
+      messageIntentClassifier: { classify: async () => ({ kind: "chat" }) },
+      runtimeService: {
+        runStream: async function* (input: { liveObservations?: readonly string[] }) {
+          streamCalls.push(input);
+          yield {
+            type: "completed",
+            result: {
+              session: { id: "person-chat:p1", messages: [] },
+              response: { content: "ok", toolCalls: [], finishReason: "stop" },
+              commandResults: [],
+              memoryResults: [],
+            },
+          };
+        },
+      },
+    } as unknown as Parameters<typeof handleMessage>[0]["runtime"];
+
+    await handleMessage({
+      runtime: mockRuntime,
+      line: "帮我看看测试小号有没有人回复我",
+      sessionId: "person-chat:p1",
+      origin: "qq",
+      write: () => undefined,
+    });
+    expect(observeSpy).not.toHaveBeenCalled();
+
+    // 4. injectToPrompt=false 时跳过按需注入
+    await service.updateSettings({ injectToPrompt: false });
+    await handleMessage({
+      runtime: mockRuntime,
+      line: "帮我看看测试小号有没有人回复我",
+      sessionId: "owner-session",
+      origin: "cli",
+      write: () => undefined,
+    });
+    expect(observeSpy).not.toHaveBeenCalled();
+
+    // 5. injectToPrompt=true 时，observed 只注入简洁回执，不重复粘贴聊天正文
+    await service.updateSettings({ injectToPrompt: true });
+    await handleMessage({
+      runtime: mockRuntime,
+      line: "帮我看看测试小号有没有人回复我",
+      sessionId: "owner-session",
+      origin: "cli",
+      write: () => undefined,
+    });
+    expect(observeSpy).toHaveBeenCalledTimes(1);
+    const liveObs = streamCalls.at(-1)?.liveObservations ?? [];
+    expect(liveObs.length).toBe(1);
+    expect(liveObs[0]).toContain("已在本轮实时刷新视觉精读");
+    expect(liveObs[0]).not.toContain("明天可能晚点开会");
   });
 });
