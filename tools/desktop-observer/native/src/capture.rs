@@ -10,6 +10,7 @@ use std::time::Instant;
 use image::{ImageFormat, RgbaImage};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -369,12 +370,24 @@ fn print_window_to_rgba(
 
         let prev_obj = SelectObject(mem_dc, bitmap.into());
         let ok = PrintWindow(hwnd, mem_dc, PW_RENDERFULLCONTENT).as_bool();
+        let last_err = if ok { 0 } else { GetLastError().0 };
 
         let result = if !ok {
-            Err(HelperError::new(
-                error_codes::CAPTURE_FAILED,
-                "PrintWindow(PW_RENDERFULLCONTENT) 返回失败",
-            ))
+            if last_err == ERROR_ACCESS_DENIED.0 {
+                Err(HelperError::with_details(
+                    error_codes::ACCESS_DENIED,
+                    format!(
+                        "PrintWindow 被系统权限隔离（UIPI/完整性级别不足）拦截，目标窗口可能以管理员运行或辅助程序位于 Low Integrity 目录 (lastError={last_err})"
+                    ),
+                    json!({ "win32LastError": last_err, "width": width, "height": height }),
+                ))
+            } else {
+                Err(HelperError::with_details(
+                    error_codes::CAPTURE_FAILED,
+                    format!("PrintWindow(PW_RENDERFULLCONTENT) 返回失败 (lastError={last_err})"),
+                    json!({ "win32LastError": last_err, "width": width, "height": height }),
+                ))
+            }
         } else {
             let byte_len = (width as usize)
                 .checked_mul(height as usize)
