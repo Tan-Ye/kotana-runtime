@@ -176,6 +176,10 @@ test("validateTypeText 支持中文/Emoji 并硬拒绝换行、NUL、控制字�
   assertErrorCode(() => validateTypeText("hello\rworld", 500), DESKTOP_OPERATOR_ERROR_CODES.INVALID_INPUT);
   assertErrorCode(() => validateTypeText("hello\tworld", 500), DESKTOP_OPERATOR_ERROR_CODES.INVALID_INPUT);
   assertErrorCode(() => validateTypeText("hello\0world", 500), DESKTOP_OPERATOR_ERROR_CODES.INVALID_INPUT);
+  assertErrorCode(() => validateTypeText("hello\u0085world", 500), DESKTOP_OPERATOR_ERROR_CODES.INVALID_INPUT);
+  assertErrorCode(() => validateTypeText("hello\u009Bworld", 500), DESKTOP_OPERATOR_ERROR_CODES.INVALID_INPUT);
+  assertErrorCode(() => validateTypeText("hello\u2028world", 500), DESKTOP_OPERATOR_ERROR_CODES.INVALID_INPUT);
+  assertErrorCode(() => validateTypeText("hello\u2029world", 500), DESKTOP_OPERATOR_ERROR_CODES.INVALID_INPUT);
   assertErrorCode(() => validateTypeText("abcdef", 5), DESKTOP_OPERATOR_ERROR_CODES.INVALID_INPUT);
   assertErrorCode(() => validateTypeText("\uD83D", 500), DESKTOP_OPERATOR_ERROR_CODES.INVALID_INPUT);
 });

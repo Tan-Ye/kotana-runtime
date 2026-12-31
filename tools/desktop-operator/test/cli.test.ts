@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { DESKTOP_OPERATOR_ERROR_CODES, DesktopOperatorError } from "../src/errors.ts";
 import { runCli } from "../src/main.ts";
 import { SCHEMA_VERSION } from "../src/types.ts";
@@ -180,6 +184,48 @@ test("CLI 参数/校验错误返回退出码 2", async () => {
   ]);
   assert.equal(badKey.code, 2);
   assert.equal(JSON.parse(badKey.err).error.code, DESKTOP_OPERATOR_ERROR_CODES.DISALLOWED_KEY);
+
+  const emptyPoint = await exec([
+    "click",
+    "--hwnd", "0x100",
+    "--pid", "123",
+    "--process-start-time", "1",
+    "--point-norm", ",",
+    "--allow-region-norm", "0,0,1,1",
+  ]);
+  assert.equal(emptyPoint.code, 2);
+  assert.equal(JSON.parse(emptyPoint.err).error.code, DESKTOP_OPERATOR_ERROR_CODES.INVALID_POINT);
+
+  const emptyRegion = await exec([
+    "click",
+    "--hwnd", "0x100",
+    "--pid", "123",
+    "--process-start-time", "1",
+    "--point-norm", "0.5,0.5",
+    "--allow-region-norm", ",0,1,1",
+  ]);
+  assert.equal(emptyRegion.code, 2);
+  assert.equal(JSON.parse(emptyRegion.err).error.code, DESKTOP_OPERATOR_ERROR_CODES.INVALID_REGION);
+});
+
+test("支持在任意工作目录下作为独立子进程运行 --help 与错误路径", () => {
+  const entryPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "main.ts");
+  const cwd = os.tmpdir();
+
+  const helpRes = spawnSync(process.execPath, [entryPath, "--help"], {
+    cwd,
+    encoding: "utf8",
+  });
+  assert.equal(helpRes.status, 0);
+  assert.match(helpRes.stdout, /desktop-operator/u);
+  assert.equal(helpRes.stderr, "");
+
+  const errRes = spawnSync(process.execPath, [entryPath, "click", "--hwnd", "0x1"], {
+    cwd,
+    encoding: "utf8",
+  });
+  assert.equal(errRes.status, 2);
+  assert.equal(JSON.parse(errRes.stderr).error.code, DESKTOP_OPERATOR_ERROR_CODES.INVALID_POINT);
 });
 
 test("CLI 运行时/安全阻断错误返回退出码 1", async () => {

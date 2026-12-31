@@ -41,6 +41,14 @@ interface NativeResponseEnvelope<T> {
 
 const TOOL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
+function isExistingFile(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function defaultHelperCandidates(): readonly string[] {
   return [
     // 正式便携包布局：<toolRoot>/desktop-operator-helper.exe
@@ -92,10 +100,10 @@ export class NativeDesktopOperatorBackend implements DesktopOperatorBackend {
     }
 
     if (this.explicitHelperPath !== undefined) {
-      if (!fs.existsSync(this.explicitHelperPath)) {
+      if (!isExistingFile(this.explicitHelperPath)) {
         throw new DesktopOperatorError(
           DESKTOP_OPERATOR_ERROR_CODES.HELPER_NOT_FOUND,
-          `显式指定的原生辅助程序不存在: ${this.explicitHelperPath}`,
+          `显式指定的原生辅助程序不存在或不是普通文件: ${this.explicitHelperPath}`,
           { details: { helperPath: this.explicitHelperPath } },
         );
       }
@@ -104,7 +112,7 @@ export class NativeDesktopOperatorBackend implements DesktopOperatorBackend {
 
     const candidates = defaultHelperCandidates();
     for (const candidate of candidates) {
-      if (fs.existsSync(candidate)) {
+      if (isExistingFile(candidate)) {
         return candidate;
       }
     }

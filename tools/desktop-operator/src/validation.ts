@@ -438,10 +438,16 @@ export function validateTypeText(text: string, maxTextLength: number): string {
 
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
-    if (code <= 0x1F || code === 0x7F) {
+    if (
+      code <= 0x1F ||
+      code === 0x7F ||
+      (code >= 0x80 && code <= 0x9F) ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
       throw new DesktopOperatorError(
         DESKTOP_OPERATOR_ERROR_CODES.INVALID_INPUT,
-        `text 包含被禁止的控制字符（0x${code.toString(16).toUpperCase().padStart(2, "0")}），禁止换行或控制序列`,
+        `text 包含被禁止的控制或换行字符（U+${code.toString(16).toUpperCase().padStart(4, "0")}），禁止换行或控制序列`,
         { details: { index: i, charCode: code } },
       );
     }

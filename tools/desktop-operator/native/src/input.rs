@@ -13,11 +13,11 @@ use std::time::Instant;
 use serde_json::json;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
-    VK_BACK, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_TAB, VK_UP,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+    MOUSEINPUT, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
+    VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -60,13 +60,37 @@ fn current_virtual_screen() -> VirtualScreen {
     }
 }
 
-/// 将虚拟桌面像素坐标转换为 SendInput `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` 的 0..=65535 坐标。
-pub fn to_virtual_desktop_abs(screen_x: i32, screen_y: i32, vs: VirtualScreen) -> (i32, i32) {
+/// 校验像素坐标位于虚拟桌面边界内，并转换为 `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` 的 0..=65535 坐标。
+/// 越界时显式返回 INVALID_POINT，绝不静默夹紧到屏幕边缘。
+pub fn to_virtual_desktop_abs_checked(
+    screen_x: i32,
+    screen_y: i32,
+    vs: VirtualScreen,
+) -> Result<(i32, i32), HelperError> {
+    let max_x = vs.x + vs.width;
+    let max_y = vs.y + vs.height;
+    if screen_x < vs.x || screen_x >= max_x || screen_y < vs.y || screen_y >= max_y {
+        return Err(HelperError::with_details(
+            error_codes::INVALID_POINT,
+            format!(
+                "屏幕坐标 ({screen_x}, {screen_y}) 超出虚拟桌面边界 ([{}, {}) × [{}, {}))",
+                vs.x, max_x, vs.y, max_y
+            ),
+            json!({
+                "screenX": screen_x,
+                "screenY": screen_y,
+                "virtualX": vs.x,
+                "virtualY": vs.y,
+                "virtualWidth": vs.width,
+                "virtualHeight": vs.height,
+            }),
+        ));
+    }
     let w = (vs.width - 1).max(1) as f64;
     let h = (vs.height - 1).max(1) as f64;
-    let nx = ((screen_x - vs.x) as f64 * 65_535.0 / w).round().clamp(0.0, 65_535.0) as i32;
-    let ny = ((screen_y - vs.y) as f64 * 65_535.0 / h).round().clamp(0.0, 65_535.0) as i32;
-    (nx, ny)
+    let nx = ((screen_x - vs.x) as f64 * 65_535.0 / w).round() as i32;
+    let ny = ((screen_y - vs.y) as f64 * 65_535.0 / h).round() as i32;
+    Ok((nx.clamp(0, 65_535), ny.clamp(0, 65_535)))
 }
 
 fn base_rect_for_space(bounds: PixelRect, client_bounds: PixelRect, space: CoordinateSpace) -> Result<PixelRect, HelperError> {
@@ -119,10 +143,15 @@ pub fn resolve_point(point: &PointInput, base: PixelRect) -> Result<ResolvedPoin
     })
 }
 
-/// 将归一化或像素允许区域解析为局部矩形。
-pub fn resolve_region(region: &RegionRectInput, base: PixelRect) -> Result<PixelRect, HelperError> {
+/// 校验单个允许区域矩形的语法与范围合法性（不依赖目标窗口尺寸，供 preflight 在无 point 时复用）。
+pub fn validate_region_input(region: &RegionRectInput) -> Result<(), HelperError> {
     match region {
-        RegionRectInput::Normalized { x, y, width, height } => {
+        RegionRectInput::Normalized {
+            x,
+            y,
+            width,
+            height,
+        } => {
             if !x.is_finite()
                 || !y.is_finite()
                 || !width.is_finite()
@@ -140,6 +169,31 @@ pub fn resolve_region(region: &RegionRectInput, base: PixelRect) -> Result<Pixel
                     json!({ "x": x, "y": y, "width": width, "height": height }),
                 ));
             }
+            Ok(())
+        }
+        RegionRectInput::Pixels {
+            x,
+            y,
+            width,
+            height,
+        } => {
+            if *x < 0 || *y < 0 || *width <= 0 || *height <= 0 {
+                return Err(HelperError::with_details(
+                    error_codes::INVALID_REGION,
+                    "像素允许区域必须为非负坐标且宽高为正整数",
+                    json!({ "x": x, "y": y, "width": width, "height": height }),
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// 将归一化或像素允许区域解析为局部矩形。
+pub fn resolve_region(region: &RegionRectInput, base: PixelRect) -> Result<PixelRect, HelperError> {
+    validate_region_input(region)?;
+    match region {
+        RegionRectInput::Normalized { x, y, width, height } => {
             let rx = (x * base.width as f64).floor() as i32;
             let ry = (y * base.height as f64).floor() as i32;
             let rw = ((width * base.width as f64).ceil() as i32).max(1);
@@ -153,21 +207,12 @@ pub fn resolve_region(region: &RegionRectInput, base: PixelRect) -> Result<Pixel
                 height: clamped_h,
             })
         }
-        RegionRectInput::Pixels { x, y, width, height } => {
-            if *x < 0 || *y < 0 || *width <= 0 || *height <= 0 {
-                return Err(HelperError::with_details(
-                    error_codes::INVALID_REGION,
-                    "像素允许区域必须为非负坐标且宽高为正整数",
-                    json!({ "x": x, "y": y, "width": width, "height": height }),
-                ));
-            }
-            Ok(PixelRect {
-                x: *x,
-                y: *y,
-                width: *width,
-                height: *height,
-            })
-        }
+        RegionRectInput::Pixels { x, y, width, height } => Ok(PixelRect {
+            x: *x,
+            y: *y,
+            width: *width,
+            height: *height,
+        }),
     }
 }
 
@@ -188,7 +233,28 @@ pub fn point_in_any_region(local_x: i32, local_y: i32, regions: &[RegionRectInpu
     Ok(false)
 }
 
-/// 校验 Unicode 输入文本（零控制字符、零换行、硬上限 2000 字符）。
+/// 按 Unicode 字符边界切分 UTF-16 码元批次，保证代理对（Emoji/增补汉字）永不跨批拆分。
+pub fn chunk_utf16_by_chars(text: &str, max_units: usize) -> Vec<Vec<u16>> {
+    let limit = max_units.max(2);
+    let mut batches: Vec<Vec<u16>> = Vec::new();
+    let mut current: Vec<u16> = Vec::new();
+    let mut scratch = [0u16; 2];
+
+    for ch in text.chars() {
+        let encoded = ch.encode_utf16(&mut scratch);
+        if !current.is_empty() && current.len() + encoded.len() > limit {
+            batches.push(current);
+            current = Vec::new();
+        }
+        current.extend_from_slice(encoded);
+    }
+    if !current.is_empty() {
+        batches.push(current);
+    }
+    batches
+}
+
+/// 校验 Unicode 输入文本（零 C0/C1/DEL/行段分隔符、硬上限 2000 字符）。
 pub fn validate_text_input(text: &str) -> Result<usize, HelperError> {
     if text.is_empty() {
         return Err(HelperError::new(
@@ -199,10 +265,10 @@ pub fn validate_text_input(text: &str) -> Result<usize, HelperError> {
     let mut char_count = 0usize;
     for (idx, ch) in text.char_indices() {
         let cp = ch as u32;
-        if cp <= 0x1F || cp == 0x7F {
+        if cp <= 0x1F || cp == 0x7F || (0x80..=0x9F).contains(&cp) || cp == 0x2028 || cp == 0x2029 {
             return Err(HelperError::with_details(
                 error_codes::INVALID_INPUT,
-                format!("text 包含被禁止的控制字符（0x{cp:02X}），禁止换行或控制序列"),
+                format!("text 包含被禁止的控制或换行字符（U+{cp:04X}），禁止换行或控制序列"),
                 json!({ "index": idx, "codePoint": cp }),
             ));
         }
@@ -218,22 +284,22 @@ pub fn validate_text_input(text: &str) -> Result<usize, HelperError> {
     Ok(char_count)
 }
 
-/// 解析严格白名单热键：返回 (normalized_name, use_ctrl, main_vk)。
-pub fn resolve_allowed_key(raw: &str) -> Result<(String, bool, VIRTUAL_KEY), HelperError> {
+/// 解析严格白名单热键：返回 (normalized_name, use_ctrl, main_vk, is_extended)。
+pub fn resolve_allowed_key(raw: &str) -> Result<(String, bool, VIRTUAL_KEY, bool), HelperError> {
     let normalized = raw.trim().to_ascii_lowercase();
-    let (use_ctrl, vk) = match normalized.as_str() {
-        "ctrl+a" => (true, VIRTUAL_KEY(0x41)),
-        "ctrl+enter" => (true, VK_RETURN),
-        "enter" => (false, VK_RETURN),
-        "backspace" => (false, VK_BACK),
-        "escape" => (false, VK_ESCAPE),
-        "tab" => (false, VK_TAB),
-        "up" => (false, VK_UP),
-        "down" => (false, VK_DOWN),
-        "left" => (false, VK_LEFT),
-        "right" => (false, VK_RIGHT),
-        "home" => (false, VK_HOME),
-        "end" => (false, VK_END),
+    let (use_ctrl, vk, is_extended) = match normalized.as_str() {
+        "ctrl+a" => (true, VIRTUAL_KEY(0x41), false),
+        "ctrl+enter" => (true, VK_RETURN, false),
+        "enter" => (false, VK_RETURN, false),
+        "backspace" => (false, VK_BACK, false),
+        "escape" => (false, VK_ESCAPE, false),
+        "tab" => (false, VK_TAB, false),
+        "up" => (false, VK_UP, true),
+        "down" => (false, VK_DOWN, true),
+        "left" => (false, VK_LEFT, true),
+        "right" => (false, VK_RIGHT, true),
+        "home" => (false, VK_HOME, true),
+        "end" => (false, VK_END, true),
         _ => {
             return Err(HelperError::with_details(
                 error_codes::DISALLOWED_KEY,
@@ -242,7 +308,7 @@ pub fn resolve_allowed_key(raw: &str) -> Result<(String, bool, VIRTUAL_KEY), Hel
             ));
         }
     };
-    Ok((normalized, use_ctrl, vk))
+    Ok((normalized, use_ctrl, vk, is_extended))
 }
 
 fn mouse_input(dx: i32, dy: i32, mouse_data: u32, flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS) -> INPUT {
@@ -302,6 +368,13 @@ pub fn execute_preflight(
     point: Option<&PointInput>,
     allowed_regions: Option<&[RegionRectInput]>,
 ) -> Result<PreflightOutput, HelperError> {
+    // 即使未传 point，也先校验所有传入的 allowedRegions 合法性，防止非法参数漏检
+    if let Some(regions) = allowed_regions {
+        for region in regions {
+            validate_region_input(region)?;
+        }
+    }
+
     let verified = verify_target_binding(target)?;
     let mut blockers: Vec<String> = Vec::new();
 
@@ -386,15 +459,15 @@ pub fn execute_click(
     }
 
     let started = Instant::now();
-    let verified = verify_target_binding(target)?;
+    let mut verified = verify_target_binding(target)?;
     ensure_window_operable_state(&verified.snapshot)?;
 
-    let base = base_rect_for_space(
+    let mut base = base_rect_for_space(
         verified.snapshot.bounds,
         verified.snapshot.client_bounds,
         coordinate_space,
     )?;
-    let rp = resolve_point(point, base)?;
+    let mut rp = resolve_point(point, base)?;
     if !point_in_any_region(rp.local_x, rp.local_y, allowed_regions, base)? {
         return Err(HelperError::with_details(
             error_codes::OUT_OF_ALLOWED_REGION,
@@ -404,6 +477,27 @@ pub fn execute_click(
     }
 
     let activated = ensure_foreground(verified.hwnd, focus_policy)?;
+    if activated {
+        // 置前等待期间窗口可能移动/缩放/关闭，必须刷新绑定与几何并重验允许区域
+        verified = verify_target_binding(&verified.target)?;
+        ensure_window_operable_state(&verified.snapshot)?;
+        base = base_rect_for_space(
+            verified.snapshot.bounds,
+            verified.snapshot.client_bounds,
+            coordinate_space,
+        )?;
+        rp = resolve_point(point, base)?;
+        if !point_in_any_region(rp.local_x, rp.local_y, allowed_regions, base)? {
+            return Err(HelperError::with_details(
+                error_codes::OUT_OF_ALLOWED_REGION,
+                format!(
+                    "置前后窗口几何变化，目标点 ({}, {}) 已超出允许区域，已拦截点击",
+                    rp.local_x, rp.local_y
+                ),
+                json!({ "localX": rp.local_x, "localY": rp.local_y }),
+            ));
+        }
+    }
 
     // 置前/确认前景后复核遮挡，防止刚置前瞬间被系统弹窗覆盖
     let (is_occ, root_hex) = check_point_occlusion(verified.hwnd, rp.screen_x, rp.screen_y);
@@ -420,7 +514,7 @@ pub fn execute_click(
     }
 
     let vs = current_virtual_screen();
-    let (abs_x, abs_y) = to_virtual_desktop_abs(rp.screen_x, rp.screen_y, vs);
+    let (abs_x, abs_y) = to_virtual_desktop_abs_checked(rp.screen_x, rp.screen_y, vs)?;
     let (down_flag, up_flag) = match button {
         MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
         MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
@@ -480,15 +574,15 @@ pub fn execute_scroll(
     }
 
     let started = Instant::now();
-    let verified = verify_target_binding(target)?;
+    let mut verified = verify_target_binding(target)?;
     ensure_window_operable_state(&verified.snapshot)?;
 
-    let base = base_rect_for_space(
+    let mut base = base_rect_for_space(
         verified.snapshot.bounds,
         verified.snapshot.client_bounds,
         coordinate_space,
     )?;
-    let rp = resolve_point(point, base)?;
+    let mut rp = resolve_point(point, base)?;
     if !point_in_any_region(rp.local_x, rp.local_y, allowed_regions, base)? {
         return Err(HelperError::with_details(
             error_codes::OUT_OF_ALLOWED_REGION,
@@ -498,6 +592,26 @@ pub fn execute_scroll(
     }
 
     let activated = ensure_foreground(verified.hwnd, focus_policy)?;
+    if activated {
+        verified = verify_target_binding(&verified.target)?;
+        ensure_window_operable_state(&verified.snapshot)?;
+        base = base_rect_for_space(
+            verified.snapshot.bounds,
+            verified.snapshot.client_bounds,
+            coordinate_space,
+        )?;
+        rp = resolve_point(point, base)?;
+        if !point_in_any_region(rp.local_x, rp.local_y, allowed_regions, base)? {
+            return Err(HelperError::with_details(
+                error_codes::OUT_OF_ALLOWED_REGION,
+                format!(
+                    "置前后窗口几何变化，目标点 ({}, {}) 已超出允许区域，已拦截滚动",
+                    rp.local_x, rp.local_y
+                ),
+                json!({ "localX": rp.local_x, "localY": rp.local_y }),
+            ));
+        }
+    }
 
     let (is_occ, root_hex) = check_point_occlusion(verified.hwnd, rp.screen_x, rp.screen_y);
     if is_occ {
@@ -513,7 +627,7 @@ pub fn execute_scroll(
     }
 
     let vs = current_virtual_screen();
-    let (abs_x, abs_y) = to_virtual_desktop_abs(rp.screen_x, rp.screen_y, vs);
+    let (abs_x, abs_y) = to_virtual_desktop_abs_checked(rp.screen_x, rp.screen_y, vs)?;
 
     let mut inputs = Vec::with_capacity(3);
     inputs.push(mouse_input(
@@ -555,7 +669,8 @@ pub fn execute_type_text(
     focus_policy: FocusPolicy,
 ) -> Result<TypeTextOutput, HelperError> {
     let char_count = validate_text_input(text)?;
-    let utf16_units: Vec<u16> = text.encode_utf16().collect();
+    let utf16_batches = chunk_utf16_by_chars(text, UNICODE_CHUNK_SIZE);
+    let utf16_unit_count: usize = utf16_batches.iter().map(|b| b.len()).sum();
 
     let started = Instant::now();
     let verified = verify_target_binding(target)?;
@@ -563,7 +678,7 @@ pub fn execute_type_text(
     let activated = ensure_foreground(verified.hwnd, focus_policy)?;
 
     let mut total_injected: u32 = 0;
-    for chunk in utf16_units.chunks(UNICODE_CHUNK_SIZE) {
+    for chunk in &utf16_batches {
         if !is_foreground_window(verified.hwnd) {
             return Err(HelperError::with_details(
                 error_codes::FOCUS_LOST_DURING_INPUT,
@@ -593,41 +708,62 @@ pub fn execute_type_text(
         target: verified.target,
         activated,
         char_count,
-        utf16_unit_count: utf16_units.len(),
+        utf16_unit_count,
         events_injected: total_injected,
         post_verified: true,
         duration_ms: started.elapsed().as_millis() as u64,
     })
 }
 
-/// T2/T3 白名单按键/组合键执行（组合键失败路径确保释放 Ctrl 防止卡键）。
+/// T2/T3 白名单按键/组合键执行：
+/// - 导航键（up/down/left/right/home/end）补加 KEYEVENTF_EXTENDEDKEY；
+/// - 组合键改为单次原子 4 事件 SendInput，消除修饰键与主键之间的焦点竞态；若部分注入则补发 VK_CONTROL 抬起防卡键。
 pub fn execute_press_key(
     target: &WindowTarget,
     raw_key: &str,
     focus_policy: FocusPolicy,
 ) -> Result<PressKeyOutput, HelperError> {
-    let (normalized_key, use_ctrl, main_vk) = resolve_allowed_key(raw_key)?;
+    let (normalized_key, use_ctrl, main_vk, is_extended) = resolve_allowed_key(raw_key)?;
 
     let started = Instant::now();
     let verified = verify_target_binding(target)?;
     ensure_window_operable_state(&verified.snapshot)?;
     let activated = ensure_foreground(verified.hwnd, focus_policy)?;
 
+    let base_flags = if is_extended {
+        KEYEVENTF_EXTENDEDKEY
+    } else {
+        KEYBD_EVENT_FLAGS(0)
+    };
+
     let injected: u32 = if use_ctrl {
-        let mut total = send_inputs_checked(&[key_input(VK_CONTROL, 0, KEYBD_EVENT_FLAGS(0))])?;
-        let main_res = send_inputs_checked(&[
-            key_input(main_vk, 0, KEYBD_EVENT_FLAGS(0)),
-            key_input(main_vk, 0, KEYEVENTF_KEYUP),
-        ]);
-        // 无论主键是否成功，务必尝试释放 Ctrl 键避免系统卡键
-        let release_res = send_inputs_checked(&[key_input(VK_CONTROL, 0, KEYEVENTF_KEYUP)]);
-        total += main_res?;
-        total += release_res?;
-        total
+        let inputs = [
+            key_input(VK_CONTROL, 0, KEYBD_EVENT_FLAGS(0)),
+            key_input(main_vk, 0, base_flags),
+            key_input(main_vk, 0, base_flags | KEYEVENTF_KEYUP),
+            key_input(VK_CONTROL, 0, KEYEVENTF_KEYUP),
+        ];
+        let expected = inputs.len() as u32;
+        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        if sent != expected {
+            if sent > 0 {
+                // 部分注入时兜底释放 Ctrl，避免系统卡键
+                let release = [key_input(VK_CONTROL, 0, KEYEVENTF_KEYUP)];
+                let _ = unsafe { SendInput(&release, std::mem::size_of::<INPUT>() as i32) };
+            }
+            return Err(HelperError::with_details(
+                error_codes::INPUT_INJECTION_BLOCKED,
+                format!(
+                    "SendInput 组合键注入事件数不足（预期 {expected}，实际 {sent}），疑似被 UIPI/完整性级别拦截"
+                ),
+                json!({ "expected": expected, "sent": sent, "key": normalized_key }),
+            ));
+        }
+        sent
     } else {
         send_inputs_checked(&[
-            key_input(main_vk, 0, KEYBD_EVENT_FLAGS(0)),
-            key_input(main_vk, 0, KEYEVENTF_KEYUP),
+            key_input(main_vk, 0, base_flags),
+            key_input(main_vk, 0, base_flags | KEYEVENTF_KEYUP),
         ])?
     };
 
@@ -658,11 +794,38 @@ mod tests {
             width: 3840,
             height: 1080,
         };
-        assert_eq!(to_virtual_desktop_abs(-1920, 0, vs), (0, 0));
-        assert_eq!(to_virtual_desktop_abs(1919, 1079, vs), (65_535, 65_535));
-        let (mx, my) = to_virtual_desktop_abs(0, 540, vs);
+        assert_eq!(to_virtual_desktop_abs_checked(-1920, 0, vs).unwrap(), (0, 0));
+        assert_eq!(to_virtual_desktop_abs_checked(1919, 1079, vs).unwrap(), (65_535, 65_535));
+        let (mx, my) = to_virtual_desktop_abs_checked(0, 540, vs).unwrap();
         assert!((mx - 32_776).abs() <= 20);
         assert!((my - 32_798).abs() <= 40);
+
+        // 越界坐标必须显式拒绝而非静默夹紧
+        assert_eq!(
+            to_virtual_desktop_abs_checked(-1921, 0, vs).unwrap_err().code,
+            error_codes::INVALID_POINT
+        );
+        assert_eq!(
+            to_virtual_desktop_abs_checked(1920, 500, vs).unwrap_err().code,
+            error_codes::INVALID_POINT
+        );
+        assert_eq!(
+            to_virtual_desktop_abs_checked(0, 1080, vs).unwrap_err().code,
+            error_codes::INVALID_POINT
+        );
+    }
+
+    #[test]
+    fn chunk_utf16_by_chars_never_splits_surrogate_pairs() {
+        let mut s = "a".repeat(31);
+        s.push('😊'); // 2 个 UTF-16 码元，跨第 32 码元边界
+        s.push('b');
+        let batches = chunk_utf16_by_chars(&s, 32);
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].len(), 31);
+        assert_eq!(batches[1].len(), 3);
+        let roundtrip: Vec<u16> = batches.into_iter().flatten().collect();
+        assert_eq!(String::from_utf16(&roundtrip).unwrap(), s);
     }
 
     #[test]
@@ -695,14 +858,29 @@ mod tests {
         assert_eq!(validate_text_input("a\nb").unwrap_err().code, error_codes::INVALID_INPUT);
         assert_eq!(validate_text_input("a\rb").unwrap_err().code, error_codes::INVALID_INPUT);
         assert_eq!(validate_text_input("a\0b").unwrap_err().code, error_codes::INVALID_INPUT);
+        assert_eq!(validate_text_input("a\u{0085}b").unwrap_err().code, error_codes::INVALID_INPUT);
+        assert_eq!(validate_text_input("a\u{009B}b").unwrap_err().code, error_codes::INVALID_INPUT);
+        assert_eq!(validate_text_input("a\u{2028}b").unwrap_err().code, error_codes::INVALID_INPUT);
+        assert_eq!(validate_text_input("a\u{2029}b").unwrap_err().code, error_codes::INVALID_INPUT);
         assert_eq!(validate_text_input(&"a".repeat(2001)).unwrap_err().code, error_codes::INVALID_INPUT);
     }
 
     #[test]
-    fn resolve_allowed_key_enforces_strict_whitelist() {
-        assert_eq!(resolve_allowed_key("ctrl+enter").unwrap().0, "ctrl+enter");
+    fn resolve_allowed_key_enforces_strict_whitelist_and_extended_flags() {
+        let (name, ctrl, _vk, ext) = resolve_allowed_key("ctrl+enter").unwrap();
+        assert_eq!(name, "ctrl+enter");
+        assert!(ctrl);
+        assert!(!ext);
+
         assert!(resolve_allowed_key("CTRL+A").unwrap().1);
         assert!(!resolve_allowed_key("escape").unwrap().1);
+
+        for nav in ["up", "down", "left", "right", "home", "end"] {
+            assert!(resolve_allowed_key(nav).unwrap().3, "{nav} 应标记 KEYEVENTF_EXTENDEDKEY");
+        }
+        for non_ext in ["enter", "backspace", "escape", "tab", "ctrl+a", "ctrl+enter"] {
+            assert!(!resolve_allowed_key(non_ext).unwrap().3, "{non_ext} 不应标记扩展键");
+        }
 
         for forbidden in ["alt+f4", "win+r", "ctrl+v", "delete", "shift+delete", "alt+tab"] {
             assert_eq!(
@@ -710,5 +888,27 @@ mod tests {
                 error_codes::DISALLOWED_KEY
             );
         }
+    }
+
+    #[test]
+    fn preflight_validates_allowed_regions_even_without_point() {
+        let dummy = WindowTarget {
+            hwnd: "0x00000001".to_string(),
+            pid: 1,
+            process_start_time: "1".to_string(),
+        };
+        let err = execute_preflight(
+            &dummy,
+            CoordinateSpace::Client,
+            None,
+            Some(&[RegionRectInput::Normalized {
+                x: 0.8,
+                y: 0.0,
+                width: 0.5,
+                height: 0.2,
+            }]),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, error_codes::INVALID_REGION);
     }
 }

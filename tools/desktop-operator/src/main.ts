@@ -314,8 +314,13 @@ function parsePointFlag(parsed: ParsedArgs, required: boolean): PointInput | und
     );
   }
   if (normRaw !== undefined) {
-    const parts = normRaw.split(",").map((s) => Number(s.trim()));
-    if (parts.length !== 2 || parts.some((n) => !Number.isFinite(n))) {
+    const rawParts = normRaw.split(",").map((s) => s.trim());
+    const parts = rawParts.map((s) => Number(s));
+    if (
+      rawParts.length !== 2 ||
+      rawParts.some((s) => s.length === 0) ||
+      parts.some((n) => !Number.isFinite(n))
+    ) {
       throw new DesktopOperatorError(
         DESKTOP_OPERATOR_ERROR_CODES.INVALID_POINT,
         `--point-norm 必须是 2 个逗号分隔数字 x,y，收到: ${normRaw}`,
@@ -365,8 +370,13 @@ function parseRegionFlags(parsed: ParsedArgs, required: boolean): RegionRect[] |
 
   const regions: RegionRect[] = [];
   for (const raw of normList) {
-    const parts = raw.split(",").map((s) => Number(s.trim()));
-    if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) {
+    const rawParts = raw.split(",").map((s) => s.trim());
+    const parts = rawParts.map((s) => Number(s));
+    if (
+      rawParts.length !== 4 ||
+      rawParts.some((s) => s.length === 0) ||
+      parts.some((n) => !Number.isFinite(n))
+    ) {
       throw new DesktopOperatorError(
         DESKTOP_OPERATOR_ERROR_CODES.INVALID_REGION,
         `--allow-region-norm 必须是 4 个逗号分隔数字 x,y,w,h，收到: ${raw}`,
