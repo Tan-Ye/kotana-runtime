@@ -13,6 +13,9 @@ import { WebExplorerService } from "../application/web-explorer-service.js";
 import { DesktopObserverAdapter } from "../adapters/desktop/desktop-observer-adapter.js";
 import { FileDesktopObserverStore } from "../adapters/persistence/file-desktop-observer-store.js";
 import { DesktopObserverService } from "../application/desktop-observer-service.js";
+import { DesktopOperatorAdapter } from "../adapters/desktop/desktop-operator-adapter.js";
+import { FileDesktopOperatorStore } from "../adapters/persistence/file-desktop-operator-store.js";
+import { DesktopOperatorService } from "../application/desktop-operator-service.js";
 import { ChatWebResearchService } from "../application/chat-web-research-service.js";
 import { RiskAssessmentService } from "../application/risk-assessment-service.js";
 import { ModelRiskClassifier } from "../message/risk-classifier.js";
@@ -191,6 +194,8 @@ import type { EnvironmentStore } from "../ports/environment-store.js";
 import type { MultimodalStore } from "../ports/multimodal-store.js";
 import type { DesktopObserverPort } from "../ports/desktop-observer.js";
 import type { DesktopObserverStore } from "../ports/desktop-observer-store.js";
+import type { DesktopOperatorPort } from "../ports/desktop-operator.js";
+import type { DesktopOperatorStore } from "../ports/desktop-operator-store.js";
 import type { SpeechRecognizer, SpeechSynthesizer } from "../ports/speech.js";
 import type { RelationshipStore } from "../ports/relationship-store.js";
 import type { RuntimeStateStore } from "../ports/runtime-state-store.js";
@@ -291,6 +296,12 @@ export interface CreateRuntimeOptions {
   readonly desktopObserverStore?: DesktopObserverStore;
   /** 只读桌面感知服务；未提供时自动组装。 */
   readonly desktopObserverService?: DesktopObserverService;
+  /** 受控桌面 GUI 操作工具端口；未提供时通过 DesktopOperatorAdapter 延迟加载。 */
+  readonly desktopOperatorPort?: DesktopOperatorPort;
+  /** 受控桌面 GUI 操作存储；未提供时使用 `<dataDir>/desktop-operator/`。 */
+  readonly desktopOperatorStore?: DesktopOperatorStore;
+  /** 受控桌面 GUI 操作服务；未提供时自动组装。 */
+  readonly desktopOperatorService?: DesktopOperatorService;
   /** 会话上下文窗口与摘要服务；未提供时使用默认窗口。 */
   readonly conversationContext?: ConversationContextService;
   /** 对话摘要器；未提供时用当前 Provider 生成。 */
@@ -418,6 +429,8 @@ export interface RuntimeComponents {
   readonly multimodalService: MultimodalBodyService;
   /** 只读桌面感知宿主服务（Route 2 Module 2）。 */
   readonly desktopObserverService: DesktopObserverService;
+  /** 受控桌面 GUI 操作宿主服务（Route 2 Module 4B）。 */
+  readonly desktopOperatorService: DesktopOperatorService;
   /** 会话滑动窗口与摘要。 */
   readonly conversationContext: ConversationContextService;
   /** 采集数据变成的对话上下文与记忆。 */
@@ -894,6 +907,32 @@ export function createRuntime(
     now,
   });
 
+  // 受控 GUI 操作（模块 4B）：默认全局关闭、与只读绑定解耦，接入统一审批与急停门禁。
+  const desktopOperatorPort =
+    options.desktopOperatorPort ??
+    new DesktopOperatorAdapter({
+      libPath: toolPaths.desktopOperatorLib,
+      ...(toolPaths.desktopOperatorHelperExe === undefined
+        ? {}
+        : { helperPath: toolPaths.desktopOperatorHelperExe }),
+    });
+  const desktopOperatorStore =
+    options.desktopOperatorStore ??
+    new FileDesktopOperatorStore({
+      dataDir: config.dataDir,
+      writeQueue: writeQueues.multimodal,
+    });
+  const desktopOperatorService =
+    options.desktopOperatorService ??
+    new DesktopOperatorService({
+      port: desktopOperatorPort,
+      store: desktopOperatorStore,
+      approvalService: execution.approvalService,
+      executionControl: executionControlService,
+      observerPort: desktopObserverPort,
+      ...(now ? { now } : {}),
+    });
+
   // 6. 首次引导、备份恢复、启动自检、一键诊断包与 JSONL 容量巡检。
   const operations = assembleOperationsServices({
     config,
@@ -946,6 +985,7 @@ export function createRuntime(
     environmentService: companion.environmentService,
     multimodalService,
     desktopObserverService,
+    desktopOperatorService,
     conversationContext: companion.conversationContext,
     activityContext: companion.activityContext,
     proactiveService: companion.proactiveService,

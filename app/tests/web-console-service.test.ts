@@ -1408,4 +1408,80 @@ describe("createWebConsoleService", () => {
       expect(tauriLib).toContain(`"${method}"`);
     }
   });
+
+  it("gui.* 控制面方法与 Tauri ALLOWED_METHODS 白名单完全对齐且新增授权需 confirm=true", async () => {
+    const dataDir = makeDataDir();
+    const { runtime } = fakeRuntime(dataDir);
+    const addGrant = vi.fn(async () => ({ id: "gui-1" }));
+    const executeAction = vi.fn(async () => ({ id: "guir-1", status: "completed" }));
+    (runtime as unknown as Record<string, unknown>).desktopOperatorService = {
+      getSnapshot: async () => ({ grants: [], paused: false, settings: { enabled: false } }),
+      updateSettings: async (patch: unknown) => patch,
+      addGrant,
+      updateGrant: async () => ({ id: "gui-1" }),
+      removeGrant: async () => true,
+      preflightGrant: async () => ({ schemaVersion: 1, operable: true, blockers: [] }),
+      executeAction,
+      listReceipts: async () => [],
+      listAudits: async () => [],
+    };
+
+    const service = createWebConsoleService(runtime);
+    expect(await service.handle("gui.get", {})).toMatchObject({ paused: false });
+
+    await expect(
+      service.handle("gui.grant.add", {
+        label: "测试",
+        target: { hwnd: "0x10", pid: 100, processStartTime: "123" },
+        allowedActions: ["click"],
+        allowedRegions: [{ unit: "normalized", x: 0.1, y: 0.6, width: 0.8, height: 0.3 }],
+      }),
+    ).rejects.toThrow("confirm=true");
+    expect(addGrant).not.toHaveBeenCalled();
+
+    const added = await service.handle("gui.grant.add", {
+      label: "测试",
+      target: { hwnd: "0x10", pid: 100, processStartTime: "123" },
+      allowedActions: ["click"],
+      allowedRegions: [{ unit: "normalized", x: 0.1, y: 0.6, width: 0.8, height: 0.3 }],
+      confirm: true,
+    });
+    expect(added).toEqual({ id: "gui-1" });
+    expect(addGrant).toHaveBeenCalledTimes(1);
+
+    await service.handle("gui.action.execute", {
+      grantId: "gui-1",
+      action: { kind: "click", point: { unit: "normalized", x: 0.5, y: 0.8 } },
+      confirm: true,
+    });
+    expect(executeAction).toHaveBeenCalledWith({
+      grantId: "gui-1",
+      action: { kind: "click", point: { unit: "normalized", x: 0.5, y: 0.8 } },
+      confirm: true,
+      origin: "web",
+    });
+
+    const tauriLib = readFileSync(
+      fileURLToPath(
+        new URL(
+          "../../surfaces/web-console/src-tauri/src/lib.rs",
+          import.meta.url,
+        ),
+      ),
+      "utf8",
+    );
+    for (const method of [
+      "gui.get",
+      "gui.settings.update",
+      "gui.grant.add",
+      "gui.grant.update",
+      "gui.grant.remove",
+      "gui.preflight",
+      "gui.action.execute",
+      "gui.receipts.list",
+      "gui.audit.list",
+    ]) {
+      expect(tauriLib).toContain(`"${method}"`);
+    }
+  });
 });

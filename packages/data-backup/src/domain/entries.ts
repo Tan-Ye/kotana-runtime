@@ -190,6 +190,15 @@ export const DATA_ENTRIES: readonly DataEntryDefinition[] = [
     credential: false,
   },
   {
+    id: "desktop-operator",
+    label: "受控 GUI 写授权与回执审计",
+    path: "desktop-operator",
+    kind: "directory",
+    backup: true,
+    clear: true,
+    credential: false,
+  },
+  {
     id: "proactive",
     label: "主动关心",
     path: "proactive.json",

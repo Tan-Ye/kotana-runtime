@@ -26,6 +26,15 @@ import type {
   UpdateDesktopObserverSettingsInput,
 } from "../domain/desktop-observer.js";
 import type {
+  GuiAction,
+  GuiActionKind,
+  GuiActionReceiptStatus,
+  GuiCoordinateSpace,
+  GuiPoint,
+  GuiRegionRect,
+  UpdateDesktopOperatorSettingsInput,
+} from "../domain/desktop-operator.js";
+import type {
   UpdateWebExplorerConfigInput,
   WebExplorerSearchDepth,
   WebExplorerSearchSelection,
@@ -1165,6 +1174,146 @@ export function createWebConsoleService(
           },
         );
       }
+      case "gui.get":
+        return runtime.desktopOperatorService.getSnapshot();
+      case "gui.settings.update": {
+        const object = readObject(payload);
+        const patch: UpdateDesktopOperatorSettingsInput = {
+          ...(typeof object.enabled === "boolean"
+            ? { enabled: object.enabled }
+            : {}),
+          ...(typeof object.maxActionsPerMinute === "number"
+            ? { maxActionsPerMinute: object.maxActionsPerMinute }
+            : {}),
+          ...(typeof object.maxConsecutiveFailures === "number"
+            ? { maxConsecutiveFailures: object.maxConsecutiveFailures }
+            : {}),
+          ...(typeof object.maxTextLength === "number"
+            ? { maxTextLength: object.maxTextLength }
+            : {}),
+          ...(typeof object.captureFrameFingerprints === "boolean"
+            ? { captureFrameFingerprints: object.captureFrameFingerprints }
+            : {}),
+          ...(typeof object.approvalTimeoutMs === "number"
+            ? { approvalTimeoutMs: object.approvalTimeoutMs }
+            : {}),
+        };
+        return runtime.desktopOperatorService.updateSettings(patch);
+      }
+      case "gui.grant.add": {
+        const object = readObject(payload);
+        const targetRaw = readObject(object.target);
+        const hwnd = readString(targetRaw, "hwnd");
+        const pid = readOptionalPositiveInteger(targetRaw, "pid");
+        const processStartTime = readString(targetRaw, "processStartTime");
+        if (pid === undefined) {
+          throw new Error("gui.grant.add 的 target.pid 必须是正整数");
+        }
+        const allowedActions = parseGuiActionKinds(object.allowedActions);
+        const allowedRegions = parseGuiRegions(object.allowedRegions);
+        const coordinateSpace: GuiCoordinateSpace =
+          object.coordinateSpace === "window" ? "window" : "client";
+        return runtime.desktopOperatorService.addGrant({
+          label: readString(payload, "label"),
+          target: { hwnd, pid, processStartTime },
+          allowedActions,
+          allowedRegions,
+          coordinateSpace,
+          ...(typeof object.allowActivate === "boolean"
+            ? { allowActivate: object.allowActivate }
+            : {}),
+          ...(typeof object.observerBindingId === "string" &&
+          object.observerBindingId.trim()
+            ? { observerBindingId: object.observerBindingId.trim() }
+            : {}),
+          ...(typeof object.enabled === "boolean"
+            ? { enabled: object.enabled }
+            : {}),
+          confirm: object.confirm === true,
+        });
+      }
+      case "gui.grant.update": {
+        const object = readObject(payload);
+        const grantId = readString(payload, "grantId");
+        return runtime.desktopOperatorService.updateGrant(
+          grantId,
+          {
+            ...(typeof object.label === "string" ? { label: object.label } : {}),
+            ...(object.allowedActions === undefined
+              ? {}
+              : { allowedActions: parseGuiActionKinds(object.allowedActions) }),
+            ...(object.allowedRegions === undefined
+              ? {}
+              : { allowedRegions: parseGuiRegions(object.allowedRegions) }),
+            ...(object.coordinateSpace === "client" ||
+            object.coordinateSpace === "window"
+              ? { coordinateSpace: object.coordinateSpace }
+              : {}),
+            ...(typeof object.allowActivate === "boolean"
+              ? { allowActivate: object.allowActivate }
+              : {}),
+            ...(object.observerBindingId === null
+              ? { observerBindingId: null }
+              : typeof object.observerBindingId === "string"
+                ? { observerBindingId: object.observerBindingId }
+                : {}),
+            ...(typeof object.enabled === "boolean"
+              ? { enabled: object.enabled }
+              : {}),
+          },
+          { confirm: object.confirm === true },
+        );
+      }
+      case "gui.grant.remove":
+        return {
+          removed: await runtime.desktopOperatorService.removeGrant(
+            readString(payload, "grantId"),
+          ),
+        };
+      case "gui.preflight": {
+        const object = readObject(payload);
+        const point =
+          object.point === undefined ? undefined : parseGuiPoint(object.point);
+        return runtime.desktopOperatorService.preflightGrant(
+          readString(payload, "grantId"),
+          {
+            ...(object.coordinateSpace === "client" ||
+            object.coordinateSpace === "window"
+              ? { coordinateSpace: object.coordinateSpace }
+              : {}),
+            ...(point === undefined ? {} : { point }),
+          },
+        );
+      }
+      case "gui.action.execute": {
+        const object = readObject(payload);
+        const action = parseGuiAction(object.action);
+        return runtime.desktopOperatorService.executeAction({
+          grantId: readString(payload, "grantId"),
+          action,
+          confirm: object.confirm === true,
+          origin: "web",
+        });
+      }
+      case "gui.receipts.list": {
+        const object = readObject(payload);
+        const limit = readOptionalPositiveInteger(payload, "limit");
+        const status =
+          typeof object.status === "string" && object.status.trim()
+            ? (object.status.trim() as GuiActionReceiptStatus)
+            : undefined;
+        return runtime.desktopOperatorService.listReceipts({
+          ...(typeof object.grantId === "string" && object.grantId.trim()
+            ? { grantId: object.grantId.trim() }
+            : {}),
+          ...(status === undefined ? {} : { status }),
+          ...(limit === undefined ? {} : { limit }),
+        });
+      }
+      case "gui.audit.list": {
+        const limit = readOptionalPositiveInteger(payload, "limit");
+        return runtime.desktopOperatorService.listAudits(limit ?? 50);
+      }
       case "proactive.trigger":
         return { text: await runtime.proactiveService.triggerNow() };
       case "pet.get": {
@@ -1993,4 +2142,143 @@ function readWebExplorerConfigPatch(
     ...(searchEndpoint === undefined ? {} : { searchEndpoint }),
     ...(searchDepth === undefined ? {} : { searchDepth }),
   };
+}
+
+/** 校验并解析受控 GUI 动作类型数组。 */
+function parseGuiActionKinds(raw: unknown): readonly GuiActionKind[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error("allowedActions 必须是非空字符串数组");
+  }
+  return raw.map((item) => {
+    if (
+      item !== "click" &&
+      item !== "scroll" &&
+      item !== "type_text" &&
+      item !== "hotkey" &&
+      item !== "submit_key" &&
+      item !== "submit_click"
+    ) {
+      throw new Error(`不支持的 GUI 动作类型：${String(item)}`);
+    }
+    return item;
+  });
+}
+
+/** 校验并解析受控 GUI 点坐标。 */
+function parseGuiPoint(raw: unknown): GuiPoint {
+  const obj = readObject(raw);
+  const unit = obj.unit;
+  const x = obj.x;
+  const y = obj.y;
+  if (
+    (unit !== "normalized" && unit !== "pixels") ||
+    typeof x !== "number" ||
+    typeof y !== "number"
+  ) {
+    throw new Error("point 必须包含合法的 unit (normalized|pixels) 与 x/y 数值");
+  }
+  return { unit, x, y };
+}
+
+/** 校验并解析受控 GUI 允许区域数组。 */
+function parseGuiRegions(raw: unknown): readonly GuiRegionRect[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error("allowedRegions 必须是非空区域数组");
+  }
+  return raw.map((item) => {
+    const obj = readObject(item);
+    const unit = obj.unit;
+    const x = obj.x;
+    const y = obj.y;
+    const width = obj.width;
+    const height = obj.height;
+    if (
+      (unit !== "normalized" && unit !== "pixels") ||
+      typeof x !== "number" ||
+      typeof y !== "number" ||
+      typeof width !== "number" ||
+      typeof height !== "number"
+    ) {
+      throw new Error(
+        "allowedRegions 每项必须包含合法的 unit (normalized|pixels) 与 x/y/width/height 数值",
+      );
+    }
+    return { unit, x, y, width, height };
+  });
+}
+
+/** 严格按白名单解析受控 GUI 动作。 */
+function parseGuiAction(raw: unknown): GuiAction {
+  const obj = readObject(raw);
+  const kind = obj.kind;
+  const intentSummary =
+    typeof obj.intentSummary === "string" && obj.intentSummary.trim()
+      ? obj.intentSummary.trim()
+      : undefined;
+  const coordinateSpace: GuiCoordinateSpace | undefined =
+    obj.coordinateSpace === "client" || obj.coordinateSpace === "window"
+      ? obj.coordinateSpace
+      : undefined;
+
+  switch (kind) {
+    case "click":
+    case "submit_click": {
+      const point = parseGuiPoint(obj.point);
+      const button =
+        obj.button === "left" || obj.button === "right" ? obj.button : undefined;
+      const clickCount =
+        obj.clickCount === 1 || obj.clickCount === 2 ? obj.clickCount : undefined;
+      return {
+        kind,
+        point,
+        ...(button === undefined ? {} : { button }),
+        ...(clickCount === undefined ? {} : { clickCount }),
+        ...(coordinateSpace === undefined ? {} : { coordinateSpace }),
+        ...(intentSummary === undefined ? {} : { intentSummary }),
+      };
+    }
+    case "scroll": {
+      const point = parseGuiPoint(obj.point);
+      if (typeof obj.deltaY !== "number" || !Number.isInteger(obj.deltaY)) {
+        throw new Error("scroll.deltaY 必须是整数");
+      }
+      if (
+        obj.deltaX !== undefined &&
+        (typeof obj.deltaX !== "number" || !Number.isInteger(obj.deltaX))
+      ) {
+        throw new Error("scroll.deltaX 必须是整数");
+      }
+      return {
+        kind,
+        point,
+        deltaY: obj.deltaY,
+        ...(obj.deltaX === undefined ? {} : { deltaX: obj.deltaX }),
+        ...(coordinateSpace === undefined ? {} : { coordinateSpace }),
+        ...(intentSummary === undefined ? {} : { intentSummary }),
+      };
+    }
+    case "type_text": {
+      if (typeof obj.text !== "string") {
+        throw new Error("type_text.text 必须是字符串");
+      }
+      return {
+        kind,
+        text: obj.text,
+        ...(intentSummary === undefined ? {} : { intentSummary }),
+      };
+    }
+    case "hotkey":
+    case "submit_key": {
+      if (typeof obj.key !== "string" || !obj.key.trim()) {
+        throw new Error(`${kind}.key 必须是非空字符串`);
+      }
+      return {
+        kind,
+        key: obj.key,
+        ...(intentSummary === undefined ? {} : { intentSummary }),
+      };
+    }
+    default:
+      throw new Error(`不支持的 GUI 动作类型：${String(kind)}`);
+  }
 }

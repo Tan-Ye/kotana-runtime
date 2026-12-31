@@ -40,6 +40,10 @@ export interface ToolPaths {
   readonly desktopObserverHelperExe?: string;
   /** desktop-observer 帧缓存目录（位于 dataDir 之下）。 */
   readonly desktopObserverCacheDir: string;
+  /** desktop-operator 零副作用库入口（src/index.ts）。 */
+  readonly desktopOperatorLib: string;
+  /** desktop-operator 原生辅助 exe 路径（显式覆写或正式环境便携包路径）。 */
+  readonly desktopOperatorHelperExe?: string;
 }
 
 /** 空字符串和纯空白都视为未配置。 */
@@ -69,6 +73,8 @@ export function resolveToolPaths(
   const explicitDesktopObserverLib = nonEmpty(env.KOTANA_DESKTOP_OBSERVER_LIB);
   const explicitDesktopObserverHelper = nonEmpty(env.KOTANA_DESKTOP_OBSERVER_HELPER);
   const explicitDesktopObserverCacheDir = nonEmpty(env.KOTANA_DESKTOP_OBSERVER_CACHE_DIR);
+  const explicitDesktopOperatorLib = nonEmpty(env.KOTANA_DESKTOP_OPERATOR_LIB);
+  const explicitDesktopOperatorHelper = nonEmpty(env.KOTANA_DESKTOP_OPERATOR_HELPER);
 
   // 采集数据属于运行数据，跟随当前环境的数据目录，而不是工具源码/安装目录。
   const collectorDataDir =
@@ -124,6 +130,13 @@ export function resolveToolPaths(
         ? {}
         : { desktopObserverHelperExe: path.resolve(explicitDesktopObserverHelper) }),
       desktopObserverCacheDir,
+      desktopOperatorLib:
+        explicitDesktopOperatorLib === undefined
+          ? path.join(root, "tools", "desktop-operator", "src", "index.ts")
+          : path.resolve(explicitDesktopOperatorLib),
+      ...(explicitDesktopOperatorHelper === undefined
+        ? {}
+        : { desktopOperatorHelperExe: path.resolve(explicitDesktopOperatorHelper) }),
     };
   }
 
@@ -165,6 +178,14 @@ export function resolveToolPaths(
         ? path.join(toolsRoot, "desktop-observer", "desktop-observer-helper.exe")
         : path.resolve(explicitDesktopObserverHelper),
     desktopObserverCacheDir,
+    desktopOperatorLib:
+      explicitDesktopOperatorLib === undefined
+        ? path.join(toolsRoot, "desktop-operator", "src", "index.ts")
+        : path.resolve(explicitDesktopOperatorLib),
+    desktopOperatorHelperExe:
+      explicitDesktopOperatorHelper === undefined
+        ? path.join(toolsRoot, "desktop-operator", "desktop-operator-helper.exe")
+        : path.resolve(explicitDesktopOperatorHelper),
   };
 }
 

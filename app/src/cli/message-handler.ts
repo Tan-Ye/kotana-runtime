@@ -108,6 +108,7 @@ export type MessageHandlerRuntime = Pick<
       | "multimodalService"
       | "webExplorerService"
       | "desktopObserverService"
+      | "desktopOperatorService"
     >
   >;
 
@@ -371,6 +372,11 @@ async function dispatchMessage(
 
   if (line === "/desktop" || line.startsWith("/desktop ")) {
     await handleDesktopCommand(line, runtime, write, options);
+    return sessionId;
+  }
+
+  if (line === "/gui" || line.startsWith("/gui ")) {
+    await handleGuiCommand(line, runtime, write, options);
     return sessionId;
   }
 
@@ -2702,6 +2708,473 @@ async function handleDesktopCommand(
   throw new Error(
     "用法：/desktop [status|windows|bind|unbind|observe|settings|uia]",
   );
+}
+
+/**
+ * 处理 /gui：受控强绑定桌面 GUI 写操作命令（默认关闭、硬拒外部联系人会话）。
+ */
+async function handleGuiCommand(
+  line: string,
+  runtime: MessageHandlerRuntime,
+  write: (text: string) => void,
+  options: HandleMessageOptions,
+): Promise<void> {
+  // 私号与外部联系人硬隔离：复用权威关系角色判定，硬拒绝一切外部联系人会话
+  const isExternalBySession =
+    options.sessionId !== undefined &&
+    options.sessionId.startsWith("person-chat:");
+  const isExternalByRole =
+    runtime.relationshipService !== undefined
+      ? await isExternalContactPerson(runtime, options.personId)
+      : options.personId !== undefined && options.personId !== "owner";
+  if (isExternalBySession || isExternalByRole) {
+    write("权限拒绝：外部联系人会话不允许访问宿主机受控 GUI 操作能力。\n");
+    return;
+  }
+
+  const service = runtime.desktopOperatorService;
+  if (!service) {
+    throw new Error("当前环境未接入受控 GUI 操作服务。");
+  }
+
+  const rest = line.slice("/gui".length).trim();
+  const tokens = tokenizeGuiCommandArgs(rest);
+  const sub = tokens[0] ?? "status";
+  const args = tokens.slice(1);
+
+  if (sub === "status") {
+    const snap = await service.getSnapshot();
+    const lines = [
+      `受控 GUI 状态：${snap.paused ? "已急停" : "就绪"} | 全局开关：${snap.settings.enabled ? "开启" : "关闭"} | 速率上限：${snap.settings.maxActionsPerMinute}/min | 熔断阈值：${snap.settings.maxConsecutiveFailures} 次 | 文本上限：${snap.settings.maxTextLength} 字`,
+      `帧指纹记录：${snap.settings.captureFrameFingerprints ? "开启" : "关闭"} | 审批超时：${snap.settings.approvalTimeoutMs}ms`,
+      `操作许可：${snap.grants.length} 个 | 累计：预检 ${snap.counters.preflights} / 完成 ${snap.counters.completed} / 拦截 ${snap.counters.blocked} / 失败 ${snap.counters.failed} / 审批拒绝 ${snap.counters.approvalDenied} / 限流 ${snap.counters.rateLimited} / 失配解防 ${snap.counters.mismatchDisarmed} / 熔断 ${snap.counters.circuitOpened}`,
+    ];
+    for (const g of snap.grants) {
+      lines.push(
+        `  - ${g.id} | ${g.label} | ${g.processNameSnapshot} ${g.target.hwnd} pid=${g.target.pid} | 状态=${g.health} | 启用=${g.enabled ? "是" : "否"} | 置前=${g.allowActivate ? "允许" : "禁止"} | 动作=${g.allowedActions.join(",")} | 区域=${g.allowedRegions.length}`,
+      );
+    }
+    write(`${lines.join("\n")}\n`);
+    return;
+  }
+
+  if (sub === "enable" || sub === "disable") {
+    const next = await service.updateSettings({ enabled: sub === "enable" });
+    write(
+      `已${next.enabled ? "开启" : "关闭"}受控 GUI 操作全局开关（enabled=${next.enabled}）。\n`,
+    );
+    return;
+  }
+
+  if (sub === "settings") {
+    const patch: {
+      enabled?: boolean;
+      maxActionsPerMinute?: number;
+      maxConsecutiveFailures?: number;
+      maxTextLength?: number;
+      captureFrameFingerprints?: boolean;
+      approvalTimeoutMs?: number;
+    } = {};
+    for (let i = 0; i < args.length; i += 1) {
+      const token = args[i];
+      if (token === "--enabled") {
+        patch.enabled = parseStrictToggleArg(args[++i], "--enabled");
+      } else if (token === "--max-per-min") {
+        patch.maxActionsPerMinute = parseStrictPosIntArg(args[++i], "--max-per-min");
+      } else if (token === "--max-failures") {
+        patch.maxConsecutiveFailures = parseStrictPosIntArg(args[++i], "--max-failures");
+      } else if (token === "--max-text") {
+        patch.maxTextLength = parseStrictPosIntArg(args[++i], "--max-text");
+      } else if (token === "--fingerprints") {
+        patch.captureFrameFingerprints = parseStrictToggleArg(args[++i], "--fingerprints");
+      } else if (token === "--approval-timeout") {
+        patch.approvalTimeoutMs = parseStrictPosIntArg(args[++i], "--approval-timeout");
+      } else {
+        throw new Error(`未知参数：${token}`);
+      }
+    }
+    const next = await service.updateSettings(patch);
+    write(
+      `已更新受控 GUI 设置：enabled=${next.enabled} | maxPerMin=${next.maxActionsPerMinute} | maxFailures=${next.maxConsecutiveFailures} | maxText=${next.maxTextLength} | fingerprints=${next.captureFrameFingerprints} | approvalTimeout=${next.approvalTimeoutMs}ms\n`,
+    );
+    return;
+  }
+
+  if (sub === "grant") {
+    const action = args[0] ?? "list";
+    const gArgs = args.slice(1);
+    if (action === "list") {
+      const grants = await service.listGrants();
+      if (grants.length === 0) {
+        write("当前没有已登记的 GUI 操作许可。\n");
+        return;
+      }
+      const lines = grants.map(
+        (g) =>
+          `  - ${g.id} | ${g.label} | ${g.target.hwnd} pid=${g.target.pid} start=${g.target.processStartTime} | 状态=${g.health} | 启用=${g.enabled ? "是" : "否"} | allowActivate=${g.allowActivate} | 动作=${g.allowedActions.join(",")}`,
+      );
+      write(`${lines.join("\n")}\n`);
+      return;
+    }
+
+    if (action === "add") {
+      const label = gArgs[0];
+      if (!label || label.startsWith("--")) {
+        throw new Error(
+          "用法：/gui grant add <标签> --hwnd <hex> --pid <int> --start <filetime> --actions <a,b> --region-norm <x,y,w,h> [--space <client|window>] [--allow-activate] [--observer <bindingId>] --confirm",
+        );
+      }
+      let hwnd: string | undefined;
+      let pid: number | undefined;
+      let processStartTime: string | undefined;
+      let actionsRaw: string | undefined;
+      let regionNormRaw: string | undefined;
+      let regionPxRaw: string | undefined;
+      let coordinateSpace: "client" | "window" = "client";
+      let allowActivate = false;
+      let observerBindingId: string | undefined;
+      let confirm = false;
+      const regions: (
+        | { unit: "normalized"; x: number; y: number; width: number; height: number }
+        | { unit: "pixels"; x: number; y: number; width: number; height: number }
+      )[] = [];
+
+      for (let i = 1; i < gArgs.length; i += 1) {
+        const token = gArgs[i];
+        if (token === "--hwnd") hwnd = gArgs[++i];
+        else if (token === "--pid") pid = Number.parseInt(gArgs[++i] ?? "", 10);
+        else if (token === "--start") processStartTime = gArgs[++i];
+        else if (token === "--actions") actionsRaw = gArgs[++i];
+        else if (token === "--region-norm") {
+          regionNormRaw = gArgs[++i];
+          if (!regionNormRaw) throw new Error("--region-norm 缺少 x,y,w,h");
+          const parts = parseExactNumericCsv(regionNormRaw, 4, "--region-norm");
+          regions.push({
+            unit: "normalized",
+            x: parts[0]!,
+            y: parts[1]!,
+            width: parts[2]!,
+            height: parts[3]!,
+          });
+        } else if (token === "--region-px") {
+          regionPxRaw = gArgs[++i];
+          if (!regionPxRaw) throw new Error("--region-px 缺少 x,y,w,h");
+          const parts = parseExactNumericCsv(regionPxRaw, 4, "--region-px");
+          regions.push({
+            unit: "pixels",
+            x: parts[0]!,
+            y: parts[1]!,
+            width: parts[2]!,
+            height: parts[3]!,
+          });
+        } else if (token === "--space") {
+          const sp = gArgs[++i];
+          if (sp !== "client" && sp !== "window") {
+            throw new Error(`无效的 --space 参数：${sp ?? "(空)"}`);
+          }
+          coordinateSpace = sp;
+        } else if (token === "--allow-activate") {
+          allowActivate = true;
+        } else if (token === "--observer") {
+          observerBindingId = gArgs[++i];
+        } else if (token === "--confirm") {
+          confirm = true;
+        } else {
+          throw new Error(`未知参数：${token}`);
+        }
+      }
+
+      if (!hwnd || !Number.isInteger(pid) || !pid || pid <= 0 || !processStartTime) {
+        throw new Error("必须完整提供 --hwnd、--pid 与 --start 三元组。");
+      }
+      if (!actionsRaw) {
+        throw new Error("必须通过 --actions 指定允许的动作列表。");
+      }
+      const allowedActions = actionsRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean) as Parameters<typeof service.addGrant>[0]["allowedActions"];
+      const created = await service.addGrant({
+        label,
+        target: { hwnd, pid, processStartTime },
+        allowedActions,
+        allowedRegions: regions,
+        coordinateSpace,
+        allowActivate,
+        ...(observerBindingId ? { observerBindingId } : {}),
+        confirm,
+      });
+      write(
+        `已新增 GUI 操作许可：${created.id}（${created.label} | ${created.processNameSnapshot} ${created.target.hwnd} pid=${created.target.pid} | allowActivate=${created.allowActivate}）\n`,
+      );
+      return;
+    }
+
+    if (action === "update") {
+      const grantId = gArgs[0];
+      if (!grantId) {
+        throw new Error(
+          "用法：/gui grant update <grantId> [--enabled on|off] [--allow-activate on|off] [--label <名称>] [--confirm]",
+        );
+      }
+      const patch: {
+        label?: string;
+        enabled?: boolean;
+        allowActivate?: boolean;
+      } = {};
+      let confirm = false;
+      for (let i = 1; i < gArgs.length; i += 1) {
+        const token = gArgs[i];
+        if (token === "--label") {
+          const val = gArgs[++i];
+          if (val !== undefined) patch.label = val;
+        } else if (token === "--enabled") {
+          patch.enabled = parseStrictToggleArg(gArgs[++i], "--enabled");
+        } else if (token === "--allow-activate") {
+          patch.allowActivate = parseStrictToggleArg(gArgs[++i], "--allow-activate");
+        } else if (token === "--confirm") {
+          confirm = true;
+        } else {
+          throw new Error(`未知参数：${token}`);
+        }
+      }
+      const next = await service.updateGrant(grantId, patch, { confirm });
+      write(
+        `已更新 GUI 操作许可：${next.id}（enabled=${next.enabled}, health=${next.health}, allowActivate=${next.allowActivate}）\n`,
+      );
+      return;
+    }
+
+    if (action === "remove") {
+      const grantId = gArgs[0];
+      if (!grantId) {
+        throw new Error("用法：/gui grant remove <grantId>");
+      }
+      const removed = await service.removeGrant(grantId);
+      write(removed ? `已移除操作许可：${grantId}\n` : `未找到操作许可：${grantId}\n`);
+      return;
+    }
+
+    throw new Error("用法：/gui grant [list|add|update|remove]");
+  }
+
+  if (sub === "preflight") {
+    const grantId = args[0];
+    if (!grantId) {
+      throw new Error("用法：/gui preflight <grantId> [--point-norm x,y | --point-px x,y]");
+    }
+    const point = parseOptionalGuiPointArgs(args.slice(1));
+    const res = await service.preflightGrant(grantId, point ? { point } : undefined);
+    write(
+      `预检结果：operable=${res.operable} | 前景=${res.isForeground}${res.inAllowedRegion === undefined ? "" : ` | 区域内=${res.inAllowedRegion}`}${res.occluded === undefined ? "" : ` | 遮挡=${res.occluded}`}${res.blockers.length > 0 ? ` | 阻塞=${res.blockers.join(",")}` : ""}\n`,
+    );
+    return;
+  }
+
+  if (sub === "click" || sub === "scroll" || sub === "type" || sub === "key") {
+    const grantId = args[0];
+    if (!grantId) {
+      throw new Error(`用法：/gui ${sub} <grantId> ...`);
+    }
+    const restArgs = args.slice(1);
+    const confirm = restArgs.includes("--confirm");
+    const submit = restArgs.includes("--submit");
+    const origin = options.origin === "web" || options.origin === "qq" ? options.origin : "cli";
+
+    let action: Parameters<typeof service.executeAction>[0]["action"];
+    if (sub === "click") {
+      const point = parseOptionalGuiPointArgs(restArgs);
+      if (!point) {
+        throw new Error("用法：/gui click <grantId> --point-norm x,y | --point-px x,y [--button left|right] [--double] [--submit] [--confirm]");
+      }
+      const btnIdx = restArgs.indexOf("--button");
+      const button = btnIdx >= 0 ? (restArgs[btnIdx + 1] as "left" | "right" | undefined) : undefined;
+      action = {
+        kind: submit ? "submit_click" : "click",
+        point,
+        ...(button === undefined ? {} : { button }),
+        ...(restArgs.includes("--double") ? { clickCount: 2 as const } : {}),
+      };
+    } else if (sub === "scroll") {
+      const point = parseOptionalGuiPointArgs(restArgs);
+      const dyIdx = restArgs.indexOf("--delta-y");
+      const rawDy = dyIdx >= 0 ? restArgs[dyIdx + 1] : undefined;
+      if (!point || rawDy === undefined || !/^-?\d+$/u.test(rawDy)) {
+        throw new Error("用法：/gui scroll <grantId> --point-norm x,y | --point-px x,y --delta-y <int> [--delta-x <int>] [--confirm]");
+      }
+      const dxIdx = restArgs.indexOf("--delta-x");
+      const rawDx = dxIdx >= 0 ? restArgs[dxIdx + 1] : undefined;
+      if (rawDx !== undefined && !/^-?\d+$/u.test(rawDx)) {
+        throw new Error("--delta-x 必须是整数");
+      }
+      action = {
+        kind: "scroll",
+        point,
+        deltaY: Number.parseInt(rawDy, 10),
+        ...(rawDx === undefined ? {} : { deltaX: Number.parseInt(rawDx, 10) }),
+      };
+    } else if (sub === "type") {
+      const filtered = restArgs.filter((t) => t !== "--confirm");
+      const text = filtered.join(" ");
+      if (!text) {
+        throw new Error("用法：/gui type <grantId> <文本>");
+      }
+      action = { kind: "type_text", text };
+    } else {
+      const key = restArgs.find((t) => !t.startsWith("--"));
+      if (!key) {
+        throw new Error("用法：/gui key <grantId> <key> [--submit]");
+      }
+      action = { kind: submit ? "submit_key" : "hotkey", key };
+    }
+
+    const receipt = await service.executeAction({
+      grantId,
+      action,
+      confirm,
+      origin,
+      onApprovalRequested: (req) => {
+        write(
+          `[待审批] id=${req.id} | ${req.title}\n请在主界面审批收件箱或控制接口答复（超时 ${req.expiresAt}）。\n`,
+        );
+      },
+    });
+    write(
+      `GUI 回执：${receipt.id} | 状态=${receipt.status} | 级别=${receipt.tier} | ${receipt.summary}${receipt.errorCode ? ` (${receipt.errorCode})` : ""}\n`,
+    );
+    return;
+  }
+
+  if (sub === "receipts") {
+    const grantId = args[0]?.trim() || undefined;
+    const list = await service.listReceipts({
+      ...(grantId ? { grantId } : {}),
+      limit: 20,
+    });
+    if (list.length === 0) {
+      write("还没有 GUI 操作回执。\n");
+      return;
+    }
+    write(
+      `${list
+        .map(
+          (r) =>
+            `  - ${r.id} | ${r.executedAt} | ${r.tier} | ${r.status} | ${r.grantLabel} | ${r.summary}`,
+        )
+        .join("\n")}\n`,
+    );
+    return;
+  }
+
+  if (sub === "audit") {
+    const limit = args[0] ? parseStrictPosIntArg(args[0], "limit") : 20;
+    const list = await service.listAudits(limit);
+    if (list.length === 0) {
+      write("还没有 GUI 审计记录。\n");
+      return;
+    }
+    write(
+      `${list
+        .map((a) => `  - ${a.createdAt} | ${a.kind} | ${a.summary}`)
+        .join("\n")}\n`,
+    );
+    return;
+  }
+
+  throw new Error(
+    "用法：/gui [status|enable|disable|settings|grant|preflight|click|scroll|type|key|receipts|audit]",
+  );
+}
+
+function tokenizeGuiCommandArgs(input: string): string[] {
+  const result: string[] = [];
+  let current = "";
+  let quote: "\"" | "'" | null = null;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]!;
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "\"" || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/u.test(ch)) {
+      if (current.length > 0) {
+        result.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (quote !== null) {
+    throw new Error("命令参数存在未闭合的引号");
+  }
+  if (current.length > 0) {
+    result.push(current);
+  }
+  return result;
+}
+
+function parseExactNumericCsv(
+  raw: string,
+  expected: number,
+  flag: string,
+): number[] {
+  const parts = raw.split(",");
+  if (parts.length !== expected) {
+    throw new Error(`${flag} 需要 ${expected} 个逗号分隔数值`);
+  }
+  return parts.map((segment) => {
+    const trimmed = segment.trim();
+    if (!trimmed) {
+      throw new Error(`${flag} 包含空数值段`);
+    }
+    const num = Number(trimmed);
+    if (!Number.isFinite(num)) {
+      throw new Error(`${flag} 包含非有限数值：${trimmed}`);
+    }
+    return num;
+  });
+}
+
+function parseStrictPosIntArg(raw: string | undefined, flag: string): number {
+  if (!raw || !/^[1-9]\d*$/u.test(raw)) {
+    throw new Error(`参数 ${flag} 必须是正整数，收到：${raw ?? "(空)"}`);
+  }
+  return Number.parseInt(raw, 10);
+}
+
+function parseOptionalGuiPointArgs(
+  args: readonly string[],
+):
+  | { readonly unit: "normalized"; readonly x: number; readonly y: number }
+  | { readonly unit: "pixels"; readonly x: number; readonly y: number }
+  | undefined {
+  const normIdx = args.indexOf("--point-norm");
+  const pxIdx = args.indexOf("--point-px");
+  if (normIdx >= 0 && pxIdx >= 0) {
+    throw new Error("--point-norm 与 --point-px 不能同时指定");
+  }
+  if (normIdx >= 0) {
+    const raw = args[normIdx + 1];
+    if (!raw) throw new Error("--point-norm 缺少 x,y");
+    const [x, y] = parseExactNumericCsv(raw, 2, "--point-norm");
+    return { unit: "normalized", x: x!, y: y! };
+  }
+  if (pxIdx >= 0) {
+    const raw = args[pxIdx + 1];
+    if (!raw) throw new Error("--point-px 缺少 x,y");
+    const [x, y] = parseExactNumericCsv(raw, 2, "--point-px");
+    return { unit: "pixels", x: x!, y: y! };
+  }
+  return undefined;
 }
 
 /** 按需对命中的桌面绑定窗口执行只读观察并格式化为安全的 liveObservations 文本。 */

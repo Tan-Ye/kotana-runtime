@@ -76,6 +76,10 @@ describe("resolveToolPaths", () => {
     expect(paths.desktopObserverCacheDir).toBe(
       path.join(tempDir, ".kotana-dev", "cache", "desktop-observer"),
     );
+    expect(paths.desktopOperatorLib).toBe(
+      path.join(tempDir, "tools", "desktop-operator", "src", "index.ts"),
+    );
+    expect(paths.desktopOperatorHelperExe).toBeUndefined();
   });
 
   it("开发环境从 app/ 启动时向上找到仓库根", () => {
@@ -163,6 +167,12 @@ describe("resolveToolPaths", () => {
     expect(paths.desktopObserverCacheDir).toBe(
       path.join(tempDir, "data", "cache", "desktop-observer"),
     );
+    expect(paths.desktopOperatorLib).toBe(
+      path.join(tempDir, "tools", "desktop-operator", "src", "index.ts"),
+    );
+    expect(paths.desktopOperatorHelperExe).toBe(
+      path.join(tempDir, "tools", "desktop-operator", "desktop-operator-helper.exe"),
+    );
   });
 
   it("环境变量覆盖默认布局，相对路径转成绝对路径", () => {
@@ -177,6 +187,8 @@ describe("resolveToolPaths", () => {
       KOTANA_DESKTOP_OBSERVER_LIB: path.join("relative", "desktop-observer", "index.ts"),
       KOTANA_DESKTOP_OBSERVER_HELPER: path.join("relative", "desktop-observer-helper.exe"),
       KOTANA_DESKTOP_OBSERVER_CACHE_DIR: path.join("relative", "desktop-cache"),
+      KOTANA_DESKTOP_OPERATOR_LIB: path.join("relative", "desktop-operator", "index.ts"),
+      KOTANA_DESKTOP_OPERATOR_HELPER: path.join("relative", "desktop-operator-helper.exe"),
     });
 
     expect(paths.butlerLib).toBe(path.resolve("relative", "butler", "lib.js"));
@@ -202,6 +214,12 @@ describe("resolveToolPaths", () => {
     );
     expect(paths.desktopObserverCacheDir).toBe(
       path.resolve("relative", "desktop-cache"),
+    );
+    expect(paths.desktopOperatorLib).toBe(
+      path.resolve("relative", "desktop-operator", "index.ts"),
+    );
+    expect(paths.desktopOperatorHelperExe).toBe(
+      path.resolve("relative", "desktop-operator-helper.exe"),
     );
   });
 });
