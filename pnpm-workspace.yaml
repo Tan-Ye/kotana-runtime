@@ -10,6 +10,7 @@ packages:
   - tools/agent-scanner
   - tools/butler
   - tools/desktop-observer
+  - tools/desktop-operator
   - tools/dialog-evaluator
   - tools/host-actions
   - tools/retrieval-evaluator

@@ -1,0 +1,29 @@
+{
+  "name": "desktop-operator",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "面向数字个体与 AI 宿主的受控、强绑定 Windows 桌面 GUI 原子操作工具（严格隔离于只读 desktop-observer）",
+  "exports": {
+    ".": "./src/index.ts",
+    "./entry": "./src/main.ts"
+  },
+  "bin": {
+    "desktop-operator": "./src/main.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "build:native": "cargo build --manifest-path native/Cargo.toml --release",
+    "build:native:debug": "cargo build --manifest-path native/Cargo.toml",
+    "test:native": "cargo test --manifest-path native/Cargo.toml"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}
