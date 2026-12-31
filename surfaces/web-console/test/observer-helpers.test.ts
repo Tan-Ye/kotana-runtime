@@ -26,11 +26,13 @@ import {
   buildPersonalityComparison,
   filterExperienceMemories,
   formatDndWindow,
+  formatGuiRegionsText,
   formatLifeDuration,
   groupHomeFilesBySubdir,
   parseGuiPointInput,
   parseGuiRegionsInput,
   parseNormalizedCropInput,
+  parseStrictIntegerInput,
   resolveMemoryExperience,
   validateDesktopSettingsPatch,
   validateGuiSettingsPatch,
@@ -346,4 +348,26 @@ test("validateGuiSettingsPatch、parseGuiRegionsInput 与 parseGuiPointInput 校
   assert.equal(parseGuiPointInput("1.2,0.5", "normalized").ok, false);
   assert.equal(parseGuiPointInput("10,20", "pixels").ok, true);
   assert.equal(parseGuiPointInput("-1,20", "pixels").ok, false);
+
+  // 严格整数解析：拒绝小数、尾随字符与空串
+  assert.equal(parseStrictIntegerInput("12"), 12);
+  assert.equal(parseStrictIntegerInput(" -120 "), -120);
+  assert.equal(Number.isNaN(parseStrictIntegerInput("")), true);
+  assert.equal(Number.isNaN(parseStrictIntegerInput("12.5")), true);
+  assert.equal(Number.isNaN(parseStrictIntegerInput("100ms")), true);
+
+  // 混合单位区域解析与格式化往返
+  const mixed = [
+    { unit: "normalized" as const, x: 0.33, y: 0.75, width: 0.65, height: 0.22 },
+    { unit: "pixels" as const, x: 100, y: 200, width: 300, height: 150 },
+  ];
+  const formattedMixed = formatGuiRegionsText(mixed);
+  assert.equal(
+    formattedMixed,
+    "norm:0.33,0.75,0.65,0.22\npx:100,200,300,150",
+  );
+  assert.deepEqual(parseGuiRegionsInput(formattedMixed, "normalized"), {
+    ok: true,
+    regions: mixed,
+  });
 });

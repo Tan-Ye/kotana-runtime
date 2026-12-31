@@ -1617,7 +1617,7 @@ export function createStandaloneMockResponder(
   };
   const pendingGuiApprovals = new Map<
     string,
-    (approved: boolean) => void
+    (outcome: "approved" | "rejected" | "paused") => void
   >();
   const appendGuiAudit = (
     kind: GuiAuditRecordView["kind"],
@@ -3728,26 +3728,49 @@ export function createStandaloneMockResponder(
           paused: executionControl.paused,
         };
       case "gui.settings.update": {
+        const checkInt = (
+          key: string,
+          min: number,
+          max: number,
+        ): number | undefined => {
+          const val = args[key];
+          if (val === undefined) return undefined;
+          if (
+            typeof val !== "number" ||
+            !Number.isInteger(val) ||
+            val < min ||
+            val > max
+          ) {
+            throw new Error(`${key} 必须是 ${min}..${max} 之间的整数`);
+          }
+          return val;
+        };
+        const maxActionsPerMinute = checkInt("maxActionsPerMinute", 1, 60);
+        const maxConsecutiveFailures = checkInt(
+          "maxConsecutiveFailures",
+          1,
+          10,
+        );
+        const maxTextLength = checkInt("maxTextLength", 1, 2000);
+        const approvalTimeoutMs = checkInt(
+          "approvalTimeoutMs",
+          5_000,
+          300_000,
+        );
         mockGuiSettings = {
           ...mockGuiSettings,
           ...(typeof args["enabled"] === "boolean"
             ? { enabled: args["enabled"] }
             : {}),
-          ...(typeof args["maxActionsPerMinute"] === "number"
-            ? { maxActionsPerMinute: args["maxActionsPerMinute"] }
-            : {}),
-          ...(typeof args["maxConsecutiveFailures"] === "number"
-            ? { maxConsecutiveFailures: args["maxConsecutiveFailures"] }
-            : {}),
-          ...(typeof args["maxTextLength"] === "number"
-            ? { maxTextLength: args["maxTextLength"] }
-            : {}),
+          ...(maxActionsPerMinute === undefined ? {} : { maxActionsPerMinute }),
+          ...(maxConsecutiveFailures === undefined
+            ? {}
+            : { maxConsecutiveFailures }),
+          ...(maxTextLength === undefined ? {} : { maxTextLength }),
           ...(typeof args["captureFrameFingerprints"] === "boolean"
             ? { captureFrameFingerprints: args["captureFrameFingerprints"] }
             : {}),
-          ...(typeof args["approvalTimeoutMs"] === "number"
-            ? { approvalTimeoutMs: args["approvalTimeoutMs"] }
-            : {}),
+          ...(approvalTimeoutMs === undefined ? {} : { approvalTimeoutMs }),
           updatedAt: iso(),
         };
         appendGuiAudit(
@@ -3757,6 +3780,9 @@ export function createStandaloneMockResponder(
         return mockGuiSettings;
       }
       case "gui.grant.add": {
+        if (executionControl.paused) {
+          throw new Error("已急停：已停止所有受控桌面操作，请先恢复执行。");
+        }
         if (args["confirm"] !== true) {
           throw new Error("新增窗口操作许可需要显式确认（confirm=true）");
         }
@@ -3849,7 +3875,7 @@ export function createStandaloneMockResponder(
         if (resettingCircuit && args["confirm"] !== true) {
           throw new Error("解除熔断并重新启用必须显式确认（confirm=true）");
         }
-        const next: GuiWriteGrantView = {
+        const baseNext: GuiWriteGrantView = {
           ...current,
           ...(typeof args["label"] === "string" && args["label"].trim()
             ? { label: args["label"].trim() }
@@ -3881,6 +3907,19 @@ export function createStandaloneMockResponder(
             : {}),
           updatedAt: iso(),
         };
+        let next: GuiWriteGrantView = baseNext;
+        if (args["observerBindingId"] === null) {
+          const { observerBindingId: _drop, ...withoutObs } = next;
+          next = withoutObs;
+        } else if (typeof args["observerBindingId"] === "string") {
+          const trimmedObs = args["observerBindingId"].trim();
+          if (trimmedObs) {
+            next = { ...next, observerBindingId: trimmedObs };
+          } else {
+            const { observerBindingId: _drop, ...withoutObs } = next;
+            next = withoutObs;
+          }
+        }
         mockGuiGrants = mockGuiGrants.map((g, i) => (i === idx ? next : g));
         appendGuiAudit("grant.updated", `更新操作许可：${next.label}`, next.id);
         return next;
@@ -3896,10 +3935,18 @@ export function createStandaloneMockResponder(
         return { removed: false };
       }
       case "gui.preflight": {
+        if (executionControl.paused) {
+          throw new Error("已急停：已停止所有受控桌面操作，请先恢复执行。");
+        }
         const grantId = String(args["grantId"] ?? "");
         const grant = mockGuiGrants.find((g) => g.id === grantId);
         if (!grant) throw new Error(`未找到操作许可：${grantId}`);
         mockGuiCounters.preflights += 1;
+        const matched = mockDesktopWindows.find(
+          (w) => w.hwnd.toLowerCase() === grant.target.hwnd.toLowerCase(),
+        );
+        const bounds = matched?.bounds ?? { x: 120, y: 80, width: 840, height: 560 };
+        const clientBounds = matched?.clientBounds ?? bounds;
         const point = args["point"] as
           | { unit: "normalized" | "pixels"; x: number; y: number }
           | undefined;
@@ -3908,13 +3955,10 @@ export function createStandaloneMockResponder(
           | { localX: number; localY: number; screenX: number; screenY: number }
           | undefined;
         if (point) {
-          const matched = mockDesktopWindows.find(
-            (w) => w.hwnd.toLowerCase() === grant.target.hwnd.toLowerCase(),
-          );
-          const cw = matched?.clientBounds.width ?? 840;
-          const ch = matched?.clientBounds.height ?? 560;
-          const cx = matched?.clientBounds.x ?? 120;
-          const cy = matched?.clientBounds.y ?? 80;
+          const cw = clientBounds.width;
+          const ch = clientBounds.height;
+          const cx = clientBounds.x;
+          const cy = clientBounds.y;
           const localX =
             point.unit === "normalized" ? Math.round(point.x * cw) : point.x;
           const localY =
@@ -3926,15 +3970,16 @@ export function createStandaloneMockResponder(
             screenY: cy + localY,
           };
           inAllowedRegion = grant.allowedRegions.some((r) => {
-            if (r.unit === point.unit) {
-              return (
-                point.x >= r.x &&
-                point.y >= r.y &&
-                point.x <= r.x + r.width &&
-                point.y <= r.y + r.height
-              );
-            }
-            return true;
+            const rx = r.unit === "normalized" ? r.x * cw : r.x;
+            const ry = r.unit === "normalized" ? r.y * ch : r.y;
+            const rw = r.unit === "normalized" ? r.width * cw : r.width;
+            const rh = r.unit === "normalized" ? r.height * ch : r.height;
+            return (
+              localX >= rx &&
+              localY >= ry &&
+              localX <= rx + rw &&
+              localY <= ry + rh
+            );
           });
         }
         const blockers: string[] = [];
@@ -3955,12 +4000,12 @@ export function createStandaloneMockResponder(
             processStartTime: grant.target.processStartTime,
             processName: grant.processNameSnapshot,
             title: grant.windowTitleSnapshot,
-            className: "Chrome_WidgetWin_1",
+            className: matched?.className ?? "Chrome_WidgetWin_1",
             state: grant.health === "minimized" ? "minimized" : "normal",
-            bounds: { x: 120, y: 80, width: 840, height: 560 },
-            clientBounds: { x: 120, y: 80, width: 840, height: 560 },
-            dpi: 96,
-            scaleFactor: 1,
+            bounds,
+            clientBounds,
+            dpi: matched?.dpi ?? 96,
+            scaleFactor: matched?.scaleFactor ?? 1,
             isForeground: true,
             isMinimized: grant.health === "minimized",
             isVisible: true,
@@ -4031,6 +4076,31 @@ export function createStandaloneMockResponder(
               ? "T3"
               : "T2";
 
+        if (action.kind === "type_text") {
+          if (typeof action.text !== "string" || action.text.length === 0) {
+            throw new Error("type_text 的 text 不能为空");
+          }
+          // eslint-disable-next-line no-control-regex
+          if (/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/u.test(action.text)) {
+            throw new Error(
+              "type_text 硬拒绝换行与控制字符（含 C0/C1/U+0085/U+2028/U+2029）",
+            );
+          }
+          const charCount = Array.from(action.text).length;
+          if (charCount > mockGuiSettings.maxTextLength) {
+            throw new Error(
+              `type_text 文本长度 ${charCount} 超过上限 ${mockGuiSettings.maxTextLength}`,
+            );
+          }
+        }
+        if (
+          action.kind === "hotkey" &&
+          ALLOWED_GUI_SUBMIT_KEYS.has(action.key.trim().toLowerCase())
+        ) {
+          throw new Error(
+            `提交键「${action.key.trim().toLowerCase()}」禁止通过 T2 hotkey 调用，必须使用 T3 submit_key 并经强制审批`,
+          );
+        }
         if (executionControl.paused) {
           return makeReceipt("blocked_paused", tier, `急停拦截：${action.kind}`, {
             errorCode: "PAUSED",
@@ -4102,6 +4172,36 @@ export function createStandaloneMockResponder(
               { errorCode: "CONFIRM_REQUIRED" },
             );
           }
+          if (action.kind === "click" || action.kind === "scroll") {
+            const matchedWin = mockDesktopWindows.find(
+              (w) => w.hwnd.toLowerCase() === grant.target.hwnd.toLowerCase(),
+            );
+            const cw = matchedWin?.clientBounds.width ?? 840;
+            const ch = matchedWin?.clientBounds.height ?? 560;
+            const px =
+              action.point.unit === "normalized"
+                ? action.point.x * cw
+                : action.point.x;
+            const py =
+              action.point.unit === "normalized"
+                ? action.point.y * ch
+                : action.point.y;
+            const inRegion = grant.allowedRegions.some((r) => {
+              const rx = r.unit === "normalized" ? r.x * cw : r.x;
+              const ry = r.unit === "normalized" ? r.y * ch : r.y;
+              const rw = r.unit === "normalized" ? r.width * cw : r.width;
+              const rh = r.unit === "normalized" ? r.height * ch : r.height;
+              return px >= rx && py >= ry && px <= rx + rw && py <= ry + rh;
+            });
+            if (!inRegion) {
+              return makeReceipt(
+                "failed",
+                "T1",
+                `目标点 (${Math.round(px)}, ${Math.round(py)}) 不在允许区域内`,
+                { errorCode: "OUT_OF_ALLOWED_REGION" },
+              );
+            }
+          }
           return makeReceipt(
             "completed",
             "T1",
@@ -4142,8 +4242,8 @@ export function createStandaloneMockResponder(
         };
         approvals = [req, ...approvals];
         return new Promise<GuiActionReceiptView>((resolve) => {
-          pendingGuiApprovals.set(approvalId, (approved) => {
-            if (approved) {
+          pendingGuiApprovals.set(approvalId, (outcome) => {
+            if (outcome === "approved") {
               resolve(
                 makeReceipt(
                   "completed",
@@ -4153,6 +4253,19 @@ export function createStandaloneMockResponder(
                     approvalId,
                     approvalStatus: "approved",
                     frameChanged: true,
+                  },
+                ),
+              );
+            } else if (outcome === "paused") {
+              resolve(
+                makeReceipt(
+                  "blocked_paused",
+                  tier,
+                  `等待审批期间触发急停，已中止：${action.kind}`,
+                  {
+                    approvalId,
+                    approvalStatus: "expired",
+                    errorCode: "PAUSED",
                   },
                 ),
               );
@@ -4316,6 +4429,11 @@ export function createStandaloneMockResponder(
           reason: typeof args["reason"] === "string" ? args["reason"] : "手动急停",
           stopped: 0,
         };
+        for (const [id, settle] of pendingGuiApprovals.entries()) {
+          pendingGuiApprovals.delete(id);
+          approvals = approvals.filter((item) => item.id !== id);
+          settle("paused");
+        }
         return executionControl;
       case "control.resume":
         executionControl = { paused: false };
@@ -4345,7 +4463,7 @@ export function createStandaloneMockResponder(
         const guiResolver = pendingGuiApprovals.get(id);
         if (guiResolver) {
           pendingGuiApprovals.delete(id);
-          guiResolver(approved);
+          guiResolver(approved ? "approved" : "rejected");
         }
 
         const followUp = {

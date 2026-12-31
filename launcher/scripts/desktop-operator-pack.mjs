@@ -69,9 +69,17 @@ export function stageDesktopOperatorTool({ toolDir, helperExe, outDir }) {
   if (!existsSync(entryPath)) {
     throw new Error(`desktop-operator 目录缺少 src/index.ts：${entryPath}`);
   }
+  if (!statSync(srcDir).isDirectory()) {
+    throw new Error(`desktop-operator src 路径不是目录：${srcDir}`);
+  }
   if (!existsSync(resolvedHelperExe)) {
     throw new Error(
       `desktop-operator 缺少原生辅助程序：${resolvedHelperExe}`,
+    );
+  }
+  if (!statSync(resolvedHelperExe).isFile()) {
+    throw new Error(
+      `desktop-operator 原生辅助程序路径不是普通文件：${resolvedHelperExe}`,
     );
   }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   Edit3,
@@ -35,6 +35,7 @@ import {
   formatGuiRegionsText,
   parseGuiPointInput,
   parseGuiRegionsInput,
+  parseStrictIntegerInput,
   validateGuiSettingsPatch,
 } from "@/lib/observer-helpers";
 import type {
@@ -139,6 +140,10 @@ export function GuiOperatorTab({
   const [maxConsecutiveFailures, setMaxConsecutiveFailures] = useState("3");
   const [maxTextLength, setMaxTextLength] = useState("500");
   const [approvalTimeoutMs, setApprovalTimeoutMs] = useState("120000");
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const settingsInitializedRef = useRef(false);
+  const receiptQuerySeqRef = useRef(0);
+  const approvalRefreshTimerRef = useRef<number | null>(null);
 
   // 只读扫描候选窗口
   const [scanProcessName, setScanProcessName] = useState("");
@@ -237,35 +242,49 @@ export function GuiOperatorTab({
     setMaxConsecutiveFailures(String(settings.maxConsecutiveFailures));
     setMaxTextLength(String(settings.maxTextLength));
     setApprovalTimeoutMs(String(settings.approvalTimeoutMs));
+    setSettingsDirty(false);
+    settingsInitializedRef.current = true;
   }, []);
 
-  const loadSnapshot = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [next, nextAudits] = await Promise.all([
-        actions.getGui(),
-        actions.listGuiAudits(50),
-      ]);
-      setSnapshot(next);
-      setAudits(nextAudits);
-      applySettings(next.settings);
-      setActionGrantId((prev) => {
-        if (prev && next.grants.some((g) => g.id === prev)) return prev;
-        return next.grants[0]?.id ?? "";
-      });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setLoading(false);
-    }
-  }, [actions, applySettings, setError]);
+  const loadSnapshot = useCallback(
+    async (options?: { readonly forceSettings?: boolean }) => {
+      setLoading(true);
+      try {
+        const [next, nextAudits] = await Promise.all([
+          actions.getGui(),
+          actions.listGuiAudits(50),
+        ]);
+        setSnapshot(next);
+        setAudits(nextAudits);
+        if (options?.forceSettings || !settingsInitializedRef.current) {
+          applySettings(next.settings);
+        }
+        setActionGrantId((prev) => {
+          if (prev && next.grants.some((g) => g.id === prev)) return prev;
+          return next.grants[0]?.id ?? "";
+        });
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [actions, applySettings, setError],
+  );
 
   useEffect(() => {
-    void loadSnapshot();
+    void loadSnapshot({ forceSettings: true });
+    return () => {
+      if (approvalRefreshTimerRef.current !== null) {
+        window.clearTimeout(approvalRefreshTimerRef.current);
+        approvalRefreshTimerRef.current = null;
+      }
+    };
   }, [loadSnapshot]);
 
   const queryReceipts = useCallback(
     async (grantId: string, status: string) => {
+      const seq = (receiptQuerySeqRef.current += 1);
       if (!grantId && !status) {
         setFilteredReceipts(null);
         return;
@@ -278,9 +297,13 @@ export function GuiOperatorTab({
             : {}),
           limit: 50,
         });
-        setFilteredReceipts(list);
+        if (receiptQuerySeqRef.current === seq) {
+          setFilteredReceipts([...list].reverse());
+        }
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause));
+        if (receiptQuerySeqRef.current === seq) {
+          setError(cause instanceof Error ? cause.message : String(cause));
+        }
       }
     },
     [actions, setError],
@@ -294,10 +317,10 @@ export function GuiOperatorTab({
     const patch: UpdateDesktopOperatorSettingsInputView = {
       enabled,
       captureFrameFingerprints,
-      maxActionsPerMinute: Number.parseInt(maxActionsPerMinute, 10),
-      maxConsecutiveFailures: Number.parseInt(maxConsecutiveFailures, 10),
-      maxTextLength: Number.parseInt(maxTextLength, 10),
-      approvalTimeoutMs: Number.parseInt(approvalTimeoutMs, 10),
+      maxActionsPerMinute: parseStrictIntegerInput(maxActionsPerMinute),
+      maxConsecutiveFailures: parseStrictIntegerInput(maxConsecutiveFailures),
+      maxTextLength: parseStrictIntegerInput(maxTextLength),
+      approvalTimeoutMs: parseStrictIntegerInput(approvalTimeoutMs),
     };
     const verdict = validateGuiSettingsPatch(patch);
     if (!verdict.ok) {
@@ -311,7 +334,7 @@ export function GuiOperatorTab({
     try {
       const saved = await actions.updateGuiSettings(patch);
       applySettings(saved);
-      await loadSnapshot();
+      await loadSnapshot({ forceSettings: true });
       setNotice("受控操作设置已保存。");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -598,8 +621,8 @@ export function GuiOperatorTab({
         setError(parsed.error);
         return;
       }
-      const deltaY = Number.parseInt(actionDeltaY, 10);
-      const deltaX = Number.parseInt(actionDeltaX, 10);
+      const deltaY = parseStrictIntegerInput(actionDeltaY);
+      const deltaX = parseStrictIntegerInput(actionDeltaX);
       if (!Number.isInteger(deltaY) || !Number.isInteger(deltaX)) {
         setError("滚动量 deltaY / deltaX 必须是整数。");
         return;
@@ -661,7 +684,11 @@ export function GuiOperatorTab({
       setActionPendingText(
         "已发起审批请求，请查看右上角「等待审批」卡片核对预览并批准或拒绝。",
       );
-      window.setTimeout(() => {
+      if (approvalRefreshTimerRef.current !== null) {
+        window.clearTimeout(approvalRefreshTimerRef.current);
+      }
+      approvalRefreshTimerRef.current = window.setTimeout(() => {
+        approvalRefreshTimerRef.current = null;
         void actions.refreshApprovals().catch(() => undefined);
       }, 250);
     }
@@ -683,6 +710,10 @@ export function GuiOperatorTab({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
+      if (approvalRefreshTimerRef.current !== null) {
+        window.clearTimeout(approvalRefreshTimerRef.current);
+        approvalRefreshTimerRef.current = null;
+      }
       setActionRunning(false);
       setActionPendingText(null);
     }
@@ -783,12 +814,16 @@ export function GuiOperatorTab({
       >
         <PanelHead
           title="全局门禁与限流熔断设置"
-          hint="默认关闭总开关；修改后立即落盘并生效"
+          hint={
+            settingsDirty
+              ? "有未保存修改；点刷新会恢复为已保存值"
+              : "默认关闭总开关；修改后立即落盘并生效"
+          }
           right={
             <button
               type="button"
               disabled={busy}
-              onClick={() => void loadSnapshot()}
+              onClick={() => void loadSnapshot({ forceSettings: true })}
               className="inline-flex h-7 items-center gap-1 rounded-lg border border-desk-line bg-desk-surface-2 px-2.5 text-[11.5px] text-desk-ink-2 hover:text-desk-ink disabled:opacity-50"
             >
               <RefreshCw className="h-3 w-3" />
@@ -802,7 +837,10 @@ export function GuiOperatorTab({
             <input
               type="checkbox"
               checked={enabled}
-              onChange={(e) => setEnabled(e.target.checked)}
+              onChange={(e) => {
+                setEnabled(e.target.checked);
+                setSettingsDirty(true);
+              }}
             />
             开启受控桌面操作总开关（关闭时拦截所有 T1–T3 写操作）
           </label>
@@ -810,7 +848,10 @@ export function GuiOperatorTab({
             <input
               type="checkbox"
               checked={captureFrameFingerprints}
-              onChange={(e) => setCaptureFrameFingerprints(e.target.checked)}
+              onChange={(e) => {
+                setCaptureFrameFingerprints(e.target.checked);
+                setSettingsDirty(true);
+              }}
             />
             记录操作前后帧指纹（仅哈希摘要，不长期保存原图）
           </label>
@@ -827,7 +868,10 @@ export function GuiOperatorTab({
               min={GUI_MAX_ACTIONS_PER_MINUTE_MIN}
               max={GUI_MAX_ACTIONS_PER_MINUTE_MAX}
               value={maxActionsPerMinute}
-              onChange={(e) => setMaxActionsPerMinute(e.target.value)}
+              onChange={(e) => {
+                setMaxActionsPerMinute(e.target.value);
+                setSettingsDirty(true);
+              }}
               className="h-8 w-full rounded-lg border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[12px] text-desk-ink outline-none focus:border-desk-teal"
             />
           </label>
@@ -841,7 +885,10 @@ export function GuiOperatorTab({
               min={GUI_MAX_CONSECUTIVE_FAILURES_MIN}
               max={GUI_MAX_CONSECUTIVE_FAILURES_MAX}
               value={maxConsecutiveFailures}
-              onChange={(e) => setMaxConsecutiveFailures(e.target.value)}
+              onChange={(e) => {
+                setMaxConsecutiveFailures(e.target.value);
+                setSettingsDirty(true);
+              }}
               className="h-8 w-full rounded-lg border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[12px] text-desk-ink outline-none focus:border-desk-teal"
             />
           </label>
@@ -855,7 +902,10 @@ export function GuiOperatorTab({
               min={GUI_MAX_TEXT_LENGTH_MIN}
               max={GUI_MAX_TEXT_LENGTH_MAX}
               value={maxTextLength}
-              onChange={(e) => setMaxTextLength(e.target.value)}
+              onChange={(e) => {
+                setMaxTextLength(e.target.value);
+                setSettingsDirty(true);
+              }}
               className="h-8 w-full rounded-lg border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[12px] text-desk-ink outline-none focus:border-desk-teal"
             />
           </label>
@@ -870,7 +920,10 @@ export function GuiOperatorTab({
               max={GUI_APPROVAL_TIMEOUT_MAX_MS}
               step={5000}
               value={approvalTimeoutMs}
-              onChange={(e) => setApprovalTimeoutMs(e.target.value)}
+              onChange={(e) => {
+                setApprovalTimeoutMs(e.target.value);
+                setSettingsDirty(true);
+              }}
               className="h-8 w-full rounded-lg border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[12px] text-desk-ink outline-none focus:border-desk-teal"
             />
           </label>
@@ -1201,7 +1254,12 @@ export function GuiOperatorTab({
 
                     <div className="flex flex-wrap items-center gap-1.5">
                       <input
-                        placeholder="检查点 x,y"
+                        placeholder={
+                          (grant.allowedRegions[0]?.unit ?? "normalized") ===
+                          "pixels"
+                            ? "像素 x,y"
+                            : "归一 x,y"
+                        }
                         value={preflightPointRaw[grant.id] ?? ""}
                         onChange={(e) =>
                           setPreflightPointRaw((prev) => ({
@@ -1389,7 +1447,7 @@ export function GuiOperatorTab({
                       <div className="space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[11px] text-desk-muted">
-                            允许区域（每行一个 x,y,width,height）
+                            允许区域（每行 x,y,width,height，支持 norm: / px: 前缀混合单位）
                           </span>
                           <select
                             value={editRegionUnit}
@@ -1823,7 +1881,7 @@ export function GuiOperatorTab({
         >
           <PanelHead
             title="不可变回执流水"
-            hint="按许可与状态筛选，记录审批单号、误差码与前后帧变化"
+            hint="按许可与状态筛选，记录审批单号、错误码与前后帧变化"
           />
           <div className="mt-3 flex flex-wrap gap-2">
             <select

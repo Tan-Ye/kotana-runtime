@@ -525,6 +525,75 @@ test("离线桩完整走通受控操作 9 个 gui.* 接口与 T2/T3 审批收件
   const audits = await store.listGuiAudits();
   assert.ok(audits.length >= 6);
 
+  // 回归：gui.settings.update 校验整数与上下界
+  await assert.rejects(store.updateGuiSettings({ maxActionsPerMinute: 0 }));
+  await assert.rejects(store.updateGuiSettings({ maxActionsPerMinute: 12.5 }));
+  await assert.rejects(store.updateGuiSettings({ approvalTimeoutMs: 1000 }));
+
+  // 回归：gui.grant.update 支持写入与清空 observerBindingId
+  const withObs = await store.updateGuiGrant(grant.id, {
+    observerBindingId: "bind-01",
+  });
+  assert.equal(withObs.observerBindingId, "bind-01");
+  const clearedObs = await store.updateGuiGrant(grant.id, {
+    observerBindingId: null,
+  });
+  assert.equal(clearedObs.observerBindingId, undefined);
+
+  // 回归：T1 区域外点击返回 OUT_OF_ALLOWED_REGION，hotkey 提交键与控制符抛错
+  const outClick = await store.executeGuiAction(
+    grant.id,
+    { kind: "click", point: { unit: "normalized", x: 0.05, y: 0.05 } },
+    true,
+  );
+  assert.equal(outClick.status, "failed");
+  assert.equal(outClick.errorCode, "OUT_OF_ALLOWED_REGION");
+  await assert.rejects(
+    store.executeGuiAction(grant.id, { kind: "hotkey", key: "enter" }),
+  );
+  await assert.rejects(
+    store.executeGuiAction(grant.id, { kind: "type_text", text: "a\nb" }),
+  );
+
+  // 回归：跨单位 preflight 真实换算（px 点位落在 normalized 区域外应报错）
+  const crossUnitPf = await store.preflightGuiGrant(grant.id, {
+    point: { unit: "pixels", x: 10, y: 10 },
+  });
+  assert.equal(crossUnitPf.inAllowedRegion, false);
+  assert.ok(crossUnitPf.blockers.includes("OUT_OF_ALLOWED_REGION"));
+
+  // 回归：等待 T2 审批期间触发急停应立即收敛为 blocked_paused 并清空待审批队列
+  const pausedActionPromise = store.executeGuiAction(grant.id, {
+    kind: "type_text",
+    text: "等待急停",
+  });
+  await store.pauseExecution("单测急停");
+  const pausedReceipt = await pausedActionPromise;
+  assert.equal(pausedReceipt.status, "blocked_paused");
+  await store.refreshApprovals();
+  assert.equal(
+    store
+      .getSnapshot()
+      .approvals.some((item) => item.toolName === "gui.type_text"),
+    false,
+  );
+  // 急停期间 preflight 与 addGrant 必须拒收
+  await assert.rejects(store.preflightGuiGrant(grant.id));
+  await assert.rejects(
+    store.addGuiGrant({
+      label: "急停期新增",
+      target: {
+        hwnd: winList.windows[1]!.hwnd,
+        pid: winList.windows[1]!.pid,
+        processStartTime: winList.windows[1]!.processStartTime,
+      },
+      allowedActions: ["click"],
+      allowedRegions: regions,
+      confirm: true,
+    }),
+  );
+  await store.resumeExecution();
+
   const removed = await store.removeGuiGrant(grant.id);
   assert.deepEqual(removed, { removed: true });
 });

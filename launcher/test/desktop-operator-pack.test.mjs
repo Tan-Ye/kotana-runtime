@@ -127,6 +127,16 @@ test("stageDesktopOperatorTool 缺少原生辅助程序或入口时明确报错"
       () =>
         stageDesktopOperatorTool({
           toolDir,
+          helperExe: toolDir,
+          outDir,
+        }),
+      /不是普通文件/,
+    );
+
+    assert.throws(
+      () =>
+        stageDesktopOperatorTool({
+          toolDir,
           helperExe: join(root, "missing.exe"),
           outDir: "",
         }),

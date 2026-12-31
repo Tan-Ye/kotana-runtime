@@ -1115,7 +1115,17 @@ export function validateGuiSettingsPatch(
   return { ok: true };
 }
 
-/** 校验并解析非空允许操作区域（多行或分号分隔的 `x,y,width,height`）。 */
+/** 严格解析整数字符串（拒绝小数、尾随字符与空串；非法返回 NaN）。 */
+export function parseStrictIntegerInput(raw: string): number {
+  const trimmed = raw.trim();
+  if (!/^-?\d+$/u.test(trimmed)) {
+    return Number.NaN;
+  }
+  const value = Number(trimmed);
+  return Number.isSafeInteger(value) ? value : Number.NaN;
+}
+
+/** 校验并解析非空允许操作区域（多行或分号分隔，支持可选 `norm:` / `px:` 单位前缀）。 */
 export function parseGuiRegionsInput(
   raw: string,
   unit: "normalized" | "pixels",
@@ -1134,7 +1144,15 @@ export function parseGuiRegionsInput(
   }
   const regions: GuiRegionRectView[] = [];
   for (const token of tokens) {
-    const parts = token.split(",").map((item) => item.trim());
+    let rowUnit: "normalized" | "pixels" = unit;
+    let body = token;
+    const prefixMatch = token.match(/^(norm|normalized|px|pixels)\s*:\s*(.+)$/iu);
+    if (prefixMatch) {
+      const tag = prefixMatch[1]!.toLowerCase();
+      rowUnit = tag === "px" || tag === "pixels" ? "pixels" : "normalized";
+      body = prefixMatch[2]!.trim();
+    }
+    const parts = body.split(",").map((item) => item.trim());
     if (parts.length !== 4 || parts.some((p) => p.length === 0)) {
       return {
         ok: false,
@@ -1146,7 +1164,7 @@ export function parseGuiRegionsInput(
       return { ok: false, error: `区域「${token}」包含无效数字。` };
     }
     const [x, y, width, height] = nums as [number, number, number, number];
-    if (unit === "normalized") {
+    if (rowUnit === "normalized") {
       if (
         x < 0 ||
         y < 0 ||
@@ -1212,11 +1230,17 @@ export function parseGuiPointInput(
   return { ok: true, point: { unit: "pixels", x, y } };
 }
 
-/** 将允许区域数组格式化为可编辑多行文本。 */
+/** 将允许区域数组格式化为可编辑多行文本；混合单位时自动附带 `norm:` / `px:` 前缀。 */
 export function formatGuiRegionsText(
   regions: readonly GuiRegionRectView[],
 ): string {
+  const units = new Set(regions.map((rect) => rect.unit));
+  const mixed = units.size > 1;
   return regions
-    .map((rect) => `${rect.x},${rect.y},${rect.width},${rect.height}`)
+    .map((rect) => {
+      const body = `${rect.x},${rect.y},${rect.width},${rect.height}`;
+      if (!mixed) return body;
+      return `${rect.unit === "pixels" ? "px" : "norm"}:${body}`;
+    })
     .join("\n");
 }
