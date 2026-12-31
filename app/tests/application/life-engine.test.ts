@@ -437,4 +437,101 @@ describe("LifeEngine 用户实时对话打断", () => {
     await engine.endUserInteraction({ succeeded: true });
     await engine.stop();
   });
+
+  it("tryDeliverAmbientNotice：急停、对话中、免打扰、外联门禁与用户专注均可拦截，条件满足时正常投递", async () => {
+    const delivered: string[] = [];
+    const deferredFocus: string[] = [];
+    let socialAllowed = true;
+    let userPresence: "focused" | "active" | "idle" | "unknown" = "active";
+    const sentRecords: string[] = [];
+
+    const rig = await createTestRig({
+      startTime: "2026-12-29T10:00:00+08:00",
+    });
+    const engine = new LifeEngineService({
+      lifeStore: rig.lifeStore,
+      homeSpace: rig.homeSpace,
+      cognitionGateway: rig.cognitionGateway,
+      experienceService: rig.experienceService,
+      memoryService: rig.memoryService,
+      individualReader: {
+        getSnapshot: async () =>
+          ({
+            state: {
+              identity: { individualId: "ind-test-001" },
+              personality: { current: {} },
+            },
+          }) as never,
+      },
+      executionControl: rig.executionControl,
+      proactiveDelivery: {
+        deliver: async (text) => {
+          delivered.push(text);
+          return { delivered: true, channel: "local" } as never;
+        },
+      },
+      socialOutreachGate: {
+        evaluateOwnerShare: async () =>
+          socialAllowed ? { allowed: true } : { allowed: false, reason: "已达今日上限" },
+        recordOwnerShareSent: async (_nowIso, summary) => {
+          sentRecords.push(summary);
+        },
+      },
+      environmentObserver: {
+        getDecisionHint: async () => ({
+          userPresence,
+          isUserMediaActive: false,
+          collectorAvailable: true,
+          suppressLightShareWhenOwnerFocused: true,
+        }),
+        onShareDeferredForFocus: (summary) => {
+          deferredFocus.push(summary);
+        },
+      },
+      now: rig.now,
+    });
+    await engine.start();
+
+    // 1. 急停态拦截
+    await engine.onRuntimePause("test");
+    expect((await engine.tryDeliverAmbientNotice({ text: "测试通知" })).delivered).toBe(false);
+    await engine.onRuntimeResume();
+
+    // 2. 对话中拦截
+    await engine.beginUserInteraction();
+    expect((await engine.tryDeliverAmbientNotice({ text: "测试通知" })).delivered).toBe(false);
+    await engine.endUserInteraction({ succeeded: true });
+
+    // 3. 免打扰时段拦截（默认 23:00-08:00）
+    expect(
+      (
+        await engine.tryDeliverAmbientNotice({
+          text: "深夜通知",
+          nowIso: "2026-12-29T23:30:00+08:00",
+        })
+      ).delivered,
+    ).toBe(false);
+
+    // 4. 外联门禁拦截
+    socialAllowed = false;
+    expect((await engine.tryDeliverAmbientNotice({ text: "超限通知" })).delivered).toBe(false);
+    socialAllowed = true;
+
+    // 5. 用户专注时暂缓并记录审计回调
+    userPresence = "focused";
+    expect((await engine.tryDeliverAmbientNotice({ text: "专注通知" })).delivered).toBe(false);
+    expect(deferredFocus).toHaveLength(1);
+    userPresence = "active";
+
+    // 6. 正常放行投递
+    const ok = await engine.tryDeliverAmbientNotice({
+      text: "绑定窗口有变化",
+      summary: "桌面变化",
+    });
+    expect(ok.delivered).toBe(true);
+    expect(delivered).toEqual(["绑定窗口有变化"]);
+    expect(sentRecords).toEqual(["桌面变化"]);
+
+    await engine.stop();
+  });
 });

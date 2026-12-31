@@ -20,6 +20,15 @@ export const DEFAULT_POLL_INTERVAL_MS = 10_000;
 export const MIN_POLL_INTERVAL_MS = 2_000;
 export const MAX_POLL_INTERVAL_MS = 3_600_000;
 
+/** 变化主动轻通知冷却时间范围（毫秒）。 */
+export const DEFAULT_NOTIFY_COOLDOWN_MS = 300_000;
+export const MIN_NOTIFY_COOLDOWN_MS = 30_000;
+export const MAX_NOTIFY_COOLDOWN_MS = 86_400_000;
+
+/** 不可信桌面窗口内容的围栏开始与结束标签。 */
+export const UNTRUSTED_DESKTOP_FENCE_OPEN = "<untrusted_desktop_content>";
+export const UNTRUSTED_DESKTOP_FENCE_CLOSE = "</untrusted_desktop_content>";
+
 /** 绑定窗口隐私级别：local_only 严禁任何云端外发。 */
 export type DesktopBindingPrivacy = "private" | "local_only";
 
@@ -109,6 +118,12 @@ export interface DesktopObserverSettings {
   readonly diffMinChangedPixelRatio: number;
   /** 判定变更的最小 dHash 汉明距离（0..64，默认 2）。 */
   readonly diffMinDHashDistance: number;
+  /** 是否将近期只读观察摘要注入主人主会话系统提示（默认 true；0 绑定时零输出）。 */
+  readonly injectToPrompt: boolean;
+  /** 后台轮询发现画面变化时是否投递轻通知（默认 false）。 */
+  readonly notifyOnChange: boolean;
+  /** 单绑定变化轻通知冷却时间（毫秒，30000..86400000，默认 300000）。 */
+  readonly notifyCooldownMs: number;
   readonly updatedAt: string;
 }
 
@@ -124,6 +139,9 @@ export interface UpdateDesktopObserverSettingsInput {
   readonly diffPixelDeltaThreshold?: number;
   readonly diffMinChangedPixelRatio?: number;
   readonly diffMinDHashDistance?: number;
+  readonly injectToPrompt?: boolean;
+  readonly notifyOnChange?: boolean;
+  readonly notifyCooldownMs?: number;
 }
 
 /** 视觉精读提取出的单条聊天消息。 */
@@ -199,7 +217,10 @@ export type DesktopAuditKind =
   | "vision.budget_blocked"
   | "vision.truncated"
   | "vision.completed"
-  | "uia.inspected";
+  | "uia.inspected"
+  | "notify.delivered"
+  | "notify.deferred"
+  | "experience.recorded";
 
 /** 不可变审计记录。 */
 export interface DesktopAuditRecord {
@@ -211,7 +232,7 @@ export interface DesktopAuditRecord {
   readonly createdAt: string;
 }
 
-/** 创建默认安全的宿主桌面感知设置（默认关闭视觉外发与自动轮询）。 */
+/** 创建默认安全的宿主桌面感知设置（默认关闭视觉外发、自动轮询与变化轻通知）。 */
 export function createDefaultDesktopObserverSettings(
   nowIso: string,
 ): DesktopObserverSettings {
@@ -227,7 +248,98 @@ export function createDefaultDesktopObserverSettings(
     diffPixelDeltaThreshold: 12,
     diffMinChangedPixelRatio: 0.002,
     diffMinDHashDistance: 2,
+    injectToPrompt: true,
+    notifyOnChange: false,
+    notifyCooldownMs: DEFAULT_NOTIFY_COOLDOWN_MS,
     updatedAt: nowIso,
+  };
+}
+
+/** 向后兼容规范化已持久化的设置（旧版 settings.json 缺失新字段时补齐安全默认值）。 */
+export function normalizeDesktopObserverSettings(
+  raw: Partial<DesktopObserverSettings> & {
+    readonly schemaVersion: typeof DESKTOP_OBSERVER_SCHEMA_VERSION;
+    readonly visionOutboundEnabled: boolean;
+  },
+  nowIso: string,
+): DesktopObserverSettings {
+  const defaults = createDefaultDesktopObserverSettings(raw.updatedAt ?? nowIso);
+  return {
+    schemaVersion: DESKTOP_OBSERVER_SCHEMA_VERSION,
+    visionOutboundEnabled: raw.visionOutboundEnabled,
+    ocrPreScreenEnabled:
+      typeof raw.ocrPreScreenEnabled === "boolean"
+        ? raw.ocrPreScreenEnabled
+        : defaults.ocrPreScreenEnabled,
+    ocrLanguage:
+      typeof raw.ocrLanguage === "string" && raw.ocrLanguage.trim().length > 0
+        ? raw.ocrLanguage.trim()
+        : defaults.ocrLanguage,
+    ocrScaleFactor:
+      typeof raw.ocrScaleFactor === "number" &&
+      Number.isFinite(raw.ocrScaleFactor) &&
+      raw.ocrScaleFactor >= 1 &&
+      raw.ocrScaleFactor <= 4
+        ? raw.ocrScaleFactor
+        : defaults.ocrScaleFactor,
+    visionMaxTokens:
+      typeof raw.visionMaxTokens === "number" &&
+      Number.isInteger(raw.visionMaxTokens) &&
+      raw.visionMaxTokens >= MIN_VISION_MAX_TOKENS &&
+      raw.visionMaxTokens <= MAX_VISION_MAX_TOKENS
+        ? raw.visionMaxTokens
+        : defaults.visionMaxTokens,
+    pollingEnabled:
+      typeof raw.pollingEnabled === "boolean"
+        ? raw.pollingEnabled
+        : defaults.pollingEnabled,
+    pollIntervalMs:
+      typeof raw.pollIntervalMs === "number" &&
+      Number.isInteger(raw.pollIntervalMs) &&
+      raw.pollIntervalMs >= MIN_POLL_INTERVAL_MS &&
+      raw.pollIntervalMs <= MAX_POLL_INTERVAL_MS
+        ? raw.pollIntervalMs
+        : defaults.pollIntervalMs,
+    diffPixelDeltaThreshold:
+      typeof raw.diffPixelDeltaThreshold === "number" &&
+      Number.isInteger(raw.diffPixelDeltaThreshold) &&
+      raw.diffPixelDeltaThreshold >= 0 &&
+      raw.diffPixelDeltaThreshold <= 255
+        ? raw.diffPixelDeltaThreshold
+        : defaults.diffPixelDeltaThreshold,
+    diffMinChangedPixelRatio:
+      typeof raw.diffMinChangedPixelRatio === "number" &&
+      Number.isFinite(raw.diffMinChangedPixelRatio) &&
+      raw.diffMinChangedPixelRatio >= 0 &&
+      raw.diffMinChangedPixelRatio <= 1
+        ? raw.diffMinChangedPixelRatio
+        : defaults.diffMinChangedPixelRatio,
+    diffMinDHashDistance:
+      typeof raw.diffMinDHashDistance === "number" &&
+      Number.isInteger(raw.diffMinDHashDistance) &&
+      raw.diffMinDHashDistance >= 0 &&
+      raw.diffMinDHashDistance <= 64
+        ? raw.diffMinDHashDistance
+        : defaults.diffMinDHashDistance,
+    injectToPrompt:
+      typeof raw.injectToPrompt === "boolean"
+        ? raw.injectToPrompt
+        : defaults.injectToPrompt,
+    notifyOnChange:
+      typeof raw.notifyOnChange === "boolean"
+        ? raw.notifyOnChange
+        : defaults.notifyOnChange,
+    notifyCooldownMs:
+      typeof raw.notifyCooldownMs === "number" &&
+      Number.isInteger(raw.notifyCooldownMs) &&
+      raw.notifyCooldownMs >= MIN_NOTIFY_COOLDOWN_MS &&
+      raw.notifyCooldownMs <= MAX_NOTIFY_COOLDOWN_MS
+        ? raw.notifyCooldownMs
+        : defaults.notifyCooldownMs,
+    updatedAt:
+      typeof raw.updatedAt === "string" && raw.updatedAt.trim().length > 0
+        ? raw.updatedAt
+        : nowIso,
   };
 }
 
@@ -249,6 +361,14 @@ export function mergeDesktopObserverSettings(
     patch.pollingEnabled === undefined
       ? current.pollingEnabled
       : assertBoolean(patch.pollingEnabled, "pollingEnabled");
+  const injectToPrompt =
+    patch.injectToPrompt === undefined
+      ? current.injectToPrompt
+      : assertBoolean(patch.injectToPrompt, "injectToPrompt");
+  const notifyOnChange =
+    patch.notifyOnChange === undefined
+      ? current.notifyOnChange
+      : assertBoolean(patch.notifyOnChange, "notifyOnChange");
 
   let ocrLanguage = current.ocrLanguage;
   if (patch.ocrLanguage !== undefined) {
@@ -341,6 +461,21 @@ export function mergeDesktopObserverSettings(
     diffMinDHashDistance = patch.diffMinDHashDistance;
   }
 
+  let notifyCooldownMs = current.notifyCooldownMs;
+  if (patch.notifyCooldownMs !== undefined) {
+    if (
+      typeof patch.notifyCooldownMs !== "number" ||
+      !Number.isInteger(patch.notifyCooldownMs) ||
+      patch.notifyCooldownMs < MIN_NOTIFY_COOLDOWN_MS ||
+      patch.notifyCooldownMs > MAX_NOTIFY_COOLDOWN_MS
+    ) {
+      throw new Error(
+        `notifyCooldownMs 必须是 ${MIN_NOTIFY_COOLDOWN_MS}..${MAX_NOTIFY_COOLDOWN_MS} 之间的整数`,
+      );
+    }
+    notifyCooldownMs = patch.notifyCooldownMs;
+  }
+
   return {
     schemaVersion: DESKTOP_OBSERVER_SCHEMA_VERSION,
     visionOutboundEnabled,
@@ -353,6 +488,9 @@ export function mergeDesktopObserverSettings(
     diffPixelDeltaThreshold,
     diffMinChangedPixelRatio,
     diffMinDHashDistance,
+    injectToPrompt,
+    notifyOnChange,
+    notifyCooldownMs,
     updatedAt: nowIso,
   };
 }
@@ -509,4 +647,82 @@ function assertBoolean(value: unknown, field: string): boolean {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Unicode 双向覆盖符及 C0/C1 控制字符（保留 \n、\r、\t）。 */
+const DESKTOP_CONTROL_AND_BIDI_PATTERN =
+  // eslint-disable-next-line no-control-regex
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200E\u200F\u202A-\u202E\u2066-\u2069\u061C]/gu;
+
+/** 围栏标签匹配（大小写不敏感，防止不可信文本提前闭合围栏）。 */
+const DESKTOP_FENCE_TAG_PATTERN = /<\/?\s*untrusted_desktop_content\s*>/giu;
+
+/** 清洗不可信桌面窗口文本：去除控制/BiDi 符、转义围栏标签并按字符上限截断。 */
+export function sanitizeUntrustedDesktopText(
+  text: string,
+  maxChars: number,
+): string {
+  const safeMax = Math.max(0, Math.floor(maxChars));
+  if (safeMax === 0) return "";
+  const cleaned = text
+    .replace(DESKTOP_CONTROL_AND_BIDI_PATTERN, "")
+    .replace(DESKTOP_FENCE_TAG_PATTERN, (match) =>
+      match.replace("<", "＜").replace(">", "＞"),
+    )
+    .trim();
+  if (cleaned.length <= safeMax) return cleaned;
+  return `${cleaned.slice(0, Math.max(1, safeMax - 1))}…`;
+}
+
+/** 写操作或派活指令词（命中时绝不走只读桌面观察分流）。 */
+const DESKTOP_WRITE_OR_DISPATCH_PATTERN =
+  /(?:发消息|回复|发送|点击|输入|改代码|写文件|保存|删除|打开|关闭|启动)/u;
+
+/** 只读观察意图词。 */
+const DESKTOP_INSPECTION_INTENT_PATTERN =
+  /(?:看看|看下|看一下|查下|查一下|有没有新消息|有消息吗|什么消息|显示什么|画面|最新消息|有没有人发|谁发了|聊了什么|说了什么|什么内容|更新了吗|有没有变化|帮我看)/u;
+
+/** 显式指代绑定窗口的词。 */
+const DESKTOP_EXPLICIT_BINDING_REF_PATTERN =
+  /(?:绑定窗口|桌面绑定|桌面感知|桌面窗口|测试小号|专用小号|小号窗口)/u;
+
+/** 单轮按需桌面观察最多触发的绑定数。 */
+const MAX_MATCHED_DESKTOP_BINDINGS = 2;
+
+/**
+ * 判断用户输入是否在请求按需只读查看已绑定的桌面窗口。
+ *
+ * - 仅匹配 `enabled && health !== "binding_mismatch"` 的活跃绑定；
+ * - 写操作/派活词硬排除，避免误吞发消息、点击或文件操作；
+ * - 优先精确匹配绑定标签（长度 ≥ 2），否则仅在显式指代绑定窗口时返回活跃绑定。
+ */
+export function matchDesktopInspectionBindings(
+  userText: string,
+  bindings: readonly DesktopBinding[],
+): readonly DesktopBinding[] {
+  const text = userText.trim();
+  if (!text) return [];
+
+  const active = bindings.filter(
+    (item) => item.enabled && item.health !== "binding_mismatch",
+  );
+  if (active.length === 0) return [];
+
+  if (DESKTOP_WRITE_OR_DISPATCH_PATTERN.test(text)) return [];
+  if (!DESKTOP_INSPECTION_INTENT_PATTERN.test(text)) return [];
+
+  const lower = text.toLowerCase();
+  const byLabel = active.filter((item) => {
+    const label = item.label.trim().toLowerCase();
+    return label.length >= 2 && lower.includes(label);
+  });
+  if (byLabel.length > 0) {
+    return byLabel.slice(0, MAX_MATCHED_DESKTOP_BINDINGS);
+  }
+
+  if (DESKTOP_EXPLICIT_BINDING_REF_PATTERN.test(text)) {
+    return active.slice(0, MAX_MATCHED_DESKTOP_BINDINGS);
+  }
+
+  return [];
 }

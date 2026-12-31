@@ -32,6 +32,7 @@ import {
 } from "../domain/experience.js";
 import type { RuntimeState } from "../domain/runtime-state.js";
 import type {
+  DesktopObservationPromptContext,
   EnvironmentPromptContext,
   LifePromptContext,
   PromptAssembler,
@@ -119,6 +120,10 @@ export interface RuntimeServiceOptions {
   /** 可选：自身联网、感官与行动能力自知钩子（绝不向外部联系人泄露）。 */
   readonly selfCapabilityObserver?: {
     readonly getPromptContext: () => Promise<SelfCapabilityPromptContext | undefined>;
+  };
+  /** 可选：只读桌面感知汇总上下文钩子（绝不向外部联系人泄露）。 */
+  readonly desktopObserver?: {
+    readonly getPromptContext: () => Promise<DesktopObservationPromptContext | undefined>;
   };
   /** 可选：日常对话主动查资料钩子（绝不向外部联系人调用或注入）。 */
   readonly webResearchObserver?: {
@@ -925,6 +930,11 @@ export class RuntimeService {
       : await this.options.selfCapabilityObserver
           ?.getPromptContext()
           .catch(() => undefined);
+    const desktopObservation = isExternalContact
+      ? undefined
+      : await this.options.desktopObserver
+          ?.getPromptContext()
+          .catch(() => undefined);
     const outboundLiveObservations = isExternalContact
       ? undefined
       : liveObservations?.filter((item) => item.trim().length > 0);
@@ -960,6 +970,7 @@ export class RuntimeService {
         ...(lifeContext === undefined ? {} : { lifeContext }),
         ...(relationship === undefined ? {} : { relationship }),
         ...(selfCapabilities === undefined ? {} : { selfCapabilities }),
+        ...(desktopObservation === undefined ? {} : { desktopObservation }),
         ...(outboundLiveObservations && outboundLiveObservations.length > 0
           ? { liveObservations: outboundLiveObservations }
           : {}),

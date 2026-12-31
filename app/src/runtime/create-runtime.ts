@@ -774,12 +774,14 @@ export function createRuntime(
   });
 
   let multimodalServiceRef: MultimodalBodyService | undefined;
+  let desktopObserverServiceRef: DesktopObserverService | undefined;
   const companion = assembleCompanionSystem({
     dataDir: config.dataDir,
     writeQueues,
     provider,
     providerConfig,
     getMultimodalService: () => multimodalServiceRef,
+    getDesktopObserverService: () => desktopObserverServiceRef,
     cognitionGateway,
     executionControlService,
     expressionRouter,
@@ -857,8 +859,12 @@ export function createRuntime(
       cacheDir: toolPaths.desktopObserverCacheDir,
       cognitionGateway,
       executionControl: executionControlService,
+      experienceService: memory.experienceService,
+      onAmbientNotice: (notice) =>
+        companion.lifeEngine.tryDeliverAmbientNotice(notice),
       ...(now ? { now } : {}),
     });
+  desktopObserverServiceRef = desktopObserverService;
 
   // 急停与恢复联动桌面感知轮询（默认 pollingEnabled=false，恢复时不会凭空启动定时器）
   executionControlService.registerStopHandler(async () => {
@@ -1211,6 +1217,7 @@ function assembleCompanionSystem(input: {
   readonly provider: Provider;
   readonly providerConfig: ProviderConfig;
   readonly getMultimodalService: () => MultimodalBodyService | undefined;
+  readonly getDesktopObserverService: () => DesktopObserverService | undefined;
   readonly cognitionGateway: CognitionGateway;
   readonly executionControlService: ExecutionControlService;
   readonly expressionRouter: ExpressionRouterService;
@@ -1232,6 +1239,7 @@ function assembleCompanionSystem(input: {
     provider,
     providerConfig,
     getMultimodalService,
+    getDesktopObserverService,
     cognitionGateway,
     executionControlService,
     expressionRouter,
@@ -1484,12 +1492,18 @@ function assembleCompanionSystem(input: {
     environmentObserver: {
       getPromptContext: () => environmentService.getPromptContext(),
     },
+    desktopObserver: {
+      getPromptContext: async () =>
+        getDesktopObserverService()?.getPromptContext(),
+    },
     selfCapabilityObserver: {
       getPromptContext: async () => {
         const body = getMultimodalService();
-        const [bodySettings, webStatus] = await Promise.all([
+        const desktop = getDesktopObserverService();
+        const [bodySettings, webStatus, desktopSnap] = await Promise.all([
           body ? body.getSettings().catch(() => undefined) : Promise.resolve(undefined),
           webExplorerService.getStatus().catch(() => undefined),
+          desktop ? desktop.getSnapshot().catch(() => undefined) : Promise.resolve(undefined),
         ]);
         const rootCount = bodySettings?.authorizedRoots.length ?? 0;
         const controlledBodySummary = bodySettings
@@ -1498,6 +1512,14 @@ function assembleCompanionSystem(input: {
             : "默认关闭（可通过 /body 开启并开放目录）"
           : "未初始化";
         const searchReady = webStatus?.searchConfigured === true;
+        const activeBindings =
+          desktopSnap?.bindings.filter(
+            (b) => b.enabled && b.health !== "binding_mismatch",
+          ) ?? [];
+        const desktopSenseLine =
+          activeBindings.length > 0
+            ? `按强绑定只读观察已授权桌面窗口（当前绑定：${activeBindings.map((b) => b.label).join("、")}；云端视觉精读${desktopSnap?.settings.visionOutboundEnabled ? "已开启" : "未开启"}）`
+            : "支持显式强绑定后的只读桌面窗口观察（当前尚未绑定任何窗口，可通过 /desktop 或观测中心绑定）";
         return {
           platform: process.platform === "win32" ? "Windows" : process.platform,
           onlineModelActive: providerConfig.provider !== "fake",
@@ -1509,13 +1531,14 @@ function assembleCompanionSystem(input: {
             ...(searchReady ? ["联网关键词搜索实时公开信息"] : []),
             `读写个人空间（${path.join(dataDir, "home")}）`,
             "本地图片/音频解析与视觉理解",
+            desktopSenseLine,
             "通过已扫码绑定的 QQ 官方机器人（QQBot）私聊通道（主界面设置中心或 /qq 绑定，绑定的是机器人及允许私聊的白名单，而非接管个人 QQ 号）及 /relations 与已登记联系人以自身 AI 身份交流",
           ],
           missingCapabilities: [
             ...(searchReady
               ? []
               : ["联网关键词搜索（当前尚未配置搜索源，可直接读取用户提供的网页链接）"]),
-            "实时读取桌面屏幕画面、模拟鼠标键盘点击输入，以及登录或接管普通个人 QQ/微信桌面客户端（当前不支持操控客户端窗口登录、主动加好友或读取个人客户端聊天）",
+            "全屏盲抓未授权桌面窗口、模拟鼠标键盘点击输入，以及自动还原/激活窗口或接管未授权的个人 QQ/微信桌面客户端",
           ],
         };
       },

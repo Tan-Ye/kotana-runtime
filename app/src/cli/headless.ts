@@ -113,6 +113,7 @@ export async function runHeadless(
   try {
     await runtime.individualService.onRuntimeStart();
     await runtime.lifeEngine.start();
+    await runtime.desktopObserverService.startPolling().catch(() => undefined);
   } catch (error) {
     log("error", `个体核心或生活引擎初始化失败：${formatError(error)}`);
     await instanceLock.release().catch(() => undefined);
@@ -760,6 +761,7 @@ export async function runHeadless(
     await runtime.approvalService.dispose().catch(() => undefined);
     // 采集器生命周期收口：默认 detached 为空操作，仅 managed 且由本宿主拉起时优雅退出。
     await runtime.activityCollector.dispose?.().catch(() => undefined);
+    runtime.desktopObserverService.stopPolling();
     await runtime.lifeEngine.stop().catch(() => undefined);
     await runtime.individualService.onRuntimeStop().catch(() => undefined);
     await instanceLock.release();

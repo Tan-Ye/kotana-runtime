@@ -2582,6 +2582,9 @@ export interface DesktopObserverSettingsView {
   readonly diffPixelDeltaThreshold: number;
   readonly diffMinChangedPixelRatio: number;
   readonly diffMinDHashDistance: number;
+  readonly injectToPrompt: boolean;
+  readonly notifyOnChange: boolean;
+  readonly notifyCooldownMs: number;
   readonly updatedAt: string;
 }
 
@@ -2596,6 +2599,9 @@ export interface UpdateDesktopObserverSettingsInputView {
   readonly diffPixelDeltaThreshold?: number;
   readonly diffMinChangedPixelRatio?: number;
   readonly diffMinDHashDistance?: number;
+  readonly injectToPrompt?: boolean;
+  readonly notifyOnChange?: boolean;
+  readonly notifyCooldownMs?: number;
 }
 
 export interface DesktopVisionMessageView {
@@ -2675,6 +2681,7 @@ export interface DesktopObserverCountersView {
   readonly blockedByBudget: number;
   readonly blockedByPrivacy: number;
   readonly mismatchDisarmed: number;
+  readonly notificationsDelivered: number;
 }
 
 export interface DesktopObserverSnapshotView {

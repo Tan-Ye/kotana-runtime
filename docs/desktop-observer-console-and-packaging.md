@@ -60,6 +60,27 @@ node launcher/scripts/release-preflight.mjs
 
 ---
 
+## 业务接入（会话上下文、经历沉淀、LifeEngine 轻通知与按需对话感知）
+
+在模块 1–3 与实机只读验收通过后，只读桌面感知已通过四条安全边界接入 Kotana 主业务闭环：
+
+1. **外部联系人硬隔离**：`person-chat:<personId>` 会话绝不触发按需观测，绝不注入任何桌面绑定或画面摘要。
+2. **`local_only` 零外发**：仅本地保留的绑定在系统提示、轻通知与外部模型/向量接口中严格脱敏，仅输出存在本地绑定或有画面更新。
+3. **间接 Prompt Injection 防护**：所有来自桌面窗口的第三方文本经 `sanitizeUntrustedDesktopText` 清洗控制符/双向控制符并包入 `<untrusted_desktop_content>...</untrusted_desktop_content>` 围栏；预算截断仅作用于围栏内部。
+4. **主客体隔离与诚实边界**：观察结果沉淀到 `ExperienceService` 时强制标为 `subjectType: "environment"` 与 `evidenceIds: ["desktop:<observationId>"]`（绝不混入 `self`），按帧 SHA-256 去重；无变化/最小化/失配/未开启视觉精读均如实汇报。
+
+新增配置项（兼容旧版 `settings.json` 自动补默认值）：
+- `injectToPrompt`（默认 `true`，0 绑定时零输出）：将近 24 小时有效摘要注入主人主会话上下文。
+- `notifyOnChange`（默认 `false`）：后台轮询发现画面变化时经 `LifeEngineService.tryDeliverAmbientNotice`（急停 / 对话中 / 免打扰时段 / 人际外联门禁 / 用户专注）投递轻通知。
+- `notifyCooldownMs`（默认 `300_000`，范围 `[30_000, 86_400_000]`）：单绑定轻通知冷却时间。
+
+CLI 与主界面入口：
+- 主人会话中自然询问已绑定窗口（如“看看小号窗口有没有新消息”）时按需触发只读观察并注入 `liveObservations`（命中写操作词如发消息/点击/改代码时绝不拦截）。
+- `/desktop settings` 新增 `--inject-prompt`、`--notify`、`--notify-cooldown`、`--polling`、`--poll-interval`；`main.ts` / `headless.ts` 在启动/退出时对称联动 `startPolling()` / `stopPolling()`（默认关闭轮询）。
+- Web 观测中心「桌面感知」页签同步支持配置上述 3 项设置。
+
+---
+
 ## 后续阶段安全前置边界（未在本阶段实现）
 
 若后续进入「受控 GUI 操作（如模拟点击/键入发送）」阶段，须先在设计上硬性锁死：

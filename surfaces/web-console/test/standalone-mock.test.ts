@@ -363,4 +363,19 @@ test("离线桩支持桌面感知 10 个 desktop.* 接口并遵循 confirm/priva
 
   const removed = await store.removeDesktopBinding(binding.id);
   assert.deepEqual(removed, { removed: true });
+
+  // 验证新增业务接入字段的持久化更新与默认值
+  const snap = await store.getDesktop();
+  assert.equal(snap.settings.injectToPrompt, true);
+  assert.equal(snap.settings.notifyOnChange, false);
+  assert.equal(snap.settings.notifyCooldownMs, 300_000);
+  assert.equal(snap.counters.notificationsDelivered, 0);
+  const patched = await store.updateDesktopSettings({
+    injectToPrompt: false,
+    notifyOnChange: true,
+    notifyCooldownMs: 60_000,
+  });
+  assert.equal(patched.injectToPrompt, false);
+  assert.equal(patched.notifyOnChange, true);
+  assert.equal(patched.notifyCooldownMs, 60_000);
 });

@@ -20,7 +20,9 @@ import {
   buildDesktopVisionPrompt,
   createDefaultDesktopObserverSettings,
   mergeDesktopObserverSettings,
+  normalizeDesktopObserverSettings,
   parseDesktopVisionAnalysis,
+  sanitizeUntrustedDesktopText,
   type DesktopAuditKind,
   type DesktopAuditRecord,
   type DesktopBinding,
@@ -34,6 +36,11 @@ import {
   type DesktopReadingMode,
   type UpdateDesktopObserverSettingsInput,
 } from "../domain/desktop-observer.js";
+import type { ExperienceService } from "./experience-service.js";
+import type {
+  DesktopBindingPromptItem,
+  DesktopObservationPromptContext,
+} from "./prompt-assembler.js";
 import { ExecutionPausedError } from "../domain/execution-control.js";
 import { createDomainId } from "../domain/identity.js";
 import { createMessage } from "../domain/message.js";
@@ -69,6 +76,14 @@ export interface DesktopObserverServiceOptions {
     ExecutionControl,
     "isPaused" | "registerRun"
   >;
+  /** 可选：将高价值桌面观察结果沉淀为 environment 主体经历（严格不混入 self）。 */
+  readonly experienceService?: Pick<ExperienceService, "recordExperience">;
+  /** 可选：后台轮询发现变化时的统一门禁轻通知投递回调（如 LifeEngineService.tryDeliverAmbientNotice）。 */
+  readonly onAmbientNotice?: (input: {
+    readonly text: string;
+    readonly summary: string;
+    readonly nowIso: string;
+  }) => Promise<{ readonly delivered: boolean; readonly reason?: string }>;
   readonly now?: () => string;
 }
 
@@ -83,6 +98,7 @@ export interface DesktopObserverCounters {
   readonly blockedByBudget: number;
   readonly blockedByPrivacy: number;
   readonly mismatchDisarmed: number;
+  readonly notificationsDelivered: number;
 }
 
 export interface DesktopObserverSnapshot {
@@ -136,6 +152,9 @@ export interface PollDesktopBindingsResult {
 const PAUSED_MESSAGE =
   "已急停：已停止桌面感知与视觉精读，请先恢复执行。";
 
+/** 供系统提示装配使用的默认近期桌面观察窗口（24 小时）。 */
+const DEFAULT_PROMPT_CONTEXT_MAX_AGE_MS = 24 * 3_600_000;
+
 export class DesktopObserverService {
   private readonly port: DesktopObserverPort;
   private readonly store: DesktopObserverStore;
@@ -147,6 +166,12 @@ export class DesktopObserverService {
   private readonly executionControl:
     | Pick<ExecutionControl, "isPaused" | "registerRun">
     | undefined;
+  private readonly experienceService:
+    | Pick<ExperienceService, "recordExperience">
+    | undefined;
+  private readonly onAmbientNotice:
+    | DesktopObserverServiceOptions["onAmbientNotice"]
+    | undefined;
   private readonly now: () => string;
 
   private pollingTimer: ReturnType<typeof setInterval> | undefined;
@@ -154,6 +179,13 @@ export class DesktopObserverService {
   private pollInFlight = false;
   /** 按 bindingId 串行化观测与解绑，避免并发覆盖缓存帧或重复调用 vision。 */
   private readonly bindingLocks = new Map<string, Promise<void>>();
+  /** 已沉淀为经历的最近帧 SHA-256（按 bindingId 去重）。 */
+  private readonly lastExperiencedFrameByBinding = new Map<string, string>();
+  /** 已投递轻通知的最近帧 SHA-256 与时间戳（按 bindingId 冷却去重）。 */
+  private readonly lastNotifiedByBinding = new Map<
+    string,
+    { readonly frameSha256: string; readonly atMs: number }
+  >();
 
   private readonly counters = {
     captures: 0,
@@ -166,6 +198,7 @@ export class DesktopObserverService {
     blockedByBudget: 0,
     blockedByPrivacy: 0,
     mismatchDisarmed: 0,
+    notificationsDelivered: 0,
   };
 
   constructor(options: DesktopObserverServiceOptions) {
@@ -180,6 +213,8 @@ export class DesktopObserverService {
     this.cacheDir = path.resolve(trimmedCache);
     this.cognitionGateway = options.cognitionGateway;
     this.executionControl = options.executionControl;
+    this.experienceService = options.experienceService;
+    this.onAmbientNotice = options.onAmbientNotice;
     this.now = options.now ?? (() => new Date().toISOString());
   }
 
@@ -205,10 +240,134 @@ export class DesktopObserverService {
 
   async getSettings(): Promise<DesktopObserverSettings> {
     const stored = await this.store.loadSettings();
-    if (stored !== null) return stored;
+    if (stored !== null) {
+      return normalizeDesktopObserverSettings(stored, this.now());
+    }
     const defaults = createDefaultDesktopObserverSettings(this.now());
     await this.store.saveSettings(defaults);
     return defaults;
+  }
+
+  /** 生成供 PromptAssembler 注入的只读桌面感知汇总上下文（local_only 严禁填充正文）。 */
+  async getPromptContext(options?: {
+    readonly maxAgeMs?: number;
+  }): Promise<DesktopObservationPromptContext | undefined> {
+    const [settings, bindings] = await Promise.all([
+      this.getSettings(),
+      this.store.listBindings(),
+    ]);
+    if (!settings.injectToPrompt || bindings.length === 0) {
+      return undefined;
+    }
+
+    const nowIso = this.now();
+    const nowMs = Date.parse(nowIso);
+    const maxAgeMs =
+      options?.maxAgeMs !== undefined && Number.isFinite(options.maxAgeMs) && options.maxAgeMs > 0
+        ? options.maxAgeMs
+        : DEFAULT_PROMPT_CONTEXT_MAX_AGE_MS;
+    const cutoffMs = Number.isFinite(nowMs) ? nowMs - maxAgeMs : 0;
+
+    const observations = await this.store.listObservations({ limit: 60 });
+    const latestByBinding = new Map<string, DesktopObservationRecord>();
+    for (let i = observations.length - 1; i >= 0; i -= 1) {
+      const rec = observations[i]!;
+      if (latestByBinding.has(rec.bindingId)) continue;
+      const ts = Date.parse(rec.capturedAt);
+      if (Number.isFinite(ts) && ts < cutoffMs) continue;
+      const isVision =
+        rec.status === "observed" && rec.visionAnalysis !== undefined;
+      const isOcrPreview =
+        (rec.status === "vision_disabled" ||
+          rec.status === "budget_blocked" ||
+          rec.status === "vision_truncated") &&
+        Boolean(rec.ocrNormalizedText?.trim());
+      if (isVision || isOcrPreview) {
+        latestByBinding.set(rec.bindingId, rec);
+      }
+    }
+
+    const items: DesktopBindingPromptItem[] = bindings.map((binding) => {
+      if (binding.privacy === "local_only") {
+        return {
+          bindingId: binding.id,
+          label: binding.label,
+          processName: binding.processNameSnapshot,
+          health: binding.health,
+          readingMode: binding.readingMode,
+          ...(binding.lastObservedAt === undefined
+            ? {}
+            : { lastObservedAt: binding.lastObservedAt }),
+          localOnlyRedacted: true,
+        };
+      }
+
+      const rec = latestByBinding.get(binding.id);
+      if (rec === undefined) {
+        return {
+          bindingId: binding.id,
+          label: binding.label,
+          processName: binding.processNameSnapshot,
+          health: binding.health,
+          readingMode: binding.readingMode,
+          ...(binding.lastObservedAt === undefined
+            ? {}
+            : { lastObservedAt: binding.lastObservedAt }),
+        };
+      }
+
+      if (rec.status === "observed" && rec.visionAnalysis !== undefined) {
+        const analysis = rec.visionAnalysis;
+        const recentMessages = analysis.messages.slice(-5).map((msg) => ({
+          sender: msg.sender,
+          side: msg.side,
+          text: msg.text,
+          ...(msg.timeHint === undefined ? {} : { timeHint: msg.timeHint }),
+        }));
+        return {
+          bindingId: binding.id,
+          label: binding.label,
+          processName: binding.processNameSnapshot,
+          health: binding.health,
+          readingMode: binding.readingMode,
+          ...(binding.lastObservedAt === undefined
+            ? {}
+            : { lastObservedAt: binding.lastObservedAt }),
+          recentObservation: {
+            source: "vision",
+            observedAt: rec.capturedAt,
+            summary: analysis.summary,
+            ...(analysis.activePeer === undefined
+              ? {}
+              : { activePeer: analysis.activePeer }),
+            ...(recentMessages.length === 0 ? {} : { messages: recentMessages }),
+          },
+        };
+      }
+
+      return {
+        bindingId: binding.id,
+        label: binding.label,
+        processName: binding.processNameSnapshot,
+        health: binding.health,
+        readingMode: binding.readingMode,
+        ...(binding.lastObservedAt === undefined
+          ? {}
+          : { lastObservedAt: binding.lastObservedAt }),
+        recentObservation: {
+          source: "ocr_preview",
+          observedAt: rec.capturedAt,
+          summary: sanitizeUntrustedDesktopText(rec.ocrNormalizedText ?? "", 300),
+        },
+      };
+    });
+
+    return {
+      generatedAt: nowIso,
+      visionOutboundEnabled: settings.visionOutboundEnabled,
+      pollingEnabled: settings.pollingEnabled,
+      bindings: items,
+    };
   }
 
   async updateSettings(
@@ -388,6 +547,8 @@ export class DesktopObserverService {
         recursive: true,
         force: true,
       }).catch(() => undefined);
+      this.lastExperiencedFrameByBinding.delete(bindingId);
+      this.lastNotifiedByBinding.delete(bindingId);
       await this.appendAudit(
         "binding.removed",
         `移除桌面绑定：${target.label}`,
@@ -597,7 +758,7 @@ export class DesktopObserverService {
           `拦截 local_only 桌面绑定外发：${binding.label}`,
           binding.id,
         );
-        return this.recordObservation({
+        const rec = await this.recordObservation({
           binding,
           status: "local_only_skipped",
           changed: true,
@@ -614,6 +775,13 @@ export class DesktopObserverService {
           capturedAt: nowIso,
           startedMs,
         });
+        await this.runPostObservationHooks({
+          binding,
+          record: rec,
+          settings,
+          initiator,
+        });
+        return rec;
       }
 
       if (!settings.visionOutboundEnabled || !binding.visionEnabled) {
@@ -632,7 +800,7 @@ export class DesktopObserverService {
           `视觉外发开关关闭，跳过云端精读：${binding.label}`,
           binding.id,
         );
-        return this.recordObservation({
+        const rec = await this.recordObservation({
           binding,
           status: "vision_disabled",
           changed: true,
@@ -651,6 +819,13 @@ export class DesktopObserverService {
           capturedAt: nowIso,
           startedMs,
         });
+        await this.runPostObservationHooks({
+          binding,
+          record: rec,
+          settings,
+          initiator,
+        });
+        return rec;
       }
 
       // 6. CognitionGateway 预算水位预检（拒绝时不覆盖 previous.png，保留变化待恢复再读）
@@ -819,7 +994,7 @@ export class DesktopObserverService {
         `完成桌面视觉精读：${binding.label}（${analysis.summary.slice(0, 80)}）`,
         binding.id,
       );
-      return this.recordObservation({
+      const rec = await this.recordObservation({
         binding,
         status: "observed",
         changed: true,
@@ -836,6 +1011,13 @@ export class DesktopObserverService {
         capturedAt: nowIso,
         startedMs,
       });
+      await this.runPostObservationHooks({
+        binding,
+        record: rec,
+        settings,
+        initiator,
+      });
+      return rec;
     });
   }
 
@@ -1164,6 +1346,163 @@ export class DesktopObserverService {
     };
     await this.store.appendObservation(record);
     return record;
+  }
+
+  private async runPostObservationHooks(input: {
+    readonly binding: DesktopBinding;
+    readonly record: DesktopObservationRecord;
+    readonly settings: DesktopObserverSettings;
+    readonly initiator: "user" | "autonomous";
+  }): Promise<void> {
+    await this.maybeRecordExperience(input.binding, input.record).catch(
+      () => undefined,
+    );
+    await this.maybeDeliverChangeNotice(
+      input.binding,
+      input.record,
+      input.settings,
+      input.initiator,
+    ).catch(() => undefined);
+  }
+
+  /** 将高价值观察结果沉淀为 `subjectType: "environment"` 经历（严禁混入 `self`）。 */
+  private async maybeRecordExperience(
+    binding: DesktopBinding,
+    record: DesktopObservationRecord,
+  ): Promise<void> {
+    if (this.experienceService === undefined || !record.changed) {
+      return;
+    }
+
+    const isParsedVision =
+      record.status === "observed" && record.visionAnalysis?.parsed === true;
+    const isLocalOcr =
+      record.status === "local_only_skipped" &&
+      Boolean(record.ocrNormalizedText?.trim());
+    if (!isParsedVision && !isLocalOcr) {
+      return;
+    }
+
+    const frameSha = record.frameSha256;
+    if (
+      frameSha !== undefined &&
+      this.lastExperiencedFrameByBinding.get(binding.id) === frameSha
+    ) {
+      return;
+    }
+
+    const content = isParsedVision
+      ? `桌面窗口「${binding.label}」观察到更新：${sanitizeUntrustedDesktopText(record.visionAnalysis!.summary, 200)}`
+      : `仅本地桌面窗口「${binding.label}」本地 OCR 粗筛更新：${sanitizeUntrustedDesktopText(record.ocrNormalizedText ?? "", 180)}`;
+
+    await this.experienceService.recordExperience({
+      type: "event",
+      content,
+      subjectType: "environment",
+      subjectId: `desktop:${binding.id}`,
+      source: "observed",
+      evidenceIds: [`desktop:${record.id}`],
+      privacy: binding.privacy,
+      verification: isParsedVision ? "confirmed" : "unverified",
+      topicKey: `desktop:binding:${binding.id}`,
+      tags: ["desktop-observer", binding.readingMode],
+      occurredAt: record.capturedAt,
+    });
+
+    if (frameSha !== undefined) {
+      this.lastExperiencedFrameByBinding.set(binding.id, frameSha);
+    }
+    await this.appendAudit(
+      "experience.recorded",
+      `已沉淀桌面观察经历（subject=environment, privacy=${binding.privacy}）：${binding.label}`,
+      binding.id,
+    );
+  }
+
+  /** 后台轮询发现画面变化时，经冷却去重与统一门禁投递轻通知（local_only 严禁泄露正文）。 */
+  private async maybeDeliverChangeNotice(
+    binding: DesktopBinding,
+    record: DesktopObservationRecord,
+    settings: DesktopObserverSettings,
+    initiator: "user" | "autonomous",
+  ): Promise<void> {
+    if (
+      initiator !== "autonomous" ||
+      !settings.notifyOnChange ||
+      this.onAmbientNotice === undefined ||
+      !record.changed
+    ) {
+      return;
+    }
+
+    if (
+      record.status !== "observed" &&
+      record.status !== "vision_disabled" &&
+      record.status !== "local_only_skipped"
+    ) {
+      return;
+    }
+
+    const frameSha = record.frameSha256 ?? record.id;
+    const nowMs = Date.parse(record.capturedAt);
+    const prev = this.lastNotifiedByBinding.get(binding.id);
+    if (prev !== undefined) {
+      if (prev.frameSha256 === frameSha) {
+        return;
+      }
+      if (
+        Number.isFinite(nowMs) &&
+        nowMs - prev.atMs < settings.notifyCooldownMs
+      ) {
+        await this.appendAudit(
+          "notify.deferred",
+          `桌面变化轻通知处于冷却期，已跳过：${binding.label}`,
+          binding.id,
+        );
+        return;
+      }
+    }
+
+    let text: string;
+    let summary: string;
+    if (binding.privacy === "local_only" || record.status === "local_only_skipped") {
+      summary = `本地绑定窗口「${binding.label}」有画面更新`;
+      text = `桌面感知提示：仅本地保留窗口「${binding.label}」检测到画面更新（正文已本地隔离未外发）。`;
+    } else if (record.status === "observed" && record.visionAnalysis) {
+      const safeSummary = sanitizeUntrustedDesktopText(
+        record.visionAnalysis.summary,
+        100,
+      );
+      summary = `绑定窗口「${binding.label}」画面更新`;
+      text = `桌面感知提示：绑定窗口「${binding.label}」有新变化。${safeSummary}`;
+    } else {
+      summary = `绑定窗口「${binding.label}」画面变化`;
+      text = `桌面感知提示：绑定窗口「${binding.label}」检测到画面变化（当前未开启云端视觉精读）。`;
+    }
+
+    const outcome = await this.onAmbientNotice({
+      text,
+      summary,
+      nowIso: record.capturedAt,
+    });
+    if (outcome.delivered) {
+      this.counters.notificationsDelivered += 1;
+      this.lastNotifiedByBinding.set(binding.id, {
+        frameSha256: frameSha,
+        atMs: Number.isFinite(nowMs) ? nowMs : Date.now(),
+      });
+      await this.appendAudit(
+        "notify.delivered",
+        `已投递桌面变化轻通知：${binding.label}`,
+        binding.id,
+      );
+    } else {
+      await this.appendAudit(
+        "notify.deferred",
+        `桌面变化轻通知被门禁暂缓（${outcome.reason ?? "未知原因"}）：${binding.label}`,
+        binding.id,
+      );
+    }
   }
 
   private async appendAudit(

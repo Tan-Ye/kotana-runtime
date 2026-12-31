@@ -633,4 +633,148 @@ describe("DesktopObserverService", () => {
     expect(blocked.usedCloudApi).toBe(false);
     expect(blocked.diagnostic).toContain("并发预留超限");
   });
+
+  it("业务接入：getPromptContext 24h/local_only 隔离、经历沉淀去重与主动轻通知冷却", async () => {
+    const dataDir = await makeTempDir();
+    const store = new FileDesktopObserverStore({ dataDir });
+    let clockMs = Date.parse("2026-12-31T10:00:00.000Z");
+    const now = () => new Date(clockMs).toISOString();
+    let frameCounter = 0;
+    const harness = createHarness({
+      captureImpl: async (target, opts) => {
+        frameCounter += 1;
+        if (opts?.outputPath) {
+          await writeFile(opts.outputPath, Buffer.from(`frame-${frameCounter}`));
+        }
+        return {
+          schemaVersion: 1 as const,
+          target,
+          windowSize: { width: 840, height: 560 },
+          coordinateSpace: "window",
+          appliedCrop: { x: 0, y: 0, width: 840, height: 560 },
+          imageSize: { width: 840, height: 560 },
+          dpi: 96,
+          scaleFactor: 1,
+          outputPath: opts?.outputPath ?? null,
+          byteLength: 16,
+          fingerprint: {
+            sha256: `sha-${frameCounter}`,
+            dHash: `0123456789abcde${frameCounter % 10}`,
+            meanLuma: 190,
+            lumaStdDev: 32,
+            isLikelyBlank: false,
+          },
+          capturedAt: now(),
+          durationMs: 10,
+        };
+      },
+      ocrImpl: async () => ({
+        schemaVersion: 1 as const,
+        engine: "winrt-ocr",
+        language: "zh-Hans-CN",
+        scaleFactor: 2,
+        imageSize: { width: 840, height: 560 },
+        text: "绝密本地正文",
+        normalizedText: "绝密本地正文",
+        textSha256: `ocr-${frameCounter}`,
+        lines: [],
+        durationMs: 20,
+      }),
+    });
+
+    const recordedExperiences: Array<Record<string, unknown>> = [];
+    const notices: Array<{ text: string; summary: string; nowIso: string }> = [];
+    const service = new DesktopObserverService({
+      port: harness.port,
+      store,
+      cacheDir: path.join(dataDir, "cache", "desktop-observer"),
+      cognitionGateway: harness.cognitionGateway,
+      executionControl: harness.executionControl,
+      experienceService: {
+        recordExperience: async (input) => {
+          recordedExperiences.push(input as unknown as Record<string, unknown>);
+          return {
+            writeResult: { action: "created", memory: {} as never },
+            experience: {} as never,
+            guardReasons: [],
+          };
+        },
+      },
+      onAmbientNotice: async (input) => {
+        notices.push(input);
+        return { delivered: true };
+      },
+      now,
+    });
+
+    // 1. 0 绑定返回 undefined
+    expect(await service.getPromptContext()).toBeUndefined();
+
+    // 2. 新增一个 private 绑定和一个 local_only 绑定
+    const priv = await service.bindWindow({
+      label: "测试小号",
+      target: TARGET,
+      privacy: "private",
+      confirm: true,
+    });
+    const localOnly = await service.bindWindow({
+      label: "本地私密",
+      target: { hwnd: "0x002B0C3D", pid: 3048, processStartTime: "134000000000000002" },
+      privacy: "local_only",
+      confirm: true,
+    });
+
+    await service.updateSettings({
+      visionOutboundEnabled: true,
+      notifyOnChange: false,
+      notifyCooldownMs: 60_000,
+    });
+
+    // 默认 notifyOnChange=false 不发通知，但沉淀 environment 经历
+    await service.observeBinding(priv.id, { initiator: "autonomous" });
+    await service.observeBinding(localOnly.id, { initiator: "autonomous" });
+    expect(notices).toHaveLength(0);
+    expect(recordedExperiences).toHaveLength(2);
+    expect(recordedExperiences[0]?.["subjectType"]).toBe("environment");
+    expect(recordedExperiences[0]?.["privacy"]).toBe("private");
+    expect(recordedExperiences[1]?.["subjectType"]).toBe("environment");
+    expect(recordedExperiences[1]?.["privacy"]).toBe("local_only");
+    expect(recordedExperiences[1]?.["verification"]).toBe("unverified");
+
+    // 3. getPromptContext：local_only 严禁包含 OCR 正文，injectToPrompt=false 返回 undefined
+    const ctx = await service.getPromptContext();
+    expect(ctx?.bindings).toHaveLength(2);
+    const localItem = ctx?.bindings.find((b) => b.bindingId === localOnly.id);
+    expect(localItem?.localOnlyRedacted).toBe(true);
+    expect(localItem?.recentObservation).toBeUndefined();
+    expect(JSON.stringify(ctx)).not.toContain("绝密本地正文");
+
+    await service.updateSettings({ injectToPrompt: false });
+    expect(await service.getPromptContext()).toBeUndefined();
+    await service.updateSettings({ injectToPrompt: true });
+
+    // 4. 开启 notifyOnChange：首次发通知（local_only 文案不含绝密正文），冷却期内抑制
+    await service.updateSettings({ notifyOnChange: true });
+    await service.observeBinding(priv.id, { initiator: "autonomous" });
+    await service.observeBinding(localOnly.id, { initiator: "autonomous" });
+    expect(notices).toHaveLength(2);
+    expect(notices[1]?.text).not.toContain("绝密本地正文");
+    expect((await service.getSnapshot()).counters.notificationsDelivered).toBe(2);
+
+    // 冷却期内再次变化被跳过
+    clockMs += 10_000;
+    await service.observeBinding(priv.id, { initiator: "autonomous" });
+    expect(notices).toHaveLength(2);
+
+    // 超过冷却期后恢复投递
+    clockMs += 60_000;
+    await service.observeBinding(priv.id, { initiator: "autonomous" });
+    expect(notices).toHaveLength(3);
+
+    // 超过 24 小时后不再返回过期 recentObservation
+    clockMs += 25 * 3_600_000;
+    const staleCtx = await service.getPromptContext();
+    const stalePriv = staleCtx?.bindings.find((b) => b.bindingId === priv.id);
+    expect(stalePriv?.recentObservation).toBeUndefined();
+  });
 });

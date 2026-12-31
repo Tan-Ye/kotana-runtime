@@ -20,6 +20,8 @@ import {
 import { formatShortDateTime } from "@/lib/format";
 import {
   DESKTOP_BINDING_HEALTH_LABELS,
+  DESKTOP_NOTIFY_COOLDOWN_MAX_MS,
+  DESKTOP_NOTIFY_COOLDOWN_MIN_MS,
   DESKTOP_OBSERVATION_STATUS_LABELS,
   DESKTOP_POLL_INTERVAL_MAX_MS,
   DESKTOP_POLL_INTERVAL_MIN_MS,
@@ -124,6 +126,9 @@ export function DesktopObserverTab({
   const [visionMaxTokens, setVisionMaxTokens] = useState("4096");
   const [pollingEnabled, setPollingEnabled] = useState(false);
   const [pollIntervalMs, setPollIntervalMs] = useState("10000");
+  const [injectToPrompt, setInjectToPrompt] = useState(true);
+  const [notifyOnChange, setNotifyOnChange] = useState(false);
+  const [notifyCooldownMs, setNotifyCooldownMs] = useState("300000");
 
   // 只读候选窗口扫描
   const [scanProcessName, setScanProcessName] = useState("");
@@ -159,6 +164,9 @@ export function DesktopObserverTab({
     setVisionMaxTokens(String(settings.visionMaxTokens));
     setPollingEnabled(settings.pollingEnabled);
     setPollIntervalMs(String(settings.pollIntervalMs));
+    setInjectToPrompt(settings.injectToPrompt);
+    setNotifyOnChange(settings.notifyOnChange);
+    setNotifyCooldownMs(String(settings.notifyCooldownMs));
   }, []);
 
   const loadSnapshot = useCallback(async () => {
@@ -187,6 +195,9 @@ export function DesktopObserverTab({
       visionMaxTokens: Number.parseInt(visionMaxTokens, 10),
       pollingEnabled,
       pollIntervalMs: Number.parseInt(pollIntervalMs, 10),
+      injectToPrompt,
+      notifyOnChange,
+      notifyCooldownMs: Number.parseInt(notifyCooldownMs, 10),
     };
     const verdict = validateDesktopSettingsPatch(patch);
     if (!verdict.ok) {
@@ -499,9 +510,25 @@ export function DesktopObserverTab({
             />
             启用后台自动轮询（受急停控制）
           </label>
+          <label className="flex items-center gap-2 rounded-xl border border-desk-line bg-desk-surface-2 px-3 py-2 text-[12px] text-desk-ink">
+            <input
+              type="checkbox"
+              checked={injectToPrompt}
+              onChange={(e) => setInjectToPrompt(e.target.checked)}
+            />
+            注入主会话上下文
+          </label>
+          <label className="flex items-center gap-2 rounded-xl border border-desk-line bg-desk-surface-2 px-3 py-2 text-[12px] text-desk-ink">
+            <input
+              type="checkbox"
+              checked={notifyOnChange}
+              onChange={(e) => setNotifyOnChange(e.target.checked)}
+            />
+            变化主动轻通知（经门禁）
+          </label>
         </div>
 
-        <div className="mt-3 grid gap-3 md:grid-cols-4">
+        <div className="mt-3 grid gap-3 md:grid-cols-5">
           <label className="block space-y-1">
             <span className="text-[11px] text-desk-muted">OCR 语言标签</span>
             <input
@@ -549,6 +576,21 @@ export function DesktopObserverTab({
               step={1000}
               value={pollIntervalMs}
               onChange={(e) => setPollIntervalMs(e.target.value)}
+              className="h-8 w-full rounded-lg border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[12px] text-desk-ink outline-none focus:border-desk-teal"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-[11px] text-desk-muted">
+              通知冷却 ms（{DESKTOP_NOTIFY_COOLDOWN_MIN_MS}..
+              {DESKTOP_NOTIFY_COOLDOWN_MAX_MS}）
+            </span>
+            <input
+              type="number"
+              min={DESKTOP_NOTIFY_COOLDOWN_MIN_MS}
+              max={DESKTOP_NOTIFY_COOLDOWN_MAX_MS}
+              step={1000}
+              value={notifyCooldownMs}
+              onChange={(e) => setNotifyCooldownMs(e.target.value)}
               className="h-8 w-full rounded-lg border border-desk-line bg-desk-surface-2 px-2.5 font-mono text-[12px] text-desk-ink outline-none focus:border-desk-teal"
             />
           </label>

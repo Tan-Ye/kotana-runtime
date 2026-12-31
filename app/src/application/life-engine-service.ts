@@ -23,6 +23,7 @@ import {
   createInitialLifeState,
   evolveLifeState,
   formatLocalDayKey,
+  isInDndWindow,
   mergeLifeSettings,
   recordLightShareSent,
   transitionAttention,
@@ -943,6 +944,90 @@ export class LifeEngineService {
       this.restartTimers();
     }
     return updated;
+  }
+
+  /**
+   * 统一门禁下的环境/感知类主动轻通知投递（如桌面绑定窗口变化通知）。
+   *
+   * 依次校验：急停、用户实时对话、投递通道、免打扰时段、人际外联门禁、用户专注免打扰。
+   * 任何异常均捕获返回 `{ delivered: false, reason }`，绝不影响调用方主流程。
+   */
+  async tryDeliverAmbientNotice(input: {
+    readonly text: string;
+    readonly summary?: string;
+    readonly nowIso?: string;
+  }): Promise<{ readonly delivered: boolean; readonly reason?: string }> {
+    const text = input.text.trim();
+    if (!text) {
+      return { delivered: false, reason: "通知正文为空" };
+    }
+    if (this.paused || (this.executionControl?.isPaused() ?? false)) {
+      return { delivered: false, reason: "系统处于急停暂停状态" };
+    }
+    if (this.inUserConversation) {
+      return { delivered: false, reason: "正在响应用户实时对话" };
+    }
+    if (this.proactiveDelivery === undefined) {
+      return { delivered: false, reason: "未配置主动投递渠道" };
+    }
+
+    const nowIso = input.nowIso ?? this.now();
+    const nowMs = Date.parse(nowIso);
+    if (!Number.isFinite(nowMs)) {
+      return { delivered: false, reason: "通知时间戳无效" };
+    }
+
+    const settings = await this.runSerialized(async () => {
+      await this.ensureInitializedLocked();
+      return this.cachedSettings;
+    }).catch(() => this.cachedSettings);
+
+    const localHour = new Date(nowMs).getHours();
+    if (isInDndWindow(localHour, settings.dndStartHour, settings.dndEndHour)) {
+      return { delivered: false, reason: "当前处于免打扰时段" };
+    }
+
+    if (this.socialOutreachGate !== undefined) {
+      const socialCheck = await this.socialOutreachGate
+        .evaluateOwnerShare(nowIso)
+        .catch(() => ({ allowed: true } as { readonly allowed: boolean; readonly reason?: string }));
+      if (!socialCheck.allowed) {
+        return {
+          delivered: false,
+          reason: socialCheck.reason ?? "人际外联门禁已暂缓",
+        };
+      }
+    }
+
+    const environmentHint = await this.environmentObserver
+      ?.getDecisionHint()
+      .catch(() => undefined);
+    if (
+      environmentHint?.suppressLightShareWhenOwnerFocused === true &&
+      environmentHint.userPresence === "focused"
+    ) {
+      const summary = input.summary ?? text.slice(0, 60);
+      await Promise.resolve(
+        this.environmentObserver?.onShareDeferredForFocus?.(
+          `检测到用户专注中，已暂缓主动轻通知：${summary}`,
+        ),
+      ).catch((error: unknown) => this.onError(error));
+      return { delivered: false, reason: "用户当前处于专注状态" };
+    }
+
+    try {
+      await this.proactiveDelivery.deliver(text);
+      await this.socialOutreachGate
+        ?.recordOwnerShareSent(nowIso, input.summary ?? text.slice(0, 80))
+        .catch((error: unknown) => this.onError(error));
+      return { delivered: true };
+    } catch (error) {
+      this.onError(error);
+      return {
+        delivered: false,
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   /** 生成供 PromptAssembler 注入的只读近期真实生活上下文。 */

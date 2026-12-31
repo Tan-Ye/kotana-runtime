@@ -1498,6 +1498,9 @@ export function createStandaloneMockResponder(
     diffPixelDeltaThreshold: 12,
     diffMinChangedPixelRatio: 0.002,
     diffMinDHashDistance: 2,
+    injectToPrompt: true,
+    notifyOnChange: false,
+    notifyCooldownMs: 300_000,
     updatedAt: iso(-600_000),
   };
   const mockDesktopWindows = [
@@ -1584,6 +1587,7 @@ export function createStandaloneMockResponder(
     blockedByBudget: 0,
     blockedByPrivacy: 0,
     mismatchDisarmed: 0,
+    notificationsDelivered: 0,
   };
 
   let mockMultimodalSettings: {
@@ -3354,6 +3358,15 @@ export function createStandaloneMockResponder(
             : {}),
           ...(typeof args["pollIntervalMs"] === "number"
             ? { pollIntervalMs: args["pollIntervalMs"] }
+            : {}),
+          ...(typeof args["injectToPrompt"] === "boolean"
+            ? { injectToPrompt: args["injectToPrompt"] }
+            : {}),
+          ...(typeof args["notifyOnChange"] === "boolean"
+            ? { notifyOnChange: args["notifyOnChange"] }
+            : {}),
+          ...(typeof args["notifyCooldownMs"] === "number"
+            ? { notifyCooldownMs: args["notifyCooldownMs"] }
             : {}),
           updatedAt: iso(),
         };

@@ -234,3 +234,24 @@ test("app.tsx 遵守 Hooks 调用顺序且观测页签路由覆盖 multimodal", 
     );
   }
 });
+
+import { validateDesktopSettingsPatch } from "../web/src/lib/observer-helpers.ts";
+
+test("validateDesktopSettingsPatch 校验 notifyCooldownMs 范围", () => {
+  assert.equal(
+    validateDesktopSettingsPatch({ notifyCooldownMs: 30_000 }).ok,
+    true,
+  );
+  assert.equal(
+    validateDesktopSettingsPatch({ notifyCooldownMs: 86_400_000 }).ok,
+    true,
+  );
+  assert.equal(
+    validateDesktopSettingsPatch({ notifyCooldownMs: 10_000 }).ok,
+    false,
+  );
+  assert.equal(
+    validateDesktopSettingsPatch({ notifyCooldownMs: 90_000_000 }).ok,
+    false,
+  );
+});

@@ -883,6 +883,8 @@ export const DESKTOP_VISION_MAX_TOKENS_MIN = 2048;
 export const DESKTOP_VISION_MAX_TOKENS_MAX = 8192;
 export const DESKTOP_POLL_INTERVAL_MIN_MS = 2000;
 export const DESKTOP_POLL_INTERVAL_MAX_MS = 3_600_000;
+export const DESKTOP_NOTIFY_COOLDOWN_MIN_MS = 30_000;
+export const DESKTOP_NOTIFY_COOLDOWN_MAX_MS = 86_400_000;
 
 /** 校验可选归一化裁剪矩形输入（形如 "0.33,0,0.67,1"）。 */
 export function parseNormalizedCropInput(
@@ -959,6 +961,17 @@ export function validateDesktopSettingsPatch(
     return {
       ok: false,
       error: `轮询间隔必须是 ${DESKTOP_POLL_INTERVAL_MIN_MS}..${DESKTOP_POLL_INTERVAL_MAX_MS} 毫秒之间的整数。`,
+    };
+  }
+  if (
+    patch.notifyCooldownMs !== undefined &&
+    (!Number.isInteger(patch.notifyCooldownMs) ||
+      patch.notifyCooldownMs < DESKTOP_NOTIFY_COOLDOWN_MIN_MS ||
+      patch.notifyCooldownMs > DESKTOP_NOTIFY_COOLDOWN_MAX_MS)
+  ) {
+    return {
+      ok: false,
+      error: `通知冷却时间必须是 ${DESKTOP_NOTIFY_COOLDOWN_MIN_MS}..${DESKTOP_NOTIFY_COOLDOWN_MAX_MS} 毫秒之间的整数。`,
     };
   }
   return { ok: true };

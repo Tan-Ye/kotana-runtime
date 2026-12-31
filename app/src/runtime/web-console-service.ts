@@ -1046,6 +1046,15 @@ export function createWebConsoleService(
           ...(typeof object.diffMinDHashDistance === "number"
             ? { diffMinDHashDistance: object.diffMinDHashDistance }
             : {}),
+          ...(typeof object.injectToPrompt === "boolean"
+            ? { injectToPrompt: object.injectToPrompt }
+            : {}),
+          ...(typeof object.notifyOnChange === "boolean"
+            ? { notifyOnChange: object.notifyOnChange }
+            : {}),
+          ...(typeof object.notifyCooldownMs === "number"
+            ? { notifyCooldownMs: object.notifyCooldownMs }
+            : {}),
         };
         return runtime.desktopObserverService.updateSettings(patch);
       }

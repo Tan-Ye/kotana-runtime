@@ -1116,4 +1116,50 @@ describe("RuntimeService", () => {
       expect(runLogger.events.at(-1)?.eventType).toBe("run.failed");
     }
   });
+
+  it("桌面感知上下文仅注入主人会话，外部联系人会话硬屏蔽", async () => {
+    const assembler = new RecordingAssembler();
+    const getDesktopPrompt = vi.fn(async () => ({
+      generatedAt: "2026-12-31T10:00:00.000Z",
+      visionOutboundEnabled: false,
+      pollingEnabled: false,
+      bindings: [
+        {
+          bindingId: "bind-1",
+          label: "测试小号",
+          processName: "QQ.exe",
+          health: "active" as const,
+          readingMode: "chat_transcript" as const,
+        },
+      ],
+    }));
+
+    const service = new RuntimeService({
+      sessionStore: new InMemorySessionStore(),
+      provider: new FakeProvider({
+        responses: [
+          { content: "好的。", toolCalls: [], finishReason: "stop" },
+          { content: "收到。", toolCalls: [], finishReason: "stop" },
+        ],
+      }),
+      promptAssembler: assembler,
+      desktopObserver: { getPromptContext: getDesktopPrompt },
+      relationshipObserver: {
+        isExternalContact: async (personId) => personId === "p-ext",
+      },
+      now: () => "2026-12-31T10:00:00.000Z",
+    });
+
+    await service.run({ content: "在吗", origin: "cli" });
+    expect((assembler.inputs[0] as { desktopObservation?: { bindings: unknown[] } }).desktopObservation?.bindings).toHaveLength(1);
+    expect(getDesktopPrompt).toHaveBeenCalledTimes(1);
+
+    await service.run({
+      content: "你好",
+      origin: "qq",
+      personId: "p-ext",
+    });
+    expect((assembler.inputs[1] as { desktopObservation?: unknown }).desktopObservation).toBeUndefined();
+    expect(getDesktopPrompt).toHaveBeenCalledTimes(1);
+  });
 });
