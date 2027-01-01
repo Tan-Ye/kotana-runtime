@@ -151,6 +151,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     await runtime.individualService.onRuntimeStart();
     await runtime.lifeEngine.start();
     await runtime.desktopObserverService.startPolling().catch(() => undefined);
+    await runtime.qqWindowBridgeService.startPolling().catch(() => undefined);
   } catch (error) {
     await instanceLock.release().catch(() => undefined);
     throw error;
@@ -457,6 +458,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     // 退出前收敛所有等待中的审批，避免调用方永久挂起。
     await runtime.approvalService.dispose().catch(() => undefined);
     runtime.desktopObserverService.stopPolling();
+    runtime.qqWindowBridgeService.stopPolling();
     await runtime.lifeEngine.stop().catch(() => undefined);
     await runtime.individualService.onRuntimeStop().catch(() => undefined);
 

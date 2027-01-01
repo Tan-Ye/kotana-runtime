@@ -9,7 +9,7 @@
 use std::ffi::c_void;
 use std::path::Path;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use windows::core::PWSTR;
@@ -32,7 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::protocol::{
-    error_codes, FocusPolicy, HelperError, PixelRect, WindowSnapshot, WindowState, WindowTarget,
+    error_codes, FocusPolicy, HelperError, PixelRect, RestoreForegroundOutput, WindowSnapshot,
+    WindowState, WindowTarget, SCHEMA_VERSION,
 };
 
 /// 经强绑定校验后的窗口句柄及快照。
@@ -470,16 +471,26 @@ pub fn is_foreground_window(hwnd: HWND) -> bool {
     unsafe { GetForegroundWindow() == hwnd }
 }
 
-/// 确保目标窗口拥有前台焦点。
+/// 读取当前系统前台窗口句柄（十六进制）；为空则返回 None。
+pub fn get_foreground_hwnd_hex() -> Option<String> {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.0.is_null() {
+        None
+    } else {
+        Some(format_hwnd(fg.0 as usize as u64))
+    }
+}
+
+/// 确保目标窗口拥有前台焦点，并在临时置前成功时返回置前前的原前台句柄。
 /// - RequireForeground：非前台直接返回 WINDOW_NOT_FOREGROUND，绝不抢焦点；
 /// - AllowActivate：仅对已通过状态检查（非最小化/非隐藏/非遮罩）的窗口调用 SetForegroundWindow，
 ///   并轮询复检最多 10 次 × 15ms；仍失败则返回 ACTIVATION_FAILED。
 pub fn ensure_foreground(
     hwnd: HWND,
     policy: FocusPolicy,
-) -> Result<bool, HelperError> {
+) -> Result<(bool, Option<String>), HelperError> {
     if is_foreground_window(hwnd) {
-        return Ok(false);
+        return Ok((false, None));
     }
 
     match policy {
@@ -489,22 +500,71 @@ pub fn ensure_foreground(
             json!({ "hwnd": format_hwnd(hwnd.0 as usize as u64) }),
         )),
         FocusPolicy::AllowActivate => {
+            let target_hex = format_hwnd(hwnd.0 as usize as u64);
+            let previous_fg = get_foreground_hwnd_hex().filter(|h| h != &target_hex);
             unsafe {
                 let _ = SetForegroundWindow(hwnd);
             }
             for _ in 0..10 {
                 if is_foreground_window(hwnd) {
-                    return Ok(true);
+                    return Ok((true, previous_fg));
                 }
                 thread::sleep(Duration::from_millis(15));
             }
             Err(HelperError::with_details(
                 error_codes::ACTIVATION_FAILED,
                 "尝试置前目标窗口失败，未能确认前台句柄匹配目标窗口，已拦截操作",
-                json!({ "hwnd": format_hwnd(hwnd.0 as usize as u64) }),
+                json!({ "hwnd": target_hex }),
             ))
         }
     }
+}
+
+/// 尝试将前台焦点切回先前的窗口句柄；绝不调用 ShowWindow(SW_RESTORE) 还原最小化窗口，零输入注入。
+pub fn restore_foreground_window(raw_hwnd: &str) -> Result<RestoreForegroundOutput, HelperError> {
+    let started = Instant::now();
+    let (hwnd_raw, normalized_hwnd) = parse_hwnd(raw_hwnd)?;
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+
+    let finish = |restored: bool, already_foreground: bool, reason: Option<&str>| {
+        RestoreForegroundOutput {
+            schema_version: SCHEMA_VERSION,
+            executed_at: now_iso8601(),
+            action: "restore_foreground",
+            hwnd: normalized_hwnd.clone(),
+            restored,
+            already_foreground,
+            reason: reason.map(|s| s.to_string()),
+            duration_ms: started.elapsed().as_millis() as u64,
+        }
+    };
+
+    if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return Ok(finish(false, false, Some(error_codes::WINDOW_NOT_FOUND)));
+    }
+    if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+        return Ok(finish(false, false, Some(error_codes::WINDOW_HIDDEN)));
+    }
+    if is_window_cloaked(hwnd) {
+        return Ok(finish(false, false, Some(error_codes::WINDOW_CLOAKED)));
+    }
+    if unsafe { IsIconic(hwnd).as_bool() } {
+        return Ok(finish(false, false, Some(error_codes::WINDOW_MINIMIZED)));
+    }
+    if is_foreground_window(hwnd) {
+        return Ok(finish(true, true, None));
+    }
+
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+    }
+    for _ in 0..5 {
+        if is_foreground_window(hwnd) {
+            return Ok(finish(true, false, None));
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    Ok(finish(false, false, Some("RESTORE_FAILED")))
 }
 
 /// 像素级防遮挡校验：调用 WindowFromPoint -> GetAncestor(GA_ROOT)，

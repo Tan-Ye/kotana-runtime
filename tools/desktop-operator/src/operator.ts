@@ -16,6 +16,8 @@ import type {
   PreflightResult,
   PressKeyOptions,
   PressKeyResult,
+  RestoreForegroundOptions,
+  RestoreForegroundResult,
   ScrollOptions,
   ScrollResult,
   TypeTextOptions,
@@ -26,6 +28,7 @@ import {
   DEFAULT_MAX_TEXT_LENGTH,
   DEFAULT_TIMEOUT_MS,
   assertAbsolutePath,
+  normalizeHwnd,
   normalizeWindowTarget,
   validateAllowedKey,
   validateAllowedRegions,
@@ -238,6 +241,28 @@ export class DesktopOperator {
         focusPolicy,
       },
       { timeoutMs, signal: options.signal },
+    );
+    return { ...result, schemaVersion: SCHEMA_VERSION };
+  }
+
+  /**
+   * 尝试将前台焦点切回先前的窗口句柄（零输入注入、绝不还原最小化窗口）。
+   */
+  async restoreForeground(
+    hwnd: string,
+    options?: RestoreForegroundOptions,
+  ): Promise<RestoreForegroundResult> {
+    const normalizedHwnd = normalizeHwnd(hwnd);
+    const timeoutMs = validateTimeoutMs(options?.timeoutMs, this.defaultTimeoutMs);
+    if (typeof this.backend.restoreForeground !== "function") {
+      throw new DesktopOperatorError(
+        DESKTOP_OPERATOR_ERROR_CODES.INVALID_CONFIG,
+        "当前 backend 未实现 restoreForeground 方法",
+      );
+    }
+    const result = await this.backend.restoreForeground(
+      { hwnd: normalizedHwnd },
+      { timeoutMs, signal: options?.signal },
     );
     return { ...result, schemaVersion: SCHEMA_VERSION };
   }

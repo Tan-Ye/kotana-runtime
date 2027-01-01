@@ -13,6 +13,7 @@ import type { GuiWindowTarget } from "../../domain/desktop-operator.js";
 import {
   DESKTOP_OPERATOR_PORT_ERROR_CODES,
   DesktopOperatorPortError,
+  type DesktopOperatorCallOptions,
   type DesktopOperatorClickOptions,
   type DesktopOperatorClickResult,
   type DesktopOperatorPort,
@@ -21,6 +22,7 @@ import {
   type DesktopOperatorPreflightResult,
   type DesktopOperatorPressKeyOptions,
   type DesktopOperatorPressKeyResult,
+  type DesktopOperatorRestoreForegroundResult,
   type DesktopOperatorScrollOptions,
   type DesktopOperatorScrollResult,
   type DesktopOperatorTypeTextOptions,
@@ -65,6 +67,10 @@ interface ToolDesktopOperatorInstance {
     target: GuiWindowTarget,
     options: DesktopOperatorPressKeyOptions,
   ): Promise<DesktopOperatorPressKeyResult>;
+  restoreForeground?(
+    hwnd: string,
+    options?: DesktopOperatorCallOptions,
+  ): Promise<DesktopOperatorRestoreForegroundResult>;
 }
 
 interface ToolDesktopOperatorModule {
@@ -168,6 +174,25 @@ export class DesktopOperatorAdapter implements DesktopOperatorPort {
     try {
       const op = await this.load();
       return await op.pressKey(target, options);
+    } catch (error) {
+      throw this.normalizeError(error);
+    }
+  }
+
+  async restoreForeground(
+    hwnd: string,
+    options?: DesktopOperatorCallOptions,
+  ): Promise<DesktopOperatorRestoreForegroundResult> {
+    this.assertNotAborted(options?.signal, "恢复前台窗口已取消");
+    try {
+      const op = await this.load();
+      if (typeof op.restoreForeground !== "function") {
+        throw new DesktopOperatorPortError(
+          DESKTOP_OPERATOR_PORT_ERROR_CODES.TOOL_LOAD_FAILED,
+          "当前 desktop-operator 版本不支持 restoreForeground",
+        );
+      }
+      return await op.restoreForeground(hwnd, options);
     } catch (error) {
       throw this.normalizeError(error);
     }

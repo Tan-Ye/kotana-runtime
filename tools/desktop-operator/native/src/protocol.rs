@@ -230,6 +230,9 @@ pub enum HelperRequest {
         #[serde(default, rename = "focusPolicy")]
         focus_policy: FocusPolicy,
     },
+    RestoreForeground {
+        hwnd: String,
+    },
 }
 
 /// 窗口状态字符串枚举。
@@ -310,6 +313,8 @@ pub struct ClickOutput {
     pub click_count: u8,
     pub events_injected: u32,
     pub post_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_foreground_hwnd: Option<String>,
     pub duration_ms: u64,
 }
 
@@ -328,6 +333,8 @@ pub struct ScrollOutput {
     pub delta_y: i32,
     pub events_injected: u32,
     pub post_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_foreground_hwnd: Option<String>,
     pub duration_ms: u64,
 }
 
@@ -344,6 +351,8 @@ pub struct TypeTextOutput {
     pub utf16_unit_count: usize,
     pub events_injected: u32,
     pub post_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_foreground_hwnd: Option<String>,
     pub duration_ms: u64,
 }
 
@@ -359,5 +368,22 @@ pub struct PressKeyOutput {
     pub key: String,
     pub events_injected: u32,
     pub post_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_foreground_hwnd: Option<String>,
+    pub duration_ms: u64,
+}
+
+/// `restore_foreground` 输出（零输入注入、绝不还原最小化窗口）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreForegroundOutput {
+    pub schema_version: u32,
+    pub executed_at: String,
+    pub action: &'static str,
+    pub hwnd: String,
+    pub restored: bool,
+    pub already_foreground: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub duration_ms: u64,
 }

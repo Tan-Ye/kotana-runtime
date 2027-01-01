@@ -187,6 +187,8 @@ export interface RuntimeRunInput {
   readonly personId?: string;
   /** 可选：本轮在对话层刚执行的只读感官观察结果（绝不注入外部联系人会话）。 */
   readonly liveObservations?: readonly string[];
+  /** 是否将本轮输入视为不可信外部内容：跳过查资料、GUI 提案工具与命令执行。 */
+  readonly isolateUntrustedInput?: boolean;
   /** 取消当前交互的信号。 */
   readonly signal?: AbortSignal;
 }
@@ -704,8 +706,9 @@ export class RuntimeService {
               .catch(() => false)),
         ));
 
+    const isolateUntrusted = input.isolateUntrustedInput === true;
     let webResearchOutcome: ChatWebResearchOutcome | undefined;
-    if (!isExternalContact && this.options.webResearchObserver) {
+    if (!isExternalContact && !isolateUntrusted && this.options.webResearchObserver) {
       if (checkCancellation) {
         throwIfStreamCancelled(input.signal);
       }
@@ -759,7 +762,7 @@ export class RuntimeService {
     }
 
     const preparedGuiProposal =
-      !isExternalContact && this.options.guiProposalObserver
+      !isExternalContact && !isolateUntrusted && this.options.guiProposalObserver
         ? await this.options.guiProposalObserver
             .prepareForTurn({
               userText: input.content,
@@ -1016,7 +1019,11 @@ export class RuntimeService {
       );
     }
 
-    if (response.commands?.length && this.options.runtimeCommandService) {
+    if (
+      input.isolateUntrustedInput !== true &&
+      response.commands?.length &&
+      this.options.runtimeCommandService
+    ) {
       const results = await this.options.runtimeCommandService.executeAll(
         response.commands,
         { runId, sessionId: session.id },

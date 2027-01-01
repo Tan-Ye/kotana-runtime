@@ -476,7 +476,7 @@ pub fn execute_click(
         ));
     }
 
-    let activated = ensure_foreground(verified.hwnd, focus_policy)?;
+    let (activated, previous_foreground_hwnd) = ensure_foreground(verified.hwnd, focus_policy)?;
     if activated {
         // 置前等待期间窗口可能移动/缩放/关闭，必须刷新绑定与几何并重验允许区域
         verified = verify_target_binding(&verified.target)?;
@@ -547,6 +547,7 @@ pub fn execute_click(
         click_count,
         events_injected: injected,
         post_verified: true,
+        previous_foreground_hwnd,
         duration_ms: started.elapsed().as_millis() as u64,
     })
 }
@@ -591,7 +592,7 @@ pub fn execute_scroll(
         ));
     }
 
-    let activated = ensure_foreground(verified.hwnd, focus_policy)?;
+    let (activated, previous_foreground_hwnd) = ensure_foreground(verified.hwnd, focus_policy)?;
     if activated {
         verified = verify_target_binding(&verified.target)?;
         ensure_window_operable_state(&verified.snapshot)?;
@@ -658,6 +659,7 @@ pub fn execute_scroll(
         delta_y,
         events_injected: injected,
         post_verified: true,
+        previous_foreground_hwnd,
         duration_ms: started.elapsed().as_millis() as u64,
     })
 }
@@ -675,7 +677,7 @@ pub fn execute_type_text(
     let started = Instant::now();
     let verified = verify_target_binding(target)?;
     ensure_window_operable_state(&verified.snapshot)?;
-    let activated = ensure_foreground(verified.hwnd, focus_policy)?;
+    let (activated, previous_foreground_hwnd) = ensure_foreground(verified.hwnd, focus_policy)?;
 
     let mut total_injected: u32 = 0;
     for chunk in &utf16_batches {
@@ -711,6 +713,7 @@ pub fn execute_type_text(
         utf16_unit_count,
         events_injected: total_injected,
         post_verified: true,
+        previous_foreground_hwnd,
         duration_ms: started.elapsed().as_millis() as u64,
     })
 }
@@ -728,7 +731,7 @@ pub fn execute_press_key(
     let started = Instant::now();
     let verified = verify_target_binding(target)?;
     ensure_window_operable_state(&verified.snapshot)?;
-    let activated = ensure_foreground(verified.hwnd, focus_policy)?;
+    let (activated, previous_foreground_hwnd) = ensure_foreground(verified.hwnd, focus_policy)?;
 
     let base_flags = if is_extended {
         KEYEVENTF_EXTENDEDKEY
@@ -778,6 +781,7 @@ pub fn execute_press_key(
         key: normalized_key,
         events_injected: injected,
         post_verified: true,
+        previous_foreground_hwnd,
         duration_ms: started.elapsed().as_millis() as u64,
     })
 }

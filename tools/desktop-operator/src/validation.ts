@@ -61,6 +61,38 @@ function formatHwnd(value: bigint): string {
   return `0x${hex}`;
 }
 
+/** 严格校验并规范化窗口句柄 HWND 字符串（十六进制 "0x..." 或十进制正整数）。 */
+export function normalizeHwnd(raw: string): string {
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    throw new DesktopOperatorError(
+      DESKTOP_OPERATOR_ERROR_CODES.INVALID_TARGET,
+      "hwnd 必须是非空十六进制或十进制字符串",
+    );
+  }
+
+  const rawHwnd = raw.trim();
+  let hwndVal: bigint;
+  if (/^0[xX][0-9a-fA-F]+$/u.test(rawHwnd)) {
+    hwndVal = BigInt(rawHwnd);
+  } else if (/^\d+$/u.test(rawHwnd)) {
+    hwndVal = BigInt(rawHwnd);
+  } else {
+    throw new DesktopOperatorError(
+      DESKTOP_OPERATOR_ERROR_CODES.INVALID_TARGET,
+      `hwnd 格式非法: ${raw}`,
+      { details: { hwnd: raw } },
+    );
+  }
+  if (hwndVal <= 0n || hwndVal > MAX_U64) {
+    throw new DesktopOperatorError(
+      DESKTOP_OPERATOR_ERROR_CODES.INVALID_TARGET,
+      `hwnd 必须是大于 0 的 64 位无符号整数: ${raw}`,
+      { details: { hwnd: raw } },
+    );
+  }
+  return formatHwnd(hwndVal);
+}
+
 /** 严格校验并规范化强绑定窗口目标三元组（hwnd + pid + processStartTime）。 */
 export function normalizeWindowTarget(target: WindowTarget): WindowTarget {
   if (typeof target !== "object" || target === null) {
@@ -70,33 +102,7 @@ export function normalizeWindowTarget(target: WindowTarget): WindowTarget {
     );
   }
 
-  if (typeof target.hwnd !== "string" || target.hwnd.trim().length === 0) {
-    throw new DesktopOperatorError(
-      DESKTOP_OPERATOR_ERROR_CODES.INVALID_TARGET,
-      "target.hwnd 必须是非空十六进制或十进制字符串",
-    );
-  }
-
-  const rawHwnd = target.hwnd.trim();
-  let hwndVal: bigint;
-  if (/^0[xX][0-9a-fA-F]+$/u.test(rawHwnd)) {
-    hwndVal = BigInt(rawHwnd);
-  } else if (/^\d+$/u.test(rawHwnd)) {
-    hwndVal = BigInt(rawHwnd);
-  } else {
-    throw new DesktopOperatorError(
-      DESKTOP_OPERATOR_ERROR_CODES.INVALID_TARGET,
-      `target.hwnd 格式非法: ${target.hwnd}`,
-      { details: { hwnd: target.hwnd } },
-    );
-  }
-  if (hwndVal <= 0n || hwndVal > MAX_U64) {
-    throw new DesktopOperatorError(
-      DESKTOP_OPERATOR_ERROR_CODES.INVALID_TARGET,
-      `target.hwnd 必须是大于 0 的 64 位无符号整数: ${target.hwnd}`,
-      { details: { hwnd: target.hwnd } },
-    );
-  }
+  const hwnd = normalizeHwnd(target.hwnd);
 
   if (
     typeof target.pid !== "number" ||
@@ -131,7 +137,7 @@ export function normalizeWindowTarget(target: WindowTarget): WindowTarget {
   }
 
   return {
-    hwnd: formatHwnd(hwndVal),
+    hwnd,
     pid: target.pid,
     processStartTime: startVal.toString(10),
   };

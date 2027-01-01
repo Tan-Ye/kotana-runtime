@@ -113,6 +113,7 @@ export type MessageHandlerRuntime = Pick<
       | "webExplorerService"
       | "desktopObserverService"
       | "desktopOperatorService"
+      | "qqWindowBridgeService"
     >
   >;
 
@@ -381,6 +382,11 @@ async function dispatchMessage(
 
   if (line === "/gui" || line.startsWith("/gui ")) {
     await handleGuiCommand(line, runtime, write, options);
+    return sessionId;
+  }
+
+  if (line === "/qqwin" || line.startsWith("/qqwin ")) {
+    await handleQqWinCommand(line, runtime, write, options);
     return sessionId;
   }
 
@@ -2747,6 +2753,251 @@ async function handleDesktopCommand(
 
   throw new Error(
     "用法：/desktop [status|windows|bind|unbind|observe|settings|uia]",
+  );
+}
+
+/**
+ * 处理 /qqwin：强绑定普通 QQ 测试小号窗口的受控私聊命令（默认全关、硬拒远程与外部联系人）。
+ */
+async function handleQqWinCommand(
+  line: string,
+  runtime: MessageHandlerRuntime,
+  write: (text: string) => void,
+  options: HandleMessageOptions,
+): Promise<void> {
+  const isExternalBySession =
+    options.sessionId !== undefined &&
+    options.sessionId.startsWith("person-chat:");
+  const isExternalByRole =
+    runtime.relationshipService !== undefined
+      ? await isExternalContactPerson(runtime, options.personId)
+      : options.personId !== undefined && options.personId !== "owner";
+  if (isExternalBySession || isExternalByRole) {
+    write("权限拒绝：外部联系人会话不允许访问 QQ 窗口私聊桥接。\n");
+    return;
+  }
+  if (options.origin === "qq") {
+    write("安全限制：QQ 窗口私聊配置仅支持在本机 CLI 或主界面执行。\n");
+    return;
+  }
+
+  const service = runtime.qqWindowBridgeService;
+  if (!service) {
+    throw new Error("当前环境未接入 QQ 窗口私聊桥接服务。");
+  }
+
+  const rest = line.slice("/qqwin".length).trim();
+  const tokens = tokenizeGuiCommandArgs(rest);
+  const sub = tokens[0] ?? "status";
+  const args = tokens.slice(1);
+
+  if (sub === "status") {
+    const snap = await service.getSnapshot();
+    const lines = [
+      `QQ 窗口私聊状态：${snap.paused ? "已急停" : "就绪"} | 总开关：${snap.settings.enabled ? "开启" : "关闭"} | 轮询：${snap.settings.pollingEnabled ? (snap.pollingActive ? "运行中" : "待启动") : "关闭"}（${snap.settings.pollIntervalMs}ms）`,
+      `焦点策略：${snap.settings.focusMode === "temporary_activate_restore" ? "临时置前发送后切回原窗口" : "排队等待不抢焦点"} | 速率上限：${snap.settings.maxRepliesPerMinute}/min | 单段上限：${snap.settings.maxReplyChars} 字 / 最多 ${snap.settings.maxSegments} 段`,
+      `统计：轮询 ${snap.counters.polls} / 截图 ${snap.counters.captures} / 精读 ${snap.counters.visionCalls} / 入站 ${snap.counters.inboundDetected} / 已发 ${snap.counters.repliesSent} / 排队 ${snap.counters.repliesQueued} / 安全拦截 ${snap.counters.blockedBySafety} / 失配解防 ${snap.counters.mismatchDisarmed} / 熔断 ${snap.counters.circuitOpened}`,
+    ];
+    if (snap.binding === null) {
+      lines.push("当前窗口绑定：还没有（先用 /qqwin windows 枚举候选窗口，再用 /qqwin bind ... --confirm 绑定）。");
+    } else {
+      const b = snap.binding;
+      lines.push(
+        `当前窗口绑定：${b.label}（${b.processNameSnapshot} ${b.target.hwnd} pid=${b.target.pid}）| 健康=${b.health} | 启用=${b.enabled ? "是" : "否"} | 提交键=${b.submitKey} | 白名单=[${b.allowedPeerTitles.join(", ")}]`,
+      );
+      lines.push(
+        `基线已播种：${snap.state.baselineSeeded ? "是" : "否"} | 去重指纹数：${snap.state.seenFingerprints.length} | 待发队列：${snap.pendingReply ? `1 条（等待发送给「${snap.pendingReply.peerTitle}」，已尝试 ${snap.pendingReply.attempts} 次）` : "空"}`,
+      );
+    }
+    write(`${lines.join("\n")}\n`);
+    return;
+  }
+
+  if (sub === "windows") {
+    const res = await service.listCandidateWindows();
+    if (res.windows.length === 0) {
+      write("没有检测到 QQ 窗口。\n");
+      return;
+    }
+    const lines = [`检测到 ${res.windows.length} 个 QQ 窗口（仅元信息，未读取聊天内容）：`];
+    for (const win of res.windows) {
+      lines.push(
+        `  - hwnd=${win.hwnd} pid=${win.pid} start=${win.processStartTime} state=${win.state} fg=${win.isForeground ? "yes" : "no"} size=${win.clientBounds.width}x${win.clientBounds.height} title="${win.title}"`,
+      );
+    }
+    write(`${lines.join("\n")}\n`);
+    return;
+  }
+
+  if (sub === "bind") {
+    let hwnd: string | undefined;
+    let pid: number | undefined;
+    let processStartTime: string | undefined;
+    let label: string | undefined;
+    let submitKey: "enter" | "ctrl+enter" | undefined;
+    let confirm = false;
+    const peers: string[] = [];
+
+    for (let i = 0; i < args.length; i += 1) {
+      const tok = args[i]!;
+      if (tok === "--confirm") {
+        confirm = true;
+      } else if (tok === "--hwnd") {
+        hwnd = args[++i];
+      } else if (tok === "--pid") {
+        pid = Number.parseInt(args[++i] ?? "", 10);
+      } else if (tok === "--start") {
+        processStartTime = args[++i];
+      } else if (tok === "--peer") {
+        const val = args[++i];
+        if (val) peers.push(val);
+      } else if (tok === "--label") {
+        label = args[++i];
+      } else if (tok === "--submit") {
+        const val = args[++i];
+        if (val !== "enter" && val !== "ctrl+enter") {
+          throw new Error("--submit 仅支持 enter 或 ctrl+enter");
+        }
+        submitKey = val;
+      } else {
+        throw new Error(`未知参数：${tok}`);
+      }
+    }
+
+    if (!hwnd || !Number.isInteger(pid) || !processStartTime || peers.length === 0) {
+      throw new Error(
+        "用法：/qqwin bind --hwnd <hwnd> --pid <pid> --start <processStartTime> --peer <主人会话标题> [--peer ...] [--label <标签>] [--submit enter|ctrl+enter] --confirm",
+      );
+    }
+    const bound = await service.bindWindow({
+      ...(label === undefined ? {} : { label }),
+      target: { hwnd, pid: pid!, processStartTime },
+      allowedPeerTitles: peers,
+      ...(submitKey === undefined ? {} : { submitKey }),
+      confirm,
+    });
+    write(
+      `已绑定 QQ 窗口：${bound.label}（${bound.target.hwnd} pid=${bound.target.pid}），主人白名单=[${bound.allowedPeerTitles.join(", ")}]。总开关仍保持关闭，确认无误后执行 /qqwin enable。\n`,
+    );
+    return;
+  }
+
+  if (sub === "unbind") {
+    const confirm = args.includes("--confirm");
+    await service.unbindWindow({ confirm });
+    write("已解绑 QQ 窗口并清空待发队列与缓存帧。\n");
+    return;
+  }
+
+  if (sub === "enable") {
+    const next = await service.updateSettings({ enabled: true });
+    write(
+      `已开启 QQ 窗口私聊总开关（焦点策略：${next.focusMode === "temporary_activate_restore" ? "临时置前发送后切回" : "排队等待不抢焦点"}）。\n`,
+    );
+    return;
+  }
+
+  if (sub === "disable") {
+    await service.updateSettings({ enabled: false, pollingEnabled: false });
+    write("已关闭 QQ 窗口私聊总开关与后台轮询，并清空待发队列。\n");
+    return;
+  }
+
+  if (sub === "settings") {
+    const patch: Record<string, unknown> = {};
+    let confirm = false;
+    for (let i = 0; i < args.length; i += 1) {
+      const tok = args[i]!;
+      if (tok === "--confirm") {
+        confirm = true;
+      } else if (tok === "--polling") {
+        const val = args[++i];
+        if (val !== "on" && val !== "off") {
+          throw new Error("--polling 仅支持 on 或 off");
+        }
+        patch["pollingEnabled"] = val === "on";
+      } else if (tok === "--poll-interval") {
+        patch["pollIntervalMs"] = Number.parseInt(args[++i] ?? "", 10);
+      } else if (tok === "--focus") {
+        const val = args[++i];
+        if (val === "queue" || val === "queue_wait") {
+          patch["focusMode"] = "queue_wait";
+        } else if (
+          val === "activate-restore" ||
+          val === "temporary_activate_restore"
+        ) {
+          patch["focusMode"] = "temporary_activate_restore";
+        } else {
+          throw new Error("--focus 仅支持 queue 或 activate-restore");
+        }
+      } else if (tok === "--max-per-min") {
+        patch["maxRepliesPerMinute"] = Number.parseInt(args[++i] ?? "", 10);
+      } else if (tok === "--max-chars") {
+        patch["maxReplyChars"] = Number.parseInt(args[++i] ?? "", 10);
+      } else if (tok === "--max-segments") {
+        patch["maxSegments"] = Number.parseInt(args[++i] ?? "", 10);
+      } else if (tok === "--ocr") {
+        const val = args[++i];
+        if (val !== "on" && val !== "off") {
+          throw new Error("--ocr 仅支持 on 或 off");
+        }
+        patch["ocrPreScreenEnabled"] = val === "on";
+      } else if (tok === "--submit") {
+        const val = args[++i];
+        if (val !== "enter" && val !== "ctrl+enter") {
+          throw new Error("--submit 仅支持 enter 或 ctrl+enter");
+        }
+        await service.updateBinding({ submitKey: val });
+      } else {
+        throw new Error(`未知参数：${tok}`);
+      }
+    }
+    const next = await service.updateSettings(patch, { confirm });
+    write(
+      `已更新 QQ 窗口私聊设置：总开关=${next.enabled ? "开启" : "关闭"}，轮询=${next.pollingEnabled ? "开启" : "关闭"}（${next.pollIntervalMs}ms），焦点策略=${next.focusMode === "temporary_activate_restore" ? "临时置前发送后切回" : "排队等待不抢焦点"}，速率上限=${next.maxRepliesPerMinute}/min。\n`,
+    );
+    return;
+  }
+
+  if (sub === "poll") {
+    const forceVision = args.includes("--force-vision");
+    const rec = await service.pollOnce({ forceVision });
+    write(
+      `QQ 窗口单轮结果：${rec.status}${rec.peerTitle ? ` | 对象=${rec.peerTitle}` : ""}${rec.errorCode ? ` | 错误=${rec.errorCode}` : ""}${rec.diagnostic ? ` | 说明=${rec.diagnostic}` : ""}${rec.outboundPreview ? ` | 回复=${rec.outboundPreview}` : ""}\n`,
+    );
+    return;
+  }
+
+  if (sub === "history") {
+    const limit = Math.max(1, Number.parseInt(args[0] ?? "15", 10) || 15);
+    const items = await service.listExchanges(limit);
+    if (items.length === 0) {
+      write("还没有 QQ 窗口收发记录。\n");
+      return;
+    }
+    for (const item of items) {
+      write(
+        `${item.createdAt.slice(0, 19)} | ${item.status}${item.peerTitle ? ` | ${item.peerTitle}` : ""}${item.outboundPreview ? ` | 回复：${item.outboundPreview}` : item.diagnostic ? ` | ${item.diagnostic}` : ""}\n`,
+      );
+    }
+    return;
+  }
+
+  if (sub === "audit") {
+    const limit = Math.max(1, Number.parseInt(args[0] ?? "20", 10) || 20);
+    const items = await service.listAudits(limit);
+    if (items.length === 0) {
+      write("还没有 QQ 窗口审计记录。\n");
+      return;
+    }
+    for (const item of items) {
+      write(`${item.createdAt.slice(0, 19)} | ${item.kind} | ${item.summary}\n`);
+    }
+    return;
+  }
+
+  throw new Error(
+    "用法：/qqwin [status|windows|bind|unbind|enable|disable|settings|poll|history|audit]",
   );
 }
 

@@ -231,6 +231,11 @@ export class DesktopOperatorService {
     this.now = options.now ?? (() => new Date().toISOString());
   }
 
+  /** 共享全局 GUI 写串行锁（供 QQ 窗口桥接等受控自动写操作避免争抢焦点与输入）。 */
+  async runWithGlobalWriteLock<T>(task: () => Promise<T>): Promise<T> {
+    return this.withGlobalWriteLock(task);
+  }
+
   /** 读取完整状态快照。 */
   async getSnapshot(): Promise<DesktopOperatorSnapshot> {
     const [settings, grants, recentReceipts, recentAudits] = await Promise.all([

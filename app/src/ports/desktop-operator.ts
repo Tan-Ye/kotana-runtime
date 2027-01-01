@@ -107,6 +107,7 @@ export interface DesktopOperatorClickResult {
   readonly clickCount: GuiClickCount;
   readonly eventsInjected: number;
   readonly postVerified: true;
+  readonly previousForegroundHwnd?: string;
   readonly durationMs: number;
 }
 
@@ -132,6 +133,7 @@ export interface DesktopOperatorScrollResult {
   readonly deltaY: number;
   readonly eventsInjected: number;
   readonly postVerified: true;
+  readonly previousForegroundHwnd?: string;
   readonly durationMs: number;
 }
 
@@ -151,6 +153,7 @@ export interface DesktopOperatorTypeTextResult {
   readonly utf16UnitCount: number;
   readonly eventsInjected: number;
   readonly postVerified: true;
+  readonly previousForegroundHwnd?: string;
   readonly durationMs: number;
 }
 
@@ -169,6 +172,18 @@ export interface DesktopOperatorPressKeyResult {
   readonly key: GuiAllowedKeyName;
   readonly eventsInjected: number;
   readonly postVerified: true;
+  readonly previousForegroundHwnd?: string;
+  readonly durationMs: number;
+}
+
+export interface DesktopOperatorRestoreForegroundResult {
+  readonly schemaVersion: 1;
+  readonly executedAt: string;
+  readonly action: "restore_foreground";
+  readonly hwnd: string;
+  readonly restored: boolean;
+  readonly alreadyForeground: boolean;
+  readonly reason?: string;
   readonly durationMs: number;
 }
 
@@ -262,4 +277,8 @@ export interface DesktopOperatorPort {
     target: GuiWindowTarget,
     options: DesktopOperatorPressKeyOptions,
   ): Promise<DesktopOperatorPressKeyResult>;
+  restoreForeground?(
+    hwnd: string,
+    options?: DesktopOperatorCallOptions,
+  ): Promise<DesktopOperatorRestoreForegroundResult>;
 }

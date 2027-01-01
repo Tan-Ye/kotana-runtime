@@ -67,6 +67,9 @@ fn dispatch(req: HelperRequest) -> Result<serde_json::Value, HelperError> {
             key,
             focus_policy,
         } => serde_json::to_value(input::execute_press_key(&target, &key, focus_policy)?),
+        HelperRequest::RestoreForeground { hwnd } => {
+            serde_json::to_value(window::restore_foreground_window(&hwnd)?)
+        }
     };
 
     value.map_err(|err| {
@@ -367,6 +370,18 @@ mod integration_tests {
             FocusPolicy::AllowActivate,
         );
         assert_eq!(min_type.unwrap_err().code, error_codes::WINDOW_MINIMIZED);
+
+        // 6. restore_foreground 对最小化窗口绝不调用 SW_RESTORE
+        let restore_min = window::restore_foreground_window(&win.target.hwnd).unwrap();
+        assert!(!restore_min.restored);
+        assert!(!restore_min.already_foreground);
+        assert_eq!(restore_min.reason.as_deref(), Some(error_codes::WINDOW_MINIMIZED));
+
+        // 7. restore_foreground 拒绝非法 hwnd
+        assert_eq!(
+            window::restore_foreground_window("0x0").unwrap_err().code,
+            error_codes::INVALID_TARGET
+        );
     }
 
     #[test]
@@ -385,5 +400,14 @@ mod integration_tests {
         )
         .unwrap();
         assert!(matches!(req, HelperRequest::Click { .. }));
+
+        let restore_req: HelperRequest = serde_json::from_str(
+            r#"{
+                "command": "restore_foreground",
+                "hwnd": "0x1234"
+            }"#,
+        )
+        .unwrap();
+        assert!(matches!(restore_req, HelperRequest::RestoreForeground { .. }));
     }
 }

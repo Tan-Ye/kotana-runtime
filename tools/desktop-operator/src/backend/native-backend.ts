@@ -17,12 +17,14 @@ import type {
   BackendClickRequest,
   BackendPreflightRequest,
   BackendPressKeyRequest,
+  BackendRestoreForegroundRequest,
   BackendScrollRequest,
   BackendTypeTextRequest,
   ClickResult,
   DesktopOperatorBackend,
   PreflightResult,
   PressKeyResult,
+  RestoreForegroundResult,
   ScrollResult,
   TypeTextResult,
 } from "../types.ts";
@@ -345,6 +347,19 @@ export class NativeDesktopOperatorBackend implements DesktopOperatorBackend {
         target: request.target,
         key: request.key,
         focusPolicy: request.focusPolicy,
+      },
+      control,
+    );
+  }
+
+  restoreForeground(
+    request: BackendRestoreForegroundRequest,
+    control: BackendCallControl,
+  ): Promise<RestoreForegroundResult> {
+    return this.invoke<RestoreForegroundResult>(
+      {
+        command: "restore_foreground",
+        hwnd: request.hwnd,
       },
       control,
     );

@@ -199,6 +199,15 @@ export const DATA_ENTRIES: readonly DataEntryDefinition[] = [
     credential: false,
   },
   {
+    id: "qq-window-bridge",
+    label: "QQ 窗口受控私聊配置与审计",
+    path: "qq-window-bridge",
+    kind: "directory",
+    backup: true,
+    clear: true,
+    credential: false,
+  },
+  {
     id: "proactive",
     label: "主动关心",
     path: "proactive.json",

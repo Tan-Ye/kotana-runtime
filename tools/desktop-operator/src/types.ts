@@ -180,6 +180,7 @@ export interface ClickResult {
   readonly clickCount: ClickCount;
   readonly eventsInjected: number;
   readonly postVerified: true;
+  readonly previousForegroundHwnd?: string;
   readonly durationMs: number;
 }
 
@@ -206,6 +207,7 @@ export interface ScrollResult {
   readonly deltaY: number;
   readonly eventsInjected: number;
   readonly postVerified: true;
+  readonly previousForegroundHwnd?: string;
   readonly durationMs: number;
 }
 
@@ -226,6 +228,7 @@ export interface TypeTextResult {
   readonly utf16UnitCount: number;
   readonly eventsInjected: number;
   readonly postVerified: true;
+  readonly previousForegroundHwnd?: string;
   readonly durationMs: number;
 }
 
@@ -245,6 +248,22 @@ export interface PressKeyResult {
   readonly key: AllowedKeyName;
   readonly eventsInjected: number;
   readonly postVerified: true;
+  readonly previousForegroundHwnd?: string;
+  readonly durationMs: number;
+}
+
+/** restoreForeground 选项（仅控制超时与取消）。 */
+export type RestoreForegroundOptions = CallOptions;
+
+/** restoreForeground 结果（零输入注入、绝不还原最小化窗口）。 */
+export interface RestoreForegroundResult {
+  readonly schemaVersion: SchemaVersion;
+  readonly executedAt: string;
+  readonly action: "restore_foreground";
+  readonly hwnd: string;
+  readonly restored: boolean;
+  readonly alreadyForeground: boolean;
+  readonly reason?: string;
   readonly durationMs: number;
 }
 
@@ -293,6 +312,10 @@ export interface BackendPressKeyRequest {
   readonly focusPolicy: FocusPolicy;
 }
 
+export interface BackendRestoreForegroundRequest {
+  readonly hwnd: string;
+}
+
 /** 可注入的底层执行后端（测试可替换为桩实现）。 */
 export interface DesktopOperatorBackend {
   preflight(
@@ -315,6 +338,10 @@ export interface DesktopOperatorBackend {
     request: BackendPressKeyRequest,
     control: BackendCallControl,
   ): Promise<PressKeyResult>;
+  restoreForeground?(
+    request: BackendRestoreForegroundRequest,
+    control: BackendCallControl,
+  ): Promise<RestoreForegroundResult>;
 }
 
 /** DesktopOperator 构造选项。 */

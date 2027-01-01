@@ -97,6 +97,17 @@ function makeBackend(): DesktopOperatorBackend {
         durationMs: 2,
       };
     },
+    async restoreForeground(req) {
+      return {
+        schemaVersion: SCHEMA_VERSION,
+        executedAt: "2026-12-31T12:00:00.000Z",
+        action: "restore_foreground",
+        hwnd: req.hwnd,
+        restored: true,
+        alreadyForeground: false,
+        durationMs: 2,
+      };
+    },
   };
 }
 
@@ -158,6 +169,11 @@ test("CLI 支持全部 5 个子命令并输出 schemaVersion=1 JSON", async () =
   const key = await exec(["press-key", ...baseTarget, "--key", "enter"]);
   assert.equal(key.code, 0);
   assert.equal(JSON.parse(key.out).key, "enter");
+
+  const restore = await exec(["restore-foreground", "--hwnd", "0xabcd"]);
+  assert.equal(restore.code, 0);
+  assert.equal(JSON.parse(restore.out).action, "restore_foreground");
+  assert.equal(JSON.parse(restore.out).hwnd, "0x0000ABCD");
 });
 
 test("CLI 参数/校验错误返回退出码 2", async () => {

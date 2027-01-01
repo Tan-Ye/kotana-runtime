@@ -16,6 +16,8 @@ import { DesktopObserverService } from "../application/desktop-observer-service.
 import { DesktopOperatorAdapter } from "../adapters/desktop/desktop-operator-adapter.js";
 import { FileDesktopOperatorStore } from "../adapters/persistence/file-desktop-operator-store.js";
 import { DesktopOperatorService } from "../application/desktop-operator-service.js";
+import { FileQqWindowBridgeStore } from "../adapters/persistence/file-qq-window-bridge-store.js";
+import { QqWindowBridgeService } from "../application/qq-window-bridge-service.js";
 import { ChatGuiProposalService } from "../application/chat-gui-proposal-service.js";
 import { filterChatProposableGrants } from "../domain/chat-gui-proposal.js";
 import { MAX_GUI_MAX_TEXT_LENGTH } from "../domain/desktop-operator.js";
@@ -199,6 +201,7 @@ import type { DesktopObserverPort } from "../ports/desktop-observer.js";
 import type { DesktopObserverStore } from "../ports/desktop-observer-store.js";
 import type { DesktopOperatorPort } from "../ports/desktop-operator.js";
 import type { DesktopOperatorStore } from "../ports/desktop-operator-store.js";
+import type { QqWindowBridgeStore } from "../ports/qq-window-bridge-store.js";
 import type { SpeechRecognizer, SpeechSynthesizer } from "../ports/speech.js";
 import type { RelationshipStore } from "../ports/relationship-store.js";
 import type { RuntimeStateStore } from "../ports/runtime-state-store.js";
@@ -305,6 +308,10 @@ export interface CreateRuntimeOptions {
   readonly desktopOperatorStore?: DesktopOperatorStore;
   /** 受控桌面 GUI 操作服务；未提供时自动组装。 */
   readonly desktopOperatorService?: DesktopOperatorService;
+  /** QQ 窗口受控私聊存储；未提供时使用 `<dataDir>/qq-window-bridge/`。 */
+  readonly qqWindowBridgeStore?: QqWindowBridgeStore;
+  /** QQ 窗口受控私聊服务；未提供时自动组装。 */
+  readonly qqWindowBridgeService?: QqWindowBridgeService;
   /** 会话上下文窗口与摘要服务；未提供时使用默认窗口。 */
   readonly conversationContext?: ConversationContextService;
   /** 对话摘要器；未提供时用当前 Provider 生成。 */
@@ -434,6 +441,8 @@ export interface RuntimeComponents {
   readonly desktopObserverService: DesktopObserverService;
   /** 受控桌面 GUI 操作宿主服务（Route 2 Module 4B）。 */
   readonly desktopOperatorService: DesktopOperatorService;
+  /** QQ 窗口受控私聊桥接服务（Module 2A：默认全关、1A 排队不抢焦点、仅回复精确白名单主人会话）。 */
+  readonly qqWindowBridgeService: QqWindowBridgeService;
   /** 会话滑动窗口与摘要。 */
   readonly conversationContext: ConversationContextService;
   /** 采集数据变成的对话上下文与记忆。 */
@@ -940,6 +949,36 @@ export function createRuntime(
     });
   desktopOperatorServiceRef = desktopOperatorService;
 
+  // QQ 窗口受控私聊桥接（模块 2A）：复用只读观察与受控操作端口、共享全局 GUI 写锁。
+  const qqWindowBridgeStore =
+    options.qqWindowBridgeStore ??
+    new FileQqWindowBridgeStore({
+      dataDir: config.dataDir,
+      writeQueue: writeQueues.multimodal,
+    });
+  const qqWindowBridgeService =
+    options.qqWindowBridgeService ??
+    new QqWindowBridgeService({
+      observerPort: desktopObserverPort,
+      operatorPort: desktopOperatorPort,
+      store: qqWindowBridgeStore,
+      cacheDir: path.join(config.dataDir, "cache", "qq-window-bridge"),
+      cognitionGateway,
+      getRuntimeService: () => companion.runtimeService,
+      sessionService,
+      executionControl: executionControlService,
+      withGlobalWriteLock: (task) =>
+        desktopOperatorService.runWithGlobalWriteLock(task),
+      ...(now ? { now } : {}),
+    });
+  executionControlService.onChange((status) => {
+    if (status.paused) {
+      qqWindowBridgeService.stopPolling();
+    } else {
+      void qqWindowBridgeService.startPolling().catch(() => undefined);
+    }
+  });
+
   // 6. 首次引导、备份恢复、启动自检、一键诊断包与 JSONL 容量巡检。
   const operations = assembleOperationsServices({
     config,
@@ -993,6 +1032,7 @@ export function createRuntime(
     multimodalService,
     desktopObserverService,
     desktopOperatorService,
+    qqWindowBridgeService,
     conversationContext: companion.conversationContext,
     activityContext: companion.activityContext,
     proactiveService: companion.proactiveService,
@@ -1602,7 +1642,7 @@ function assembleCompanionSystem(input: {
                   `受控 T1/T2 桌面操作提案（已开启，仅限已许可窗口：${activeGuiGrants.map((g) => g.label).join("、")}；全部操作必须先经人工审批，绝不自动执行）`,
                 ]
               : []),
-            "已移除官方 QQ 机器人通道；可通过 /relations 管理多维人际关系档案，普通桌面软件观察与受控操作请使用 /desktop 与 /gui",
+            "已移除官方 QQ 机器人通道；可通过 /relations 管理多维人际关系档案，普通桌面软件观察、受控操作与 QQ 窗口私聊桥接请使用 /desktop、/gui 与 /qqwin",
           ],
           missingCapabilities: [
             ...(searchReady

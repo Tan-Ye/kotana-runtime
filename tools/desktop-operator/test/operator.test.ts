@@ -12,6 +12,7 @@ import type {
   BackendClickRequest,
   BackendPreflightRequest,
   BackendPressKeyRequest,
+  BackendRestoreForegroundRequest,
   BackendScrollRequest,
   BackendTypeTextRequest,
   DesktopOperatorBackend,
@@ -32,6 +33,7 @@ interface MockRecorder {
   scrollReq?: BackendScrollRequest;
   typeTextReq?: BackendTypeTextRequest;
   pressKeyReq?: BackendPressKeyRequest;
+  restoreFgReq?: BackendRestoreForegroundRequest;
   lastControl?: BackendCallControl;
 }
 
@@ -131,6 +133,19 @@ function createMockBackend(rec: MockRecorder): DesktopOperatorBackend {
         eventsInjected: 2,
         postVerified: true,
         durationMs: 2,
+      };
+    },
+    async restoreForeground(req, control) {
+      rec.restoreFgReq = req;
+      rec.lastControl = control;
+      return {
+        schemaVersion: SCHEMA_VERSION,
+        executedAt: "2026-12-31T12:00:00.000Z",
+        action: "restore_foreground",
+        hwnd: req.hwnd,
+        restored: true,
+        alreadyForeground: false,
+        durationMs: 3,
       };
     },
   };
@@ -243,4 +258,50 @@ test("DesktopOperator 透传 AbortSignal", async () => {
       err instanceof DesktopOperatorError && err.code === DESKTOP_OPERATOR_ERROR_CODES.ABORTED,
   );
   assert.equal(receivedAborted, true);
+});
+
+test("DesktopOperator restoreForeground 规范化句柄并透传 previousForegroundHwnd", async () => {
+  const rec: MockRecorder = {};
+  const operator = new DesktopOperator({
+    backend: {
+      ...createMockBackend(rec),
+      async click(req, control) {
+        rec.clickReq = req;
+        rec.lastControl = control;
+        return {
+          schemaVersion: SCHEMA_VERSION,
+          executedAt: "2026-12-31T12:00:00.000Z",
+          action: "click",
+          target: req.target,
+          activated: true,
+          screenPoint: { x: 400, y: 500 },
+          localPoint: { x: 400, y: 470 },
+          button: req.button,
+          clickCount: req.clickCount,
+          eventsInjected: 3,
+          postVerified: true,
+          previousForegroundHwnd: "0x0000ABCD",
+          durationMs: 5,
+        };
+      },
+    },
+  });
+
+  const clickRes = await operator.click(TARGET, {
+    point: { unit: "normalized", x: 0.5, y: 0.8 },
+    allowedRegions: REGION,
+    focusPolicy: "allow_activate",
+  });
+  assert.equal(clickRes.previousForegroundHwnd, "0x0000ABCD");
+
+  const restored = await operator.restoreForeground("0xabcd");
+  assert.equal(restored.restored, true);
+  assert.equal(restored.hwnd, "0x0000ABCD");
+  assert.equal(rec.restoreFgReq?.hwnd, "0x0000ABCD");
+
+  await assert.rejects(
+    () => operator.restoreForeground("0x0"),
+    (err: unknown) =>
+      err instanceof DesktopOperatorError && err.code === DESKTOP_OPERATOR_ERROR_CODES.INVALID_TARGET,
+  );
 });

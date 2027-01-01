@@ -73,6 +73,9 @@ const HELP_TEXT = `用法：desktop-operator <子命令> [选项]
             [--helper-path <abs>] [--timeout-ms <int>]
       白名单按键/组合键（ctrl+a, backspace, escape, tab, up, down, left, right, home, end, enter, ctrl+enter）
 
+  restore-foreground --hwnd <hex> [--helper-path <abs>] [--timeout-ms <int>]
+      尝试切回先前的前台窗口句柄（零输入注入、绝不还原最小化窗口）
+
   --help, -h
       显示帮助信息
 
@@ -181,6 +184,13 @@ const SUBCOMMAND_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
     "--process-start-time",
     "--key",
     "--focus-policy",
+    "--helper-path",
+    "--timeout-ms",
+    "--help",
+    "-h",
+  ]),
+  "restore-foreground": new Set([
+    "--hwnd",
     "--helper-path",
     "--timeout-ms",
     "--help",
@@ -459,7 +469,7 @@ export async function runCli(argv: readonly string[], io?: CliIo): Promise<numbe
     if (!command || !(command in SUBCOMMAND_FLAGS)) {
       throw new DesktopOperatorError(
         DESKTOP_OPERATOR_ERROR_CODES.INVALID_CONFIG,
-        `未知子命令: ${command ?? "(空)"}；可选值为 preflight | click | scroll | type-text | press-key`,
+        `未知子命令: ${command ?? "(空)"}；可选值为 preflight | click | scroll | type-text | press-key | restore-foreground`,
       );
     }
 
@@ -552,6 +562,18 @@ export async function runCli(argv: readonly string[], io?: CliIo): Promise<numbe
           key: key as Parameters<DesktopOperator["pressKey"]>[1]["key"],
           focusPolicy: parsed.values.get("--focus-policy") as FocusPolicy | undefined,
         });
+        break;
+      }
+
+      case "restore-foreground": {
+        const hwnd = parsed.values.get("--hwnd");
+        if (!hwnd) {
+          throw new DesktopOperatorError(
+            DESKTOP_OPERATOR_ERROR_CODES.INVALID_TARGET,
+            "restore-foreground 必须显式指定 --hwnd",
+          );
+        }
+        result = await operator.restoreForeground(hwnd);
         break;
       }
 
