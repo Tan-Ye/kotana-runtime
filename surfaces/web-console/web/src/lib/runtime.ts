@@ -56,8 +56,16 @@ import type {
   GuiAuditRecordView,
   GuiWriteGrantView,
   PreflightGuiGrantOptionsView,
+  BindQqWindowViewInput,
+  QqWindowBindingView,
+  QqWindowBridgeAuditRecordView,
+  QqWindowBridgeSettingsView,
+  QqWindowBridgeSnapshotView,
+  QqWindowExchangeRecordView,
   UpdateDesktopOperatorSettingsInputView,
   UpdateGuiGrantPatchView,
+  UpdateQqWindowBindingViewPatch,
+  UpdateQqWindowBridgeSettingsViewInput,
   CreatePersonInputView,
   CreatePersonResultView,
   ExternalChannel,
@@ -420,6 +428,24 @@ export interface RuntimeBridge {
     readonly limit?: number;
   }): Promise<readonly GuiActionReceiptView[]>;
   listGuiAudits(limit?: number): Promise<readonly GuiAuditRecordView[]>;
+  getQqWin(): Promise<QqWindowBridgeSnapshotView>;
+  listQqWinWindows(): Promise<DesktopListWindowsResultView>;
+  updateQqWinSettings(
+    patch: UpdateQqWindowBridgeSettingsViewInput,
+  ): Promise<QqWindowBridgeSettingsView>;
+  setQqWinBinding(input: BindQqWindowViewInput): Promise<QqWindowBindingView>;
+  updateQqWinBinding(
+    patch: UpdateQqWindowBindingViewPatch,
+    confirm?: boolean,
+  ): Promise<QqWindowBindingView>;
+  clearQqWinBinding(confirm: true): Promise<{ readonly cleared: boolean }>;
+  pollQqWin(forceVision?: boolean): Promise<QqWindowExchangeRecordView>;
+  listQqWinExchanges(
+    limit?: number,
+  ): Promise<readonly QqWindowExchangeRecordView[]>;
+  listQqWinAudits(
+    limit?: number,
+  ): Promise<readonly QqWindowBridgeAuditRecordView[]>;
   /** 读取人格。 */
   getPersona(): Promise<Persona>;
   /** 修改人格并立即持久化。 */
@@ -642,6 +668,16 @@ export function createRuntimeBridge(customInvoke?: TauriInvoke): RuntimeBridge {
       transport.executeGuiAction(grantId, action, confirm),
     listGuiReceipts: (options) => transport.listGuiReceipts(options),
     listGuiAudits: (limit) => transport.listGuiAudits(limit),
+    getQqWin: () => transport.getQqWin(),
+    listQqWinWindows: () => transport.listQqWinWindows(),
+    updateQqWinSettings: (patch) => transport.updateQqWinSettings(patch),
+    setQqWinBinding: (input) => transport.setQqWinBinding(input),
+    updateQqWinBinding: (patch, confirm) =>
+      transport.updateQqWinBinding(patch, confirm),
+    clearQqWinBinding: (confirm) => transport.clearQqWinBinding(confirm),
+    pollQqWin: (forceVision) => transport.pollQqWin(forceVision),
+    listQqWinExchanges: (limit) => transport.listQqWinExchanges(limit),
+    listQqWinAudits: (limit) => transport.listQqWinAudits(limit),
     getPersona: () => transport.getPersona(),
     updatePersona: (input) => transport.updatePersona(input),
     resetPersona: () => transport.resetPersona(),

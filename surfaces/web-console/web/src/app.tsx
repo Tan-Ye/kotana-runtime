@@ -420,6 +420,19 @@ export function App({
         options?: Parameters<typeof store.listGuiReceipts>[0],
       ) => store.listGuiReceipts(options),
       listGuiAudits: (limit?: number) => store.listGuiAudits(limit),
+      getQqWin: () => store.getQqWin(),
+      listQqWinWindows: () => store.listQqWinWindows(),
+      updateQqWinSettings: (
+        patch: Parameters<typeof store.updateQqWinSettings>[0],
+      ) => store.updateQqWinSettings(patch),
+      setQqWinBinding: (input: Parameters<typeof store.setQqWinBinding>[0]) =>
+        store.setQqWinBinding(input),
+      updateQqWinBinding: (
+        patch: Parameters<typeof store.updateQqWinBinding>[0],
+        confirm?: boolean,
+      ) => store.updateQqWinBinding(patch, confirm),
+      clearQqWinBinding: (confirm: true) => store.clearQqWinBinding(confirm),
+      pollQqWin: (forceVision?: boolean) => store.pollQqWin(forceVision),
       refreshApprovals: () => store.refreshApprovals(),
     }),
     [store],
@@ -693,7 +706,8 @@ export function App({
     tab === "multimodal" ||
     tab === "web" ||
     tab === "desktop" ||
-    tab === "gui"
+    tab === "gui" ||
+    tab === "qqwin"
       ? tab
       : "vitals";
   const automationTab: AutomationTab = tab === "agents" ? "agents" : "watch";

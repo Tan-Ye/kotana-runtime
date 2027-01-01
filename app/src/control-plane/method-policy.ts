@@ -86,6 +86,10 @@ const READ_METHODS: readonly string[] = [
   "gui.preflight",
   "gui.receipts.list",
   "gui.audit.list",
+  "qqwin.get",
+  "qqwin.windows.list",
+  "qqwin.exchanges.list",
+  "qqwin.audit.list",
   "web.status",
   "web.config.get",
   "web.inspect",
@@ -172,6 +176,9 @@ const WRITE_METHODS: readonly string[] = [
   "gui.grant.update",
   "gui.grant.remove",
   "gui.action.execute",
+  "qqwin.settings.update",
+  "qqwin.binding.update",
+  "qqwin.poll",
   "web.config.update",
   "body.root.remove",
   "body.action.execute",
@@ -288,6 +295,22 @@ const DANGEROUS_METHODS: readonly {
       field: "confirm",
       value: true,
       message: "新增桌面 GUI 写授权必须携带 confirm=true 确认",
+    },
+  },
+  {
+    method: "qqwin.binding.set",
+    confirmation: {
+      field: "confirm",
+      value: true,
+      message: "绑定 QQ 测试小号窗口必须携带 confirm=true 确认",
+    },
+  },
+  {
+    method: "qqwin.binding.clear",
+    confirmation: {
+      field: "confirm",
+      value: true,
+      message: "解绑 QQ 测试小号窗口必须携带 confirm=true 确认",
     },
   },
 ];

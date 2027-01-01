@@ -3060,3 +3060,207 @@ export interface DesktopOperatorPreflightResultView {
   readonly occluded?: boolean;
   readonly hitRootHwnd?: string;
 }
+
+/* ==================== QQ 窗口受控私聊视图类型（Module 2B） ==================== */
+
+export type QqWindowFocusModeView = "queue_wait" | "temporary_activate_restore";
+
+export type QqWindowHealthView =
+  | "active"
+  | "binding_mismatch"
+  | "circuit_open"
+  | "window_not_found"
+  | "minimized"
+  | "hidden"
+  | "cloaked";
+
+export interface QqWindowBindingView {
+  readonly id: string;
+  readonly label: string;
+  readonly target: GuiWindowTargetView;
+  readonly allowedPeerTitles: readonly string[];
+  readonly coordinateSpace: GuiCoordinateSpaceView;
+  readonly chatCrop: DesktopBindingCropRectView;
+  readonly inputRegion: GuiRegionRectView;
+  readonly inputPoint: GuiPointView;
+  readonly submitKey: "enter" | "ctrl+enter";
+  readonly enabled: boolean;
+  readonly health: QqWindowHealthView;
+  readonly consecutiveFailures: number;
+  readonly lastFailureReason?: string;
+  readonly windowTitleSnapshot: string;
+  readonly processNameSnapshot: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly lastCheckedAt?: string;
+  readonly lastRepliedAt?: string;
+}
+
+export interface QqWindowBridgeSettingsView {
+  readonly schemaVersion: 1;
+  readonly enabled: boolean;
+  readonly pollingEnabled: boolean;
+  readonly pollIntervalMs: number;
+  readonly focusMode: QqWindowFocusModeView;
+  readonly ocrPreScreenEnabled: boolean;
+  readonly ocrLanguage: string;
+  readonly ocrScaleFactor: number;
+  readonly visionMaxTokens: number;
+  readonly diffPixelDeltaThreshold: number;
+  readonly diffMinChangedPixelRatio: number;
+  readonly diffMinDHashDistance: number;
+  readonly maxRepliesPerMinute: number;
+  readonly maxConsecutiveFailures: number;
+  readonly maxReplyChars: number;
+  readonly maxSegments: number;
+  readonly queueTtlMs: number;
+  readonly updatedAt: string;
+}
+
+export interface UpdateQqWindowBridgeSettingsViewInput {
+  readonly enabled?: boolean;
+  readonly pollingEnabled?: boolean;
+  readonly pollIntervalMs?: number;
+  readonly focusMode?: QqWindowFocusModeView;
+  readonly ocrPreScreenEnabled?: boolean;
+  readonly ocrLanguage?: string;
+  readonly ocrScaleFactor?: number;
+  readonly visionMaxTokens?: number;
+  readonly maxRepliesPerMinute?: number;
+  readonly maxConsecutiveFailures?: number;
+  readonly maxReplyChars?: number;
+  readonly maxSegments?: number;
+  readonly queueTtlMs?: number;
+  readonly confirm?: boolean;
+}
+
+export interface QqWindowBridgeRuntimeStateView {
+  readonly schemaVersion: 1;
+  readonly baselineSeeded: boolean;
+  readonly seenFingerprints: readonly string[];
+  readonly recentOutboundTexts: readonly string[];
+  readonly lastFrameSha256?: string;
+  readonly lastOcrTextSha256?: string;
+  readonly updatedAt: string;
+}
+
+export interface QqWindowPendingReplyView {
+  readonly id: string;
+  readonly peerTitle: string;
+  readonly inboundFingerprint: string;
+  readonly inboundPreview: string;
+  readonly expectedFrameSha256: string;
+  readonly segments: readonly string[];
+  readonly sessionId: string;
+  readonly queuedAt: string;
+  readonly expiresAt: string;
+  readonly attempts: number;
+  readonly lastWaitReason?: string;
+}
+
+export type QqWindowExchangeStatusView =
+  | "replied"
+  | "queued_waiting_focus"
+  | "queue_expired"
+  | "ignored_disabled"
+  | "ignored_no_binding"
+  | "ignored_unchanged"
+  | "ignored_blank"
+  | "ignored_ocr_unchanged"
+  | "ignored_window_unavailable"
+  | "ignored_baseline"
+  | "ignored_peer_not_whitelisted"
+  | "ignored_last_is_self"
+  | "ignored_no_left_message"
+  | "ignored_low_confidence"
+  | "ignored_echo"
+  | "ignored_duplicate"
+  | "blocked_paused"
+  | "blocked_budget"
+  | "blocked_rate_limited"
+  | "blocked_outbound_safety"
+  | "blocked_circuit_open"
+  | "binding_mismatch"
+  | "failed";
+
+export interface QqWindowExchangeRecordView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly bindingId?: string;
+  readonly status: QqWindowExchangeStatusView;
+  readonly peerTitle?: string;
+  readonly inboundFingerprint?: string;
+  readonly inboundPreview?: string;
+  readonly outboundPreview?: string;
+  readonly segmentCount?: number;
+  readonly focusMode: QqWindowFocusModeView;
+  readonly activated?: boolean;
+  readonly focusRestored?: boolean;
+  readonly usedCloudApi: boolean;
+  readonly errorCode?: string;
+  readonly diagnostic?: string;
+  readonly durationMs: number;
+  readonly createdAt: string;
+}
+
+export interface QqWindowBridgeAuditRecordView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly kind: string;
+  readonly summary: string;
+  readonly bindingId?: string;
+  readonly createdAt: string;
+}
+
+export interface QqWindowBridgeCountersView {
+  readonly polls: number;
+  readonly captures: number;
+  readonly unchangedSkipped: number;
+  readonly ocrSkipped: number;
+  readonly visionCalls: number;
+  readonly inboundDetected: number;
+  readonly repliesSent: number;
+  readonly repliesQueued: number;
+  readonly blockedByPause: number;
+  readonly blockedByBudget: number;
+  readonly blockedByRateLimit: number;
+  readonly blockedBySafety: number;
+  readonly mismatchDisarmed: number;
+  readonly circuitOpened: number;
+}
+
+export interface QqWindowBridgeSnapshotView {
+  readonly settings: QqWindowBridgeSettingsView;
+  readonly binding: QqWindowBindingView | null;
+  readonly state: QqWindowBridgeRuntimeStateView;
+  readonly pendingReply: QqWindowPendingReplyView | null;
+  readonly recentExchanges: readonly QqWindowExchangeRecordView[];
+  readonly recentAudits: readonly QqWindowBridgeAuditRecordView[];
+  readonly counters: QqWindowBridgeCountersView;
+  readonly paused: boolean;
+  readonly pollingActive: boolean;
+}
+
+export interface BindQqWindowViewInput {
+  readonly label?: string;
+  readonly target: GuiWindowTargetView;
+  readonly allowedPeerTitles: readonly string[];
+  readonly coordinateSpace?: GuiCoordinateSpaceView;
+  readonly chatCrop?: DesktopBindingCropRectView;
+  readonly inputRegion?: GuiRegionRectView;
+  readonly inputPoint?: GuiPointView;
+  readonly submitKey?: "enter" | "ctrl+enter";
+  readonly enabled?: boolean;
+  readonly confirm: true;
+}
+
+export interface UpdateQqWindowBindingViewPatch {
+  readonly label?: string;
+  readonly allowedPeerTitles?: readonly string[];
+  readonly coordinateSpace?: GuiCoordinateSpaceView;
+  readonly chatCrop?: DesktopBindingCropRectView;
+  readonly inputRegion?: GuiRegionRectView;
+  readonly inputPoint?: GuiPointView;
+  readonly submitKey?: "enter" | "ctrl+enter";
+  readonly enabled?: boolean;
+}

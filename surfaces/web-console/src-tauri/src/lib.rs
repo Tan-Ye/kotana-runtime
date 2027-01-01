@@ -143,6 +143,15 @@ const ALLOWED_METHODS: &[&str] = &[
     "gui.action.execute",
     "gui.receipts.list",
     "gui.audit.list",
+    "qqwin.get",
+    "qqwin.windows.list",
+    "qqwin.settings.update",
+    "qqwin.binding.set",
+    "qqwin.binding.update",
+    "qqwin.binding.clear",
+    "qqwin.poll",
+    "qqwin.exchanges.list",
+    "qqwin.audit.list",
     "proactive.get",
     "proactive.update",
     "proactive.trigger",
@@ -1533,6 +1542,9 @@ mod tests {
             KOTANA_GUI_EXECUTE_TIMEOUT
         );
         assert!(KOTANA_GUI_EXECUTE_TIMEOUT >= Duration::from_secs(300));
+        assert!(is_allowed_method("qqwin.get"));
+        assert!(is_allowed_method("qqwin.binding.set"));
+        assert!(is_allowed_method("qqwin.poll"));
     }
 
     #[test]

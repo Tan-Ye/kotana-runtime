@@ -38,8 +38,16 @@ import type {
   GuiAuditRecordView,
   GuiWriteGrantView,
   PreflightGuiGrantOptionsView,
+  BindQqWindowViewInput,
+  QqWindowBindingView,
+  QqWindowBridgeAuditRecordView,
+  QqWindowBridgeSettingsView,
+  QqWindowBridgeSnapshotView,
+  QqWindowExchangeRecordView,
   UpdateDesktopOperatorSettingsInputView,
   UpdateGuiGrantPatchView,
+  UpdateQqWindowBindingViewPatch,
+  UpdateQqWindowBridgeSettingsViewInput,
   CreatePersonInputView,
   CreatePersonResultView,
   ExternalChannel,
@@ -1198,6 +1206,51 @@ export class KotanaStore {
 
   listGuiAudits(limit?: number): Promise<readonly GuiAuditRecordView[]> {
     return this.bridge.listGuiAudits(limit);
+  }
+
+  getQqWin(): Promise<QqWindowBridgeSnapshotView> {
+    return this.bridge.getQqWin();
+  }
+
+  listQqWinWindows(): Promise<DesktopListWindowsResultView> {
+    return this.bridge.listQqWinWindows();
+  }
+
+  updateQqWinSettings(
+    patch: UpdateQqWindowBridgeSettingsViewInput,
+  ): Promise<QqWindowBridgeSettingsView> {
+    return this.bridge.updateQqWinSettings(patch);
+  }
+
+  setQqWinBinding(input: BindQqWindowViewInput): Promise<QqWindowBindingView> {
+    return this.bridge.setQqWinBinding(input);
+  }
+
+  updateQqWinBinding(
+    patch: UpdateQqWindowBindingViewPatch,
+    confirm?: boolean,
+  ): Promise<QqWindowBindingView> {
+    return this.bridge.updateQqWinBinding(patch, confirm);
+  }
+
+  clearQqWinBinding(confirm: true): Promise<{ readonly cleared: boolean }> {
+    return this.bridge.clearQqWinBinding(confirm);
+  }
+
+  pollQqWin(forceVision?: boolean): Promise<QqWindowExchangeRecordView> {
+    return this.bridge.pollQqWin(forceVision);
+  }
+
+  listQqWinExchanges(
+    limit?: number,
+  ): Promise<readonly QqWindowExchangeRecordView[]> {
+    return this.bridge.listQqWinExchanges(limit);
+  }
+
+  listQqWinAudits(
+    limit?: number,
+  ): Promise<readonly QqWindowBridgeAuditRecordView[]> {
+    return this.bridge.listQqWinAudits(limit);
   }
 
   /** 读取人格。 */

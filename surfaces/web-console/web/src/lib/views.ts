@@ -33,7 +33,8 @@ export type ObserverTab =
   | "multimodal"
   | "web"
   | "desktop"
-  | "gui";
+  | "gui"
+  | "qqwin";
 
 /** 自动化一级页下的二级页签。 */
 export type AutomationTab = "watch" | "agents";
@@ -147,6 +148,7 @@ const OBSERVER_TABS: readonly SubTab[] = [
   { value: "web", label: "网络探索" },
   { value: "desktop", label: "桌面感知" },
   { value: "gui", label: "受控操作" },
+  { value: "qqwin", label: "QQ 窗口私聊" },
 ];
 
 const AUTOMATION_TABS: readonly SubTab[] = [

@@ -47,6 +47,10 @@ import {
   GuiOperatorTab,
   type ObserverGuiActions,
 } from "@/components/observer-gui-panel";
+import {
+  QqWinObserverTab,
+  type ObserverQqWinActions,
+} from "@/components/observer-qqwin-panel";
 import { formatDateTime, formatShortDateTime } from "@/lib/format";
 import {
   ATTENTION_LABELS,
@@ -116,7 +120,8 @@ export interface ObserverActions
     ObserverMultimodalActions,
     ObserverWebActions,
     ObserverDesktopActions,
-    ObserverGuiActions {
+    ObserverGuiActions,
+    ObserverQqWinActions {
   readonly getLife: () => Promise<LifeSnapshotView>;
   readonly updateLifeSettings: (
     patch: UpdateLifeSettingsInput,
@@ -327,7 +332,9 @@ export function ObserverView({
                     ? "桌面感知"
                     : tab === "gui"
                       ? "受控操作"
-                      : "生命状态";
+                      : tab === "qqwin"
+                        ? "QQ 窗口私聊"
+                        : "生命状态";
 
   const summary =
     tab === "individual"
@@ -348,7 +355,9 @@ export function ObserverView({
                     ? "只读扫描候选窗口并管理强绑定三元组、本地 OCR 粗筛与云端视觉精读门禁。"
                     : tab === "gui"
                       ? "管理独立窗口操作许可、执行 T0 预检与受控 T1–T3 审批试操作，查看不可变回执与审计流水。"
-                      : "观察零成本本地潜意识状态（精力、心境、7 维情绪、10 维需求、注意力与检查点），随时可急停。";
+                      : tab === "qqwin"
+                        ? "管理测试小号 QQ 窗口强绑定、主人会话标题白名单、焦点排队策略与自动私聊流水审计。"
+                        : "观察零成本本地潜意识状态（精力、心境、7 维情绪、10 维需求、注意力与检查点），随时可急停。";
 
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -496,6 +505,14 @@ export function ObserverView({
         />
       ) : tab === "gui" ? (
         <GuiOperatorTab
+          busy={busy}
+          setBusy={setBusy}
+          setError={setError}
+          setNotice={setNotice}
+          actions={actions}
+        />
+      ) : tab === "qqwin" ? (
+        <QqWinObserverTab
           busy={busy}
           setBusy={setBusy}
           setError={setError}

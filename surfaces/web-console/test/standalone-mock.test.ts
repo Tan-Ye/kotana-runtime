@@ -606,3 +606,68 @@ test("离线桩完整走通受控操作 9 个 gui.* 接口与 T2/T3 审批收件
   const removed = await store.removeGuiGrant(grant.id);
   assert.deepEqual(removed, { removed: true });
 });
+
+test("离线桩完整走通 QQ 窗口私聊 9 个 qqwin.* 接口与 confirm=true 门禁", async () => {
+  const responder = createStandaloneMockResponder("D:/kotana-test-qqwin");
+  const invoke = createStandaloneMockInvoke(responder);
+  const transport = new TauriReadOnlyTransport({ invoke });
+  const store = new KotanaStore(transport as never);
+
+  const initial = await store.getQqWin();
+  assert.equal(initial.settings.enabled, false);
+  assert.equal(initial.settings.focusMode, "queue_wait");
+  assert.equal(initial.binding, null);
+
+  const windows = await store.listQqWinWindows();
+  assert.ok(windows.windows.length >= 1, "应返回示例 QQ 候选窗口");
+  const targetWin = windows.windows[0]!;
+
+  await assert.rejects(
+    store.setQqWinBinding({
+      label: "测试小号",
+      target: {
+        hwnd: targetWin.hwnd,
+        pid: targetWin.pid,
+        processStartTime: targetWin.processStartTime,
+      },
+      allowedPeerTitles: ["夜,太朦胧"],
+    } as never),
+  );
+
+  const bound = await store.setQqWinBinding({
+    label: "测试小号",
+    target: {
+      hwnd: targetWin.hwnd,
+      pid: targetWin.pid,
+      processStartTime: targetWin.processStartTime,
+    },
+    allowedPeerTitles: ["夜,太朦胧"],
+    confirm: true,
+  });
+  assert.equal(bound.target.hwnd, targetWin.hwnd);
+
+  await assert.rejects(
+    store.updateQqWinSettings({ focusMode: "temporary_activate_restore" }),
+  );
+  const updated = await store.updateQqWinSettings({
+    enabled: true,
+    focusMode: "temporary_activate_restore",
+    confirm: true,
+  });
+  assert.equal(updated.enabled, true);
+  assert.equal(updated.focusMode, "temporary_activate_restore");
+
+  const r1 = await store.pollQqWin();
+  assert.equal(r1.status, "ignored_baseline");
+  const r2 = await store.pollQqWin();
+  assert.equal(r2.status, "ignored_unchanged");
+
+  const exchanges = await store.listQqWinExchanges();
+  assert.equal(exchanges.length, 2);
+  const audits = await store.listQqWinAudits();
+  assert.ok(audits.length >= 3);
+
+  await assert.rejects(store.clearQqWinBinding(false as never));
+  const cleared = await store.clearQqWinBinding(true);
+  assert.deepEqual(cleared, { cleared: true });
+});

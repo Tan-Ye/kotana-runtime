@@ -32,8 +32,13 @@ import type {
   GuiCoordinateSpace,
   GuiPoint,
   GuiRegionRect,
+  GuiSubmitKeyName,
   UpdateDesktopOperatorSettingsInput,
 } from "../domain/desktop-operator.js";
+import type {
+  QqWindowFocusMode,
+  UpdateQqWindowBridgeSettingsInput,
+} from "../domain/qq-window-bridge.js";
 import type {
   UpdateWebExplorerConfigInput,
   WebExplorerSearchDepth,
@@ -1347,6 +1352,188 @@ export function createWebConsoleService(
         const limit = readOptionalPositiveInteger(payload, "limit");
         return runtime.desktopOperatorService.listAudits(limit ?? 50);
       }
+      case "qqwin.get":
+        return runtime.qqWindowBridgeService.getSnapshot();
+      case "qqwin.windows.list":
+        return runtime.qqWindowBridgeService.listCandidateWindows();
+      case "qqwin.settings.update": {
+        const object = readObject(payload);
+        const enabled = readOptionalBooleanField(object, "enabled");
+        const pollingEnabled = readOptionalBooleanField(object, "pollingEnabled");
+        const pollIntervalMs = readOptionalNumberStrict(object, "pollIntervalMs");
+        let focusMode: QqWindowFocusMode | undefined;
+        if (object.focusMode !== undefined) {
+          if (
+            object.focusMode !== "queue_wait" &&
+            object.focusMode !== "temporary_activate_restore"
+          ) {
+            throw new Error(
+              "focusMode 必须是 queue_wait 或 temporary_activate_restore",
+            );
+          }
+          focusMode = object.focusMode;
+        }
+        const ocrPreScreenEnabled = readOptionalBooleanField(
+          object,
+          "ocrPreScreenEnabled",
+        );
+        let ocrLanguage: string | undefined;
+        if (object.ocrLanguage !== undefined) {
+          if (typeof object.ocrLanguage !== "string") {
+            throw new Error("ocrLanguage 必须是字符串");
+          }
+          ocrLanguage = object.ocrLanguage;
+        }
+        const ocrScaleFactor = readOptionalNumberStrict(object, "ocrScaleFactor");
+        const visionMaxTokens = readOptionalNumberStrict(object, "visionMaxTokens");
+        const maxRepliesPerMinute = readOptionalNumberStrict(
+          object,
+          "maxRepliesPerMinute",
+        );
+        const maxConsecutiveFailures = readOptionalNumberStrict(
+          object,
+          "maxConsecutiveFailures",
+        );
+        const maxReplyChars = readOptionalNumberStrict(object, "maxReplyChars");
+        const maxSegments = readOptionalNumberStrict(object, "maxSegments");
+        const queueTtlMs = readOptionalNumberStrict(object, "queueTtlMs");
+        const patch: UpdateQqWindowBridgeSettingsInput = {
+          ...(enabled === undefined ? {} : { enabled }),
+          ...(pollingEnabled === undefined ? {} : { pollingEnabled }),
+          ...(pollIntervalMs === undefined ? {} : { pollIntervalMs }),
+          ...(focusMode === undefined ? {} : { focusMode }),
+          ...(ocrPreScreenEnabled === undefined ? {} : { ocrPreScreenEnabled }),
+          ...(ocrLanguage === undefined ? {} : { ocrLanguage }),
+          ...(ocrScaleFactor === undefined ? {} : { ocrScaleFactor }),
+          ...(visionMaxTokens === undefined ? {} : { visionMaxTokens }),
+          ...(maxRepliesPerMinute === undefined ? {} : { maxRepliesPerMinute }),
+          ...(maxConsecutiveFailures === undefined
+            ? {}
+            : { maxConsecutiveFailures }),
+          ...(maxReplyChars === undefined ? {} : { maxReplyChars }),
+          ...(maxSegments === undefined ? {} : { maxSegments }),
+          ...(queueTtlMs === undefined ? {} : { queueTtlMs }),
+        };
+        return runtime.qqWindowBridgeService.updateSettings(patch, {
+          confirm: object.confirm === true,
+        });
+      }
+      case "qqwin.binding.set": {
+        const object = readObject(payload);
+        const targetRaw = readObject(object.target);
+        const hwnd = readString(targetRaw, "hwnd");
+        const pid = readOptionalPositiveInteger(targetRaw, "pid");
+        const processStartTime = readString(targetRaw, "processStartTime");
+        if (pid === undefined) {
+          throw new Error("qqwin.binding.set 的 target.pid 必须是正整数");
+        }
+        const allowedPeerTitles = parseNonEmptyStringArray(
+          object.allowedPeerTitles,
+          "allowedPeerTitles",
+        );
+        let label: string | undefined;
+        if (object.label !== undefined) {
+          if (typeof object.label !== "string") {
+            throw new Error("label 必须是字符串");
+          }
+          label = object.label;
+        }
+        const coordinateSpace = parseOptionalGuiCoordinateSpace(
+          object.coordinateSpace,
+        );
+        const chatCrop = parseDesktopCropRect(object.chatCrop);
+        const inputRegion =
+          object.inputRegion === undefined
+            ? undefined
+            : parseDesktopCropRect(object.inputRegion);
+        const inputPoint =
+          object.inputPoint === undefined
+            ? undefined
+            : parseGuiPoint(object.inputPoint);
+        const submitKey = parseOptionalGuiSubmitKey(object.submitKey);
+        const enabled = readOptionalBooleanField(object, "enabled");
+        return runtime.qqWindowBridgeService.bindWindow({
+          ...(label === undefined ? {} : { label }),
+          target: { hwnd, pid, processStartTime },
+          allowedPeerTitles,
+          ...(coordinateSpace === undefined ? {} : { coordinateSpace }),
+          ...(chatCrop === undefined ? {} : { chatCrop }),
+          ...(inputRegion === undefined ? {} : { inputRegion }),
+          ...(inputPoint === undefined ? {} : { inputPoint }),
+          ...(submitKey === undefined ? {} : { submitKey }),
+          ...(enabled === undefined ? {} : { enabled }),
+          confirm: object.confirm === true,
+        });
+      }
+      case "qqwin.binding.update": {
+        const object = readObject(payload);
+        let label: string | undefined;
+        if (object.label !== undefined) {
+          if (typeof object.label !== "string") {
+            throw new Error("label 必须是字符串");
+          }
+          label = object.label;
+        }
+        const allowedPeerTitles =
+          object.allowedPeerTitles === undefined
+            ? undefined
+            : parseNonEmptyStringArray(
+                object.allowedPeerTitles,
+                "allowedPeerTitles",
+              );
+        const coordinateSpace = parseOptionalGuiCoordinateSpace(
+          object.coordinateSpace,
+        );
+        const chatCrop =
+          object.chatCrop === undefined
+            ? undefined
+            : parseDesktopCropRect(object.chatCrop);
+        const inputRegion =
+          object.inputRegion === undefined
+            ? undefined
+            : parseDesktopCropRect(object.inputRegion);
+        const inputPoint =
+          object.inputPoint === undefined
+            ? undefined
+            : parseGuiPoint(object.inputPoint);
+        const submitKey = parseOptionalGuiSubmitKey(object.submitKey);
+        const enabled = readOptionalBooleanField(object, "enabled");
+        return runtime.qqWindowBridgeService.updateBinding(
+          {
+            ...(label === undefined ? {} : { label }),
+            ...(allowedPeerTitles === undefined ? {} : { allowedPeerTitles }),
+            ...(coordinateSpace === undefined ? {} : { coordinateSpace }),
+            ...(chatCrop === undefined ? {} : { chatCrop }),
+            ...(inputRegion === undefined ? {} : { inputRegion }),
+            ...(inputPoint === undefined ? {} : { inputPoint }),
+            ...(submitKey === undefined ? {} : { submitKey }),
+            ...(enabled === undefined ? {} : { enabled }),
+          },
+          { confirm: object.confirm === true },
+        );
+      }
+      case "qqwin.binding.clear": {
+        const object = readObject(payload);
+        await runtime.qqWindowBridgeService.unbindWindow({
+          confirm: object.confirm === true,
+        });
+        return { cleared: true };
+      }
+      case "qqwin.poll": {
+        const object = readObject(payload);
+        const forceVision = readOptionalBooleanField(object, "forceVision");
+        return runtime.qqWindowBridgeService.pollOnce(
+          forceVision === undefined ? undefined : { forceVision },
+        );
+      }
+      case "qqwin.exchanges.list": {
+        const limit = readOptionalPositiveInteger(payload, "limit");
+        return runtime.qqWindowBridgeService.listExchanges(limit ?? 30);
+      }
+      case "qqwin.audit.list": {
+        const limit = readOptionalPositiveInteger(payload, "limit");
+        return runtime.qqWindowBridgeService.listAudits(limit ?? 40);
+      }
       case "proactive.trigger":
         return { text: await runtime.proactiveService.triggerNow() };
       case "pet.get": {
@@ -2238,6 +2425,33 @@ function parseGuiRegions(raw: unknown): readonly GuiRegionRect[] {
     }
     return { unit, x, y, width, height };
   });
+}
+
+function parseOptionalGuiSubmitKey(
+  raw: unknown,
+): GuiSubmitKeyName | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === "enter" || raw === "ctrl+enter") {
+    return raw;
+  }
+  throw new Error(`submitKey 必须是 enter 或 ctrl+enter：${String(raw)}`);
+}
+
+function parseNonEmptyStringArray(
+  raw: unknown,
+  field: string,
+): readonly string[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(`${field} 必须是非空字符串数组`);
+  }
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string" || item.trim().length === 0) {
+      throw new Error(`${field} 每项必须是非空字符串`);
+    }
+    out.push(item.trim());
+  }
+  return out;
 }
 
 const VALID_GUI_RECEIPT_STATUSES: ReadonlySet<string> = new Set<GuiActionReceiptStatus>([

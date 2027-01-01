@@ -36,8 +36,16 @@ import type {
   GuiAuditRecordView,
   GuiWriteGrantView,
   PreflightGuiGrantOptionsView,
+  BindQqWindowViewInput,
+  QqWindowBindingView,
+  QqWindowBridgeAuditRecordView,
+  QqWindowBridgeSettingsView,
+  QqWindowBridgeSnapshotView,
+  QqWindowExchangeRecordView,
   UpdateDesktopOperatorSettingsInputView,
   UpdateGuiGrantPatchView,
+  UpdateQqWindowBindingViewPatch,
+  UpdateQqWindowBridgeSettingsViewInput,
   CreatePersonInputView,
   CreatePersonResultView,
   ExternalChannel,
@@ -738,6 +746,63 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
 
   listGuiAudits(limit?: number): Promise<readonly GuiAuditRecordView[]> {
     return this.request("gui.audit.list", limit === undefined ? {} : { limit });
+  }
+
+  getQqWin(): Promise<QqWindowBridgeSnapshotView> {
+    return this.request("qqwin.get", null);
+  }
+
+  listQqWinWindows(): Promise<DesktopListWindowsResultView> {
+    return this.request("qqwin.windows.list", null);
+  }
+
+  updateQqWinSettings(
+    patch: UpdateQqWindowBridgeSettingsViewInput,
+  ): Promise<QqWindowBridgeSettingsView> {
+    return this.request("qqwin.settings.update", patch);
+  }
+
+  setQqWinBinding(input: BindQqWindowViewInput): Promise<QqWindowBindingView> {
+    return this.request("qqwin.binding.set", input);
+  }
+
+  updateQqWinBinding(
+    patch: UpdateQqWindowBindingViewPatch,
+    confirm?: boolean,
+  ): Promise<QqWindowBindingView> {
+    return this.request("qqwin.binding.update", {
+      ...patch,
+      ...(confirm === undefined ? {} : { confirm }),
+    });
+  }
+
+  clearQqWinBinding(confirm: true): Promise<{ readonly cleared: boolean }> {
+    return this.request("qqwin.binding.clear", { confirm });
+  }
+
+  pollQqWin(forceVision?: boolean): Promise<QqWindowExchangeRecordView> {
+    return this.request(
+      "qqwin.poll",
+      forceVision === undefined ? {} : { forceVision },
+    );
+  }
+
+  listQqWinExchanges(
+    limit?: number,
+  ): Promise<readonly QqWindowExchangeRecordView[]> {
+    return this.request(
+      "qqwin.exchanges.list",
+      limit === undefined ? {} : { limit },
+    );
+  }
+
+  listQqWinAudits(
+    limit?: number,
+  ): Promise<readonly QqWindowBridgeAuditRecordView[]> {
+    return this.request(
+      "qqwin.audit.list",
+      limit === undefined ? {} : { limit },
+    );
   }
 
   getWebStatus(): Promise<WebExplorerStatusView> {

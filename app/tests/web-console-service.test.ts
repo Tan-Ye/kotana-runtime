@@ -1533,4 +1533,61 @@ describe("createWebConsoleService", () => {
       service.handle("gui.receipts.list", { status: "bogus_status" }),
     ).rejects.toThrow("不支持的 GUI 回执状态");
   });
+
+  it("qqwin.* 控制面方法与 Tauri ALLOWED_METHODS 白名单完全对齐且绑定/解绑强制 confirm=true", async () => {
+    const dataDir = makeDataDir();
+    const { runtime } = fakeRuntime(dataDir);
+    const bindWindow = vi.fn(async () => ({ id: "qqwin-1" }));
+    const unbindWindow = vi.fn(async () => undefined);
+    (runtime as unknown as Record<string, unknown>).qqWindowBridgeService = {
+      getSnapshot: async () => ({ paused: false, pollingActive: false }),
+      listCandidateWindows: async () => ({ schemaVersion: 1, windows: [], total: 0, skippedInaccessible: 0 }),
+      updateSettings: async (patch: Record<string, unknown>, opts?: { confirm?: boolean }) => {
+        if (patch.focusMode === "temporary_activate_restore" && opts?.confirm !== true) {
+          throw new Error("需要显式确认（confirm=true）");
+        }
+        return patch;
+      },
+      bindWindow,
+      updateBinding: async () => ({ id: "qqwin-1" }),
+      unbindWindow,
+      pollOnce: async () => ({ status: "ignored_unchanged" }),
+      listExchanges: async () => [],
+      listAudits: async () => [],
+    };
+
+    const service = createWebConsoleService(runtime);
+    expect(await service.handle("qqwin.get", {})).toMatchObject({ paused: false });
+    expect(await service.handle("qqwin.windows.list", {})).toMatchObject({ total: 0 });
+    expect(await service.handle("qqwin.exchanges.list", { limit: 10 })).toEqual([]);
+    expect(await service.handle("qqwin.audit.list", { limit: 10 })).toEqual([]);
+    expect(await service.handle("qqwin.poll", { forceVision: true })).toEqual({ status: "ignored_unchanged" });
+
+    await expect(service.handle("qqwin.binding.set", {
+      target: { hwnd: "0x10", pid: 100, processStartTime: "123" },
+      allowedPeerTitles: ["夜,太朦胧"],
+    })).rejects.toThrow("confirm=true");
+    expect(bindWindow).not.toHaveBeenCalled();
+    expect(await service.handle("qqwin.binding.set", {
+      target: { hwnd: "0x10", pid: 100, processStartTime: "123" },
+      allowedPeerTitles: ["夜,太朦胧"],
+      confirm: true,
+    })).toEqual({ id: "qqwin-1" });
+
+    await expect(service.handle("qqwin.binding.clear", {})).rejects.toThrow("confirm=true");
+    expect(unbindWindow).not.toHaveBeenCalled();
+    expect(await service.handle("qqwin.binding.clear", { confirm: true })).toEqual({ cleared: true });
+
+    await expect(service.handle("qqwin.settings.update", { focusMode: "temporary_activate_restore" })).rejects.toThrow("confirm=true");
+    expect(await service.handle("qqwin.settings.update", { focusMode: "temporary_activate_restore", confirm: true })).toEqual({ focusMode: "temporary_activate_restore" });
+
+    const tauriSrc = readFileSync(new URL("../../surfaces/web-console/src-tauri/src/lib.rs", import.meta.url), "utf8");
+    for (const m of [
+      "qqwin.get", "qqwin.windows.list", "qqwin.settings.update",
+      "qqwin.binding.set", "qqwin.binding.update", "qqwin.binding.clear",
+      "qqwin.poll", "qqwin.exchanges.list", "qqwin.audit.list",
+    ]) {
+      expect(tauriSrc).toContain(`"${m}"`);
+    }
+  });
 });

@@ -83,6 +83,12 @@ import type {
   GuiAuditRecordView,
   GuiRegionRectView,
   GuiWriteGrantView,
+  QqWindowBindingView,
+  QqWindowBridgeAuditRecordView,
+  QqWindowBridgeRuntimeStateView,
+  QqWindowBridgeSettingsView,
+  QqWindowExchangeRecordView,
+  QqWindowFocusModeView,
 } from "./types.ts";
 
 /** 独立桩宿主对外提供的两个处理入口（对应 Tauri 的两个 invoke 命令）。 */
@@ -1604,6 +1610,60 @@ export function createStandaloneMockResponder(
       createdAt: iso(-600_000),
     },
   ];
+  let mockQqWinSettings: QqWindowBridgeSettingsView = {
+    schemaVersion: 1,
+    enabled: false,
+    pollingEnabled: false,
+    pollIntervalMs: 4_000,
+    focusMode: "queue_wait",
+    ocrPreScreenEnabled: true,
+    ocrLanguage: "zh-Hans-CN",
+    ocrScaleFactor: 2,
+    visionMaxTokens: 4_096,
+    diffPixelDeltaThreshold: 12,
+    diffMinChangedPixelRatio: 0.002,
+    diffMinDHashDistance: 2,
+    maxRepliesPerMinute: 6,
+    maxConsecutiveFailures: 3,
+    maxReplyChars: 360,
+    maxSegments: 3,
+    queueTtlMs: 120_000,
+    updatedAt: iso(-600_000),
+  };
+  let mockQqWinBinding: QqWindowBindingView | null = null;
+  let mockQqWinState: QqWindowBridgeRuntimeStateView = {
+    schemaVersion: 1,
+    baselineSeeded: false,
+    seenFingerprints: [],
+    recentOutboundTexts: [],
+    updatedAt: iso(-600_000),
+  };
+  let mockQqWinExchanges: QqWindowExchangeRecordView[] = [];
+  let mockQqWinAudits: QqWindowBridgeAuditRecordView[] = [
+    {
+      schemaVersion: 1,
+      id: "qqa-seed-1",
+      kind: "settings.updated",
+      summary: "离线检视模式已初始化 QQ 窗口私聊默认设置（总开关关闭、排队不抢焦点）",
+      createdAt: iso(-600_000),
+    },
+  ];
+  const mockQqWinCounters = {
+    polls: 0,
+    captures: 0,
+    unchangedSkipped: 0,
+    ocrSkipped: 0,
+    visionCalls: 0,
+    inboundDetected: 0,
+    repliesSent: 0,
+    repliesQueued: 0,
+    blockedByPause: 0,
+    blockedByBudget: 0,
+    blockedByRateLimit: 0,
+    blockedBySafety: 0,
+    mismatchDisarmed: 0,
+    circuitOpened: 0,
+  };
   const mockGuiCounters = {
     preflights: 0,
     completed: 0,
@@ -4303,6 +4363,278 @@ export function createStandaloneMockResponder(
       case "gui.audit.list": {
         const limit = Math.max(1, Number(args["limit"] ?? 50));
         return mockGuiAudits.slice(-limit);
+      }
+      case "qqwin.get":
+        return {
+          settings: mockQqWinSettings,
+          binding: mockQqWinBinding,
+          state: mockQqWinState,
+          pendingReply: null,
+          recentExchanges: mockQqWinExchanges.slice(-30),
+          recentAudits: mockQqWinAudits.slice(-40),
+          counters: { ...mockQqWinCounters },
+          paused: executionControl.paused,
+          pollingActive:
+            !executionControl.paused &&
+            mockQqWinSettings.enabled &&
+            mockQqWinSettings.pollingEnabled &&
+            mockQqWinBinding !== null &&
+            mockQqWinBinding.enabled &&
+            mockQqWinBinding.health !== "binding_mismatch" &&
+            mockQqWinBinding.health !== "circuit_open",
+        };
+      case "qqwin.windows.list": {
+        const filtered = mockDesktopWindows.filter((w) =>
+          w.processName.toLowerCase().includes("qq"),
+        );
+        return {
+          schemaVersion: 1,
+          windows: filtered,
+          total: filtered.length,
+          skippedInaccessible: 0,
+        };
+      }
+      case "qqwin.settings.update": {
+        const nextMode = args["focusMode"] as QqWindowFocusModeView | undefined;
+        if (
+          nextMode === "temporary_activate_restore" &&
+          mockQqWinSettings.focusMode !== "temporary_activate_restore" &&
+          args["confirm"] !== true
+        ) {
+          throw new Error(
+            "开启「临时置前发送后切回原窗口」需要显式确认（confirm=true）",
+          );
+        }
+        mockQqWinSettings = {
+          ...mockQqWinSettings,
+          ...(typeof args["enabled"] === "boolean"
+            ? { enabled: args["enabled"] }
+            : {}),
+          ...(typeof args["pollingEnabled"] === "boolean"
+            ? { pollingEnabled: args["pollingEnabled"] }
+            : {}),
+          ...(typeof args["pollIntervalMs"] === "number"
+            ? { pollIntervalMs: args["pollIntervalMs"] }
+            : {}),
+          ...(nextMode === "queue_wait" ||
+          nextMode === "temporary_activate_restore"
+            ? { focusMode: nextMode }
+            : {}),
+          ...(typeof args["ocrPreScreenEnabled"] === "boolean"
+            ? { ocrPreScreenEnabled: args["ocrPreScreenEnabled"] }
+            : {}),
+          ...(typeof args["maxRepliesPerMinute"] === "number"
+            ? { maxRepliesPerMinute: args["maxRepliesPerMinute"] }
+            : {}),
+          ...(typeof args["maxReplyChars"] === "number"
+            ? { maxReplyChars: args["maxReplyChars"] }
+            : {}),
+          ...(typeof args["maxSegments"] === "number"
+            ? { maxSegments: args["maxSegments"] }
+            : {}),
+          updatedAt: iso(0),
+        };
+        mockQqWinAudits = [
+          ...mockQqWinAudits,
+          {
+            schemaVersion: 1,
+            id: `qqa-${mockQqWinAudits.length + 1}`,
+            kind: "settings.updated",
+            summary: `更新设置（enabled=${mockQqWinSettings.enabled}, polling=${mockQqWinSettings.pollingEnabled}, focusMode=${mockQqWinSettings.focusMode}）`,
+            createdAt: iso(0),
+          },
+        ];
+        return mockQqWinSettings;
+      }
+      case "qqwin.binding.set": {
+        if (args["confirm"] !== true) {
+          throw new Error("绑定 QQ 测试小号窗口必须携带 confirm=true 确认");
+        }
+        const targetRaw = (args["target"] ?? {}) as Record<string, unknown>;
+        const hwnd = String(targetRaw["hwnd"] ?? "");
+        const pid = Number(targetRaw["pid"] ?? 0);
+        const start = String(targetRaw["processStartTime"] ?? "");
+        const peers = Array.isArray(args["allowedPeerTitles"])
+          ? args["allowedPeerTitles"]
+              .filter((p): p is string => typeof p === "string")
+              .map((p) => p.trim())
+              .filter(Boolean)
+          : [];
+        if (!hwnd || pid <= 0 || !start || peers.length === 0) {
+          throw new Error("请完整提供窗口三元组与主人白名单标题");
+        }
+        const matchedWin = mockDesktopWindows.find((w) => w.hwnd === hwnd);
+        mockQqWinBinding = {
+          id: "qqwin-mock-1",
+          label:
+            typeof args["label"] === "string" && args["label"].trim()
+              ? args["label"].trim()
+              : "QQ 测试小号",
+          target: { hwnd, pid, processStartTime: start },
+          allowedPeerTitles: peers,
+          coordinateSpace: "client",
+          chatCrop: { unit: "normalized", x: 0.33, y: 0, width: 0.67, height: 1 },
+          inputRegion: {
+            unit: "normalized",
+            x: 0.33,
+            y: 0.74,
+            width: 0.64,
+            height: 0.15,
+          },
+          inputPoint: { unit: "normalized", x: 0.55, y: 0.8 },
+          submitKey:
+            args["submitKey"] === "ctrl+enter" ? "ctrl+enter" : "enter",
+          enabled: true,
+          health: matchedWin?.isMinimized ? "minimized" : "active",
+          consecutiveFailures: 0,
+          windowTitleSnapshot: matchedWin?.title ?? "QQ",
+          processNameSnapshot: matchedWin?.processName ?? "QQ.exe",
+          createdAt: iso(0),
+          updatedAt: iso(0),
+        };
+        mockQqWinState = {
+          schemaVersion: 1,
+          baselineSeeded: false,
+          seenFingerprints: [],
+          recentOutboundTexts: [],
+          updatedAt: iso(0),
+        };
+        mockQqWinAudits = [
+          ...mockQqWinAudits,
+          {
+            schemaVersion: 1,
+            id: `qqa-${mockQqWinAudits.length + 1}`,
+            kind: "binding.set",
+            summary: `离线绑定窗口：${mockQqWinBinding.label}（${hwnd} pid=${pid}）`,
+            bindingId: mockQqWinBinding.id,
+            createdAt: iso(0),
+          },
+        ];
+        return mockQqWinBinding;
+      }
+      case "qqwin.binding.update": {
+        if (mockQqWinBinding === null) {
+          throw new Error("当前还没有已绑定的 QQ 窗口");
+        }
+        const resetCircuit =
+          args["enabled"] === true &&
+          mockQqWinBinding.health === "circuit_open";
+        if (resetCircuit && args["confirm"] !== true) {
+          throw new Error("解除熔断需要显式确认（confirm=true）");
+        }
+        mockQqWinBinding = {
+          ...mockQqWinBinding,
+          ...(typeof args["enabled"] === "boolean"
+            ? { enabled: args["enabled"] }
+            : {}),
+          ...(resetCircuit ? { health: "active", consecutiveFailures: 0 } : {}),
+          updatedAt: iso(0),
+        };
+        return mockQqWinBinding;
+      }
+      case "qqwin.binding.clear": {
+        if (args["confirm"] !== true) {
+          throw new Error("解绑 QQ 测试小号窗口必须携带 confirm=true 确认");
+        }
+        mockQqWinBinding = null;
+        mockQqWinState = {
+          schemaVersion: 1,
+          baselineSeeded: false,
+          seenFingerprints: [],
+          recentOutboundTexts: [],
+          updatedAt: iso(0),
+        };
+        mockQqWinAudits = [
+          ...mockQqWinAudits,
+          {
+            schemaVersion: 1,
+            id: `qqa-${mockQqWinAudits.length + 1}`,
+            kind: "binding.cleared",
+            summary: "已解绑 QQ 窗口并清空待发队列与缓存帧",
+            createdAt: iso(0),
+          },
+        ];
+        return { cleared: true };
+      }
+      case "qqwin.poll": {
+        mockQqWinCounters.polls += 1;
+        let rec: QqWindowExchangeRecordView;
+        if (executionControl.paused) {
+          mockQqWinCounters.blockedByPause += 1;
+          rec = {
+            schemaVersion: 1,
+            id: `qqex-${mockQqWinExchanges.length + 1}`,
+            status: "blocked_paused",
+            focusMode: mockQqWinSettings.focusMode,
+            usedCloudApi: false,
+            errorCode: "PAUSED",
+            diagnostic: "已急停，暂停执行 QQ 窗口检测。",
+            durationMs: 2,
+            createdAt: iso(0),
+          };
+        } else if (!mockQqWinSettings.enabled) {
+          rec = {
+            schemaVersion: 1,
+            id: `qqex-${mockQqWinExchanges.length + 1}`,
+            status: "ignored_disabled",
+            focusMode: mockQqWinSettings.focusMode,
+            usedCloudApi: false,
+            diagnostic: "QQ 窗口私聊总开关未开启。",
+            durationMs: 1,
+            createdAt: iso(0),
+          };
+        } else if (mockQqWinBinding === null) {
+          rec = {
+            schemaVersion: 1,
+            id: `qqex-${mockQqWinExchanges.length + 1}`,
+            status: "ignored_no_binding",
+            focusMode: mockQqWinSettings.focusMode,
+            usedCloudApi: false,
+            diagnostic: "尚未绑定测试小号 QQ 窗口。",
+            durationMs: 1,
+            createdAt: iso(0),
+          };
+        } else if (!mockQqWinState.baselineSeeded) {
+          mockQqWinCounters.captures += 1;
+          mockQqWinCounters.visionCalls += 1;
+          mockQqWinState = { ...mockQqWinState, baselineSeeded: true, updatedAt: iso(0) };
+          rec = {
+            schemaVersion: 1,
+            id: `qqex-${mockQqWinExchanges.length + 1}`,
+            bindingId: mockQqWinBinding.id,
+            status: "ignored_baseline",
+            peerTitle: mockQqWinBinding.allowedPeerTitles[0],
+            focusMode: mockQqWinSettings.focusMode,
+            usedCloudApi: true,
+            diagnostic: "离线示例：首帧基线播种完成。",
+            durationMs: 120,
+            createdAt: iso(0),
+          };
+        } else {
+          mockQqWinCounters.captures += 1;
+          mockQqWinCounters.unchangedSkipped += 1;
+          rec = {
+            schemaVersion: 1,
+            id: `qqex-${mockQqWinExchanges.length + 1}`,
+            bindingId: mockQqWinBinding.id,
+            status: "ignored_unchanged",
+            focusMode: mockQqWinSettings.focusMode,
+            usedCloudApi: false,
+            diagnostic: "离线示例：画面无变化。",
+            durationMs: 18,
+            createdAt: iso(0),
+          };
+        }
+        mockQqWinExchanges = [...mockQqWinExchanges, rec];
+        return rec;
+      }
+      case "qqwin.exchanges.list": {
+        const limit = Math.max(1, Number(args["limit"] ?? 30));
+        return mockQqWinExchanges.slice(-limit);
+      }
+      case "qqwin.audit.list": {
+        const limit = Math.max(1, Number(args["limit"] ?? 40));
+        return mockQqWinAudits.slice(-limit);
       }
       case "proactive.get":
         return proactive;
