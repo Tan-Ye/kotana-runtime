@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeProvider } from "../../src/adapters/providers/fake-provider.js";
 import type { AgentTask } from "../../src/ports/agent-executor.js";
+import type { DesktopObserverPort, DesktopWindowInfo } from "../../src/ports/desktop-observer.js";
 import { createRuntime } from "../../src/runtime/create-runtime.js";
 
 const temporaryDirectories: string[] = [];
@@ -467,6 +468,110 @@ describe("createRuntime", () => {
         endpoint: "http://127.0.0.1:8080",
       },
     });
+  });
+
+  it("qqWindowBridgeService 帧缓存路径位于 desktopObserverCacheDir 子目录内", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-runtime-qqwin-cache-"));
+    temporaryDirectories.push(dataDir);
+    const capturedOutputPaths: string[] = [];
+    const target = {
+      hwnd: "0x1234",
+      pid: 1001,
+      processStartTime: "134400000000000000",
+    };
+    const fakeWindow: DesktopWindowInfo = {
+      ...target,
+      processStartTimeIso: "2026-12-30T08:00:00.000Z",
+      processName: "QQ",
+      executablePath: "C:\\QQ\\QQ.exe",
+      title: "QQ",
+      className: "Chrome_WidgetWin_1",
+      state: "normal",
+      bounds: { x: 0, y: 0, width: 1200, height: 800 },
+      clientBounds: { x: 0, y: 0, width: 1200, height: 800 },
+      dpi: 96,
+      scaleFactor: 1,
+      isForeground: false,
+      isMinimized: false,
+      isVisible: true,
+      isCloaked: false,
+      zOrder: 1,
+    };
+    const spyPort: DesktopObserverPort = {
+      listWindows: async () => ({
+        schemaVersion: 1,
+        windows: [fakeWindow],
+        total: 1,
+        skippedInaccessible: 0,
+      }),
+      inspectWindow: async () => ({
+        schemaVersion: 1,
+        window: fakeWindow,
+        capturable: true,
+      }),
+      capture: async (_target, options) => {
+        if (options?.outputPath) {
+          capturedOutputPaths.push(options.outputPath);
+        }
+        return {
+          schemaVersion: 1,
+          target,
+          windowSize: { width: 1200, height: 800 },
+          coordinateSpace: "client",
+          appliedCrop: { x: 0, y: 0, width: 800, height: 800 },
+          imageSize: { width: 800, height: 800 },
+          dpi: 96,
+          scaleFactor: 1,
+          outputPath: options?.outputPath ?? null,
+          byteLength: 10,
+          fingerprint: {
+            sha256: "a".repeat(64),
+            dHash: "0".repeat(16),
+            meanLuma: 128,
+            lumaStdDev: 20,
+            isLikelyBlank: true,
+          },
+          capturedAt: "2026-12-30T08:00:00.000Z",
+          durationMs: 1,
+        };
+      },
+      diff: async () => {
+        throw new Error("not used");
+      },
+      ocrImage: async () => {
+        throw new Error("not used");
+      },
+      ocrWindow: async () => {
+        throw new Error("not used");
+      },
+      uiaTree: async () => {
+        throw new Error("not used");
+      },
+    };
+
+    const runtime = createRuntime({
+      config: {
+        environment: "development",
+        mode: "development",
+        dataDir,
+        installDir: dataDir,
+      },
+      provider: new FakeProvider(),
+      desktopObserverPort: spyPort,
+      now: () => "2026-12-30T08:00:00.000Z",
+    });
+
+    await runtime.qqWindowBridgeService.bindWindow({
+      target,
+      allowedPeerTitles: ["测试好友"],
+      confirm: true,
+    });
+    await runtime.qqWindowBridgeService.updateSettings({ enabled: true });
+    await runtime.qqWindowBridgeService.pollOnce();
+
+    expect(capturedOutputPaths).toEqual([
+      join(dataDir, "cache", "desktop-observer", "qq-window-bridge", "current.png"),
+    ]);
   });
 });
 

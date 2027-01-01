@@ -962,7 +962,7 @@ export function createRuntime(
       observerPort: desktopObserverPort,
       operatorPort: desktopOperatorPort,
       store: qqWindowBridgeStore,
-      cacheDir: path.join(config.dataDir, "cache", "qq-window-bridge"),
+      cacheDir: path.join(toolPaths.desktopObserverCacheDir, "qq-window-bridge"),
       cognitionGateway,
       getRuntimeService: () => companion.runtimeService,
       sessionService,

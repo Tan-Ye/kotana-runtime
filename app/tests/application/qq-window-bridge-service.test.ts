@@ -901,4 +901,103 @@ describe("QqWindowBridgeService (Module 2A)", () => {
     expect(after.pendingReply).toBeNull();
     expect(after.pollingActive).toBe(false);
   });
+
+  it("焦点微重绘导致 sha256 变化但感知 diff 未变时锁内 TOCTOU 放行并发送", async () => {
+    let isOperable = false;
+    const ctx = await setup({
+      captureShas: ["sha-base", "sha-msg", "sha-msg", "sha-focus-微变", "sha-after"],
+      diffChanged: true,
+      visionReplies: [
+        makeVisionJson("夜,太朦胧", []),
+        makeVisionJson("夜,太朦胧", [{ side: "left", text: "焦点微重绘测试", timeHint: "12:30" }]),
+      ],
+      operatorPort: {
+        preflight: vi.fn(async () => ({
+          schemaVersion: 1 as const,
+          checkedAt: "2027-01-01T00:00:00.000Z",
+          target: TARGET,
+          coordinateSpace: "client" as const,
+          screenPoint: { x: 760, y: 740 },
+          localPoint: { x: 660, y: 640 },
+          window: WINDOW_INFO,
+          isForeground: isOperable,
+          isMinimized: false,
+          occluded: !isOperable,
+          elevatedTarget: false,
+          sameSession: true,
+          withinAllowedRegion: true,
+          operable: isOperable,
+          blockers: isOperable ? [] : ["WINDOW_NOT_FOREGROUND"],
+          durationMs: 5,
+        })),
+      },
+    });
+    const baseDiff = ctx.observerPort.diff;
+    let diffCalls = 0;
+    ctx.observerPort.diff = vi.fn(async (...args) => {
+      diffCalls += 1;
+      // 第 1 次是 poll2 对比 base vs msg（changed=true）；第 2 次是锁内 TOCTOU 对比 previous vs verify（焦点微变，changed=false）
+      if (diffCalls === 2) {
+        const res = await baseDiff(...args);
+        return { ...res, changed: false, changedPixelRatio: 0.0002, dHashDistance: 0 };
+      }
+      return baseDiff(...args);
+    });
+
+    await ctx.service.bindWindow({
+      target: TARGET,
+      allowedPeerTitles: ["夜,太朦胧"],
+      confirm: true,
+    });
+    await ctx.service.updateSettings({ enabled: true });
+    await ctx.service.pollOnce();
+
+    const q = await ctx.service.pollOnce();
+    expect(q.status).toBe("queued_waiting_focus");
+
+    isOperable = true;
+    const sent = await ctx.service.pollOnce();
+    expect(sent.status).toBe("replied");
+    expect(ctx.operatorPort.click).toHaveBeenCalledTimes(1);
+    expect((await ctx.service.getSnapshot()).counters.visionCalls).toBe(2);
+  });
+
+  it("FRAME_CHANGED_WHILE_QUEUED 放弃旧待发后，下一次普通 pollOnce 自动绕过 ignored_unchanged 完成重验", async () => {
+    const ctx = await setup({
+      captureShas: ["sha-base", "sha-msg", "sha-changed", "sha-changed", "sha-changed", "sha-after"],
+      visionReplies: [
+        makeVisionJson("夜,太朦胧", []),
+        makeVisionJson("夜,太朦胧", [{ side: "left", text: "重验恢复测试", timeHint: "12:31" }]),
+        makeVisionJson("夜,太朦胧", [{ side: "left", text: "重验恢复测试", timeHint: "12:31" }]),
+      ],
+    });
+    const baseDiff = ctx.observerPort.diff;
+    let pollDiffFlip = false;
+    ctx.observerPort.diff = vi.fn(async (_beforePath: string, afterPath: string) => {
+      const res = await baseDiff();
+      // 模拟队列被放弃后下一轮 diff 误判未变化（必须靠 forceReverifyNextPoll 绕过）
+      if (pollDiffFlip && !afterPath.endsWith("verify.png")) {
+        return { ...res, changed: false };
+      }
+      return res;
+    });
+
+    await ctx.service.bindWindow({
+      target: TARGET,
+      allowedPeerTitles: ["夜,太朦胧"],
+      confirm: true,
+    });
+    await ctx.service.updateSettings({ enabled: true });
+    await ctx.service.pollOnce();
+
+    const aborted = await ctx.service.pollOnce();
+    expect(aborted.status).toBe("queue_expired");
+    expect(aborted.errorCode).toBe("FRAME_CHANGED_WHILE_QUEUED");
+    expect(ctx.operatorPort.click).not.toHaveBeenCalled();
+
+    pollDiffFlip = true;
+    const retried = await ctx.service.pollOnce();
+    expect(retried.status).toBe("replied");
+    expect(ctx.operatorPort.click).toHaveBeenCalledTimes(1);
+  });
 });

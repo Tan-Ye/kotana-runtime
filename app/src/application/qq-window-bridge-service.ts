@@ -200,6 +200,7 @@ export class QqWindowBridgeService {
   private pollInFlight = false;
   private pollChain: Promise<void> = Promise.resolve();
   private pendingReply: QqWindowPendingReply | null = null;
+  private forceReverifyNextPoll = false;
   private replyTimestamps: number[] = [];
 
   private readonly counters = {
@@ -299,10 +300,13 @@ export class QqWindowBridgeService {
 
     if (!next.enabled && this.pendingReply !== null) {
       this.pendingReply = null;
+      this.forceReverifyNextPoll = false;
       await this.appendAudit(
         "queue.cleared",
         "总开关已关闭，已清空待发队列。",
       );
+    } else if (!next.enabled) {
+      this.forceReverifyNextPoll = false;
     }
     if (!next.enabled || !next.pollingEnabled) {
       this.stopPolling();
@@ -317,12 +321,12 @@ export class QqWindowBridgeService {
     return next;
   }
 
-  /** 只读枚举宿主机 QQ 候选窗口（不触碰内容）。 */
+  /** 只读枚举宿主机 QQ 候选窗口（不触碰内容，默认排除隐藏内部辅助窗口）。 */
   async listCandidateWindows(): Promise<DesktopListWindowsResult> {
     return this.observerPort.listWindows({
       processName: "QQ",
       includeMinimized: true,
-      includeHidden: true,
+      includeHidden: false,
     });
   }
 
@@ -380,6 +384,7 @@ export class QqWindowBridgeService {
     await this.store.saveBinding(binding);
     await this.store.saveState(createEmptyQqWindowBridgeRuntimeState(nowIso));
     this.pendingReply = null;
+    this.forceReverifyNextPoll = false;
     await rm(this.cacheDir, { recursive: true, force: true }).catch(
       () => undefined,
     );
@@ -461,6 +466,7 @@ export class QqWindowBridgeService {
     await this.store.saveBinding(next);
     if (!next.enabled) {
       this.stopPolling();
+      this.forceReverifyNextPoll = false;
       if (this.pendingReply !== null) {
         this.pendingReply = null;
         await this.appendAudit(
@@ -488,6 +494,7 @@ export class QqWindowBridgeService {
     this.stopPolling();
     const prev = await this.store.loadBinding();
     this.pendingReply = null;
+    this.forceReverifyNextPoll = false;
     await this.store.saveBinding(null);
     await this.store.saveState(createEmptyQqWindowBridgeRuntimeState(this.now()));
     await rm(this.cacheDir, { recursive: true, force: true }).catch(
@@ -702,7 +709,7 @@ export class QqWindowBridgeService {
       }
 
       const hasPrevious = existsSync(previousPath);
-      const forceVision = options.forceVision === true;
+      const forceVision = options.forceVision === true || this.forceReverifyNextPoll;
       let changed = true;
       if (state.baselineSeeded && hasPrevious && state.lastFrameSha256 === frameSha256) {
         changed = false;
@@ -733,6 +740,8 @@ export class QqWindowBridgeService {
           startedMs,
         });
       }
+      // 已通过空白与无变化跳过判断，正式进入重验/精读流程，清除一次性强制重验标记
+      this.forceReverifyNextPoll = false;
 
       // 5. 可选 WinRT OCR 本地粗筛（仅在已播种基线时用于跳过无文字变化）
       let ocrTextSha256: string | undefined;
@@ -1176,6 +1185,7 @@ export class QqWindowBridgeService {
 
     if (outcome.status === "frame_changed") {
       this.pendingReply = null;
+      this.forceReverifyNextPoll = true;
       await this.appendAudit(
         "queue.cleared",
         "发送前窗口画面已变化，为防切会话误发已放弃旧待发回复，将在下轮重新核验。",
@@ -1338,45 +1348,74 @@ export class QqWindowBridgeService {
         initialSettings.focusMode === "temporary_activate_restore" &&
         latestSettings.focusMode === "temporary_activate_restore";
 
-      // 锁内零 API TOCTOU 画面核验（覆盖首次立即发送与排队恢复发送全路径）
-      let verifyCapture;
+      // 锁内零 API TOCTOU 画面核验（覆盖首次立即发送与排队恢复发送全路径）。
+      // Windows QQNT 等 Electron 窗口切前台会引发边框/光标极小面积重绘导致 SHA-256 微变，
+      // 故在 SHA-256 不等时再以感知 diff 对照 previous.png，仅放行无实质变化帧。
+      const previousPath = path.join(this.cacheDir, "previous.png");
+      const verifyPath = path.join(this.cacheDir, "verify.png");
+      await mkdir(this.cacheDir, { recursive: true });
+      let frameVerified = false;
       try {
-        verifyCapture = await this.cognitionGateway.runLocal("L1", () =>
-          this.observerPort.capture(latestBinding.target, {
-            crop: latestBinding.chatCrop,
-            coordinateSpace: latestBinding.coordinateSpace,
-            includeBase64: false,
-            ...(signal === undefined ? {} : { signal }),
-          }),
-        );
-      } catch (error) {
-        const code = isDesktopObserverPortError(error)
-          ? error.code
-          : DESKTOP_OBSERVER_PORT_ERROR_CODES.CAPTURE_FAILED;
-        const message = sanitizeQqBridgePreview(
-          error instanceof Error ? error.message : String(error),
-          200,
-        );
-        if (code === DESKTOP_OBSERVER_PORT_ERROR_CODES.WINDOW_BINDING_MISMATCH) {
-          await this.disarmMismatch(latestBinding.id, message);
+        let verifyCapture;
+        try {
+          verifyCapture = await this.cognitionGateway.runLocal("L1", () =>
+            this.observerPort.capture(latestBinding.target, {
+              crop: latestBinding.chatCrop,
+              coordinateSpace: latestBinding.coordinateSpace,
+              outputPath: verifyPath,
+              includeBase64: false,
+              ...(signal === undefined ? {} : { signal }),
+            }),
+          );
+        } catch (error) {
+          const code = isDesktopObserverPortError(error)
+            ? error.code
+            : DESKTOP_OBSERVER_PORT_ERROR_CODES.CAPTURE_FAILED;
+          const message = sanitizeQqBridgePreview(
+            error instanceof Error ? error.message : String(error),
+            200,
+          );
+          if (code === DESKTOP_OBSERVER_PORT_ERROR_CODES.WINDOW_BINDING_MISMATCH) {
+            await this.disarmMismatch(latestBinding.id, message);
+            return {
+              status: "binding_mismatch",
+              activated: false,
+              sentSegmentsCount: 0,
+              errorCode: code,
+              reason: message,
+            };
+          }
           return {
-            status: "binding_mismatch",
+            status: "queued",
             activated: false,
             sentSegmentsCount: 0,
             errorCode: code,
-            reason: message,
+            reason: `发送前核验截图未就绪（${code}），暂缓发送且绝不还原最小化窗口。`,
           };
         }
-        return {
-          status: "queued",
-          activated: false,
-          sentSegmentsCount: 0,
-          errorCode: code,
-          reason: `发送前核验截图未就绪（${code}），暂缓发送且绝不还原最小化窗口。`,
-        };
+
+        if (verifyCapture.fingerprint.sha256 === pending.expectedFrameSha256) {
+          frameVerified = true;
+        } else if (existsSync(previousPath) && existsSync(verifyPath)) {
+          try {
+            const diffRes = await this.cognitionGateway.runLocal("L1", () =>
+              this.observerPort.diff(previousPath, verifyPath, {
+                pixelDeltaThreshold: latestSettings.diffPixelDeltaThreshold,
+                minChangedPixelRatio: latestSettings.diffMinChangedPixelRatio,
+                minDHashDistance: latestSettings.diffMinDHashDistance,
+                ...(signal === undefined ? {} : { signal }),
+              }),
+            );
+            frameVerified = diffRes.changed === false;
+          } catch {
+            frameVerified = false;
+          }
+        }
+      } finally {
+        await unlink(verifyPath).catch(() => undefined);
       }
 
-      if (verifyCapture.fingerprint.sha256 !== pending.expectedFrameSha256) {
+      if (!frameVerified) {
         return {
           status: "frame_changed",
           activated: false,
