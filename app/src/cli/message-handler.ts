@@ -5,6 +5,8 @@ import {
 } from "../application/error-catalog.js";
 import type { ActionableError } from "../domain/actionable-error.js";
 import {
+  APPROVAL_REQUIRED_CATEGORIES,
+  assessUnapprovedRiskAction,
   buildRiskApprovalPreview,
   formatBlockedActionNotice,
   formatRiskApprovalRejectedNotice,
@@ -561,10 +563,34 @@ async function dispatchMessage(
       return sessionId;
     }
     approvedRiskCategories.push(verdict.approvedCategory);
+
+    // 同一句话可能命中多个可审批类别（如「删除旧记录并给张三转账 500 元」），逐项审批不漏审。
+    for (let i = 0; i < APPROVAL_REQUIRED_CATEGORIES.length; i += 1) {
+      const nextDecision = assessUnapprovedRiskAction(
+        line,
+        approvedRiskCategories,
+      );
+      if (nextDecision === null) {
+        break;
+      }
+      const nextVerdict = await resolveRiskDecision(
+        runtime,
+        options,
+        line,
+        nextDecision,
+        "rule",
+      );
+      if (!nextVerdict.allowed) {
+        return sessionId;
+      }
+      if (!approvedRiskCategories.includes(nextVerdict.approvedCategory)) {
+        approvedRiskCategories.push(nextVerdict.approvedCategory);
+      }
+    }
   }
 
-  // 模型已经参与判定时，后续派活不再重复调用。
-  const riskAlreadyAssessed = preAssessment?.modelAttempted === true;
+  // 前置已经完成风险评估与审批（避免后续同文本重复写命中审计）。
+  const preRiskAssessed = preAssessment !== undefined;
 
   // 读取最近几轮对话供只读扫描关键词识别与意图分类器理解语境。
   const recentMessages = await loadRecentIntentMessages(runtime, sessionId, 4);
@@ -619,7 +645,7 @@ async function dispatchMessage(
         .listGrants()
         .catch(() => []);
       if (isChatGuiProposalIntent(line, filterChatProposableGrants(grants))) {
-        if (runtime.executionControlService.isPaused()) {
+        if (runtime.executionControlService?.isPaused() === true) {
           write("已急停：当前已暂停受控桌面操作，请先用 /resume 恢复。\n");
           return sessionId;
         }
@@ -694,7 +720,40 @@ async function dispatchMessage(
       }
     }
 
-    const finalPlan = planDispatch(taskText, { approvedRiskCategories });
+    let finalPlan = planDispatch(taskText, { approvedRiskCategories });
+    if (finalPlan.kind === "blocked") {
+      // 分类改写后的文本仍可能触发未审批风险或底层死线；绝不先打印「已识别为任务，开始派活。」。
+      if (taskText !== line) {
+        const linePlan = planDispatch(line, { approvedRiskCategories });
+        if (linePlan.kind !== "blocked") {
+          if (!hasActionableTaskCue(line)) {
+            return runChatTurn(options, line, sessionId);
+          }
+          taskText = line;
+          finalPlan = linePlan;
+        }
+      }
+      if (finalPlan.kind === "blocked") {
+        const verdict = await resolveRiskDecision(
+          runtime,
+          options,
+          taskText,
+          finalPlan.decision,
+          "rule",
+        );
+        if (!verdict.allowed) {
+          return sessionId;
+        }
+        if (!approvedRiskCategories.includes(verdict.approvedCategory)) {
+          approvedRiskCategories.push(verdict.approvedCategory);
+        }
+        finalPlan = planDispatch(taskText, { approvedRiskCategories });
+        if (finalPlan.kind === "blocked") {
+          write(`${formatBlockedActionNotice(finalPlan.decision)}\n`);
+          return sessionId;
+        }
+      }
+    }
     if (finalPlan.kind === "agent-job") {
       // 自动分流兜底防线：
       // 1) 若误改写成桌面客户端登录/界面操作工单且原话并非强界面动作祈使句，回到对话说明能力边界；
@@ -716,7 +775,7 @@ async function dispatchMessage(
       options.onDispatch,
       options.onError,
       options.origin,
-      riskAlreadyAssessed,
+      taskText === line ? preRiskAssessed : false,
       approvedRiskCategories,
       options,
     );
@@ -4193,9 +4252,34 @@ async function runDispatch(
   if (!assessed) {
     const assessment = await runtime.dispatchService.assessRisk?.(text, origin);
     if (assessment !== undefined) {
-      if (assessment.modelAttempted) {
-        assessed = true;
-      }
+      assessed = true;
+      const approvalTarget: Pick<
+        HandleMessageOptions,
+        | "sessionId"
+        | "origin"
+        | "personId"
+        | "write"
+        | "promptTerminalApproval"
+        | "riskApprovalTimeoutMs"
+      > = {
+        sessionId,
+        ...(origin === undefined ? {} : { origin }),
+        ...(approvalOptions?.personId === undefined
+          ? {}
+          : { personId: approvalOptions.personId }),
+        write,
+        ...(approvalOptions?.promptTerminalApproval === undefined
+          ? {}
+          : {
+              promptTerminalApproval: approvalOptions.promptTerminalApproval,
+            }),
+        ...(approvalOptions?.riskApprovalTimeoutMs === undefined
+          ? {}
+          : {
+              riskApprovalTimeoutMs: approvalOptions.riskApprovalTimeoutMs,
+            }),
+      };
+
       if (
         assessment.decision !== null &&
         (assessment.decision.action === "hard_block" ||
@@ -4203,25 +4287,7 @@ async function runDispatch(
       ) {
         const verdict = await resolveRiskDecision(
           runtime,
-          {
-            sessionId,
-            ...(origin === undefined ? {} : { origin }),
-            ...(approvalOptions?.personId === undefined
-              ? {}
-              : { personId: approvalOptions.personId }),
-            write,
-            ...(approvalOptions?.promptTerminalApproval === undefined
-              ? {}
-              : {
-                  promptTerminalApproval:
-                    approvalOptions.promptTerminalApproval,
-                }),
-            ...(approvalOptions?.riskApprovalTimeoutMs === undefined
-              ? {}
-              : {
-                  riskApprovalTimeoutMs: approvalOptions.riskApprovalTimeoutMs,
-                }),
-          },
+          approvalTarget,
           text,
           assessment.decision,
           assessment.source === "model" ? "model" : "rule",
@@ -4231,6 +4297,29 @@ async function runDispatch(
         }
         if (!approvedRiskCategories.includes(verdict.approvedCategory)) {
           approvedRiskCategories.push(verdict.approvedCategory);
+        }
+      }
+
+      for (let i = 0; i < APPROVAL_REQUIRED_CATEGORIES.length; i += 1) {
+        const nextDecision = assessUnapprovedRiskAction(
+          text,
+          approvedRiskCategories,
+        );
+        if (nextDecision === null) {
+          break;
+        }
+        const nextVerdict = await resolveRiskDecision(
+          runtime,
+          approvalTarget,
+          text,
+          nextDecision,
+          "rule",
+        );
+        if (!nextVerdict.allowed) {
+          return sessionId;
+        }
+        if (!approvedRiskCategories.includes(nextVerdict.approvedCategory)) {
+          approvedRiskCategories.push(nextVerdict.approvedCategory);
         }
       }
     }
@@ -4382,26 +4471,35 @@ async function startBackgroundDispatch(
 
   const assessment = await runtime.dispatchService.assessRisk?.(text, origin);
   const approvedRiskCategories: BlockedActionCategory[] = [];
+  const approvalTarget: Pick<
+    HandleMessageOptions,
+    | "sessionId"
+    | "origin"
+    | "personId"
+    | "write"
+    | "promptTerminalApproval"
+    | "riskApprovalTimeoutMs"
+  > = {
+    sessionId,
+    ...(origin === undefined ? {} : { origin }),
+    ...(approvalOptions?.personId === undefined
+      ? {}
+      : { personId: approvalOptions.personId }),
+    write,
+    ...(approvalOptions?.promptTerminalApproval === undefined
+      ? {}
+      : {
+          promptTerminalApproval: approvalOptions.promptTerminalApproval,
+        }),
+    ...(approvalOptions?.riskApprovalTimeoutMs === undefined
+      ? {}
+      : { riskApprovalTimeoutMs: approvalOptions.riskApprovalTimeoutMs }),
+  };
 
   if (assessment !== undefined && assessment.decision !== null) {
     const verdict = await resolveRiskDecision(
       runtime,
-      {
-        sessionId,
-        ...(origin === undefined ? {} : { origin }),
-        ...(approvalOptions?.personId === undefined
-          ? {}
-          : { personId: approvalOptions.personId }),
-        write,
-        ...(approvalOptions?.promptTerminalApproval === undefined
-          ? {}
-          : {
-              promptTerminalApproval: approvalOptions.promptTerminalApproval,
-            }),
-        ...(approvalOptions?.riskApprovalTimeoutMs === undefined
-          ? {}
-          : { riskApprovalTimeoutMs: approvalOptions.riskApprovalTimeoutMs }),
-      },
+      approvalTarget,
       text,
       assessment.decision,
       assessment.source === "model" ? "model" : "rule",
@@ -4410,13 +4508,34 @@ async function startBackgroundDispatch(
       return;
     }
     approvedRiskCategories.push(verdict.approvedCategory);
+
+    for (let i = 0; i < APPROVAL_REQUIRED_CATEGORIES.length; i += 1) {
+      const nextDecision = assessUnapprovedRiskAction(
+        text,
+        approvedRiskCategories,
+      );
+      if (nextDecision === null) {
+        break;
+      }
+      const nextVerdict = await resolveRiskDecision(
+        runtime,
+        approvalTarget,
+        text,
+        nextDecision,
+        "rule",
+      );
+      if (!nextVerdict.allowed) {
+        return;
+      }
+      if (!approvedRiskCategories.includes(nextVerdict.approvedCategory)) {
+        approvedRiskCategories.push(nextVerdict.approvedCategory);
+      }
+    }
   }
 
   const handle = await runtime.dispatchService.start(text, {
     ...(origin === undefined ? {} : { channel: origin }),
-    ...(assessment?.modelAttempted === true
-      ? { riskAlreadyAssessed: true }
-      : {}),
+    ...(assessment !== undefined ? { riskAlreadyAssessed: true } : {}),
     ...(approvedRiskCategories.length === 0
       ? {}
       : { approvedRiskCategories }),

@@ -91,6 +91,7 @@ describe("Module 5 domain: chat-gui-proposal", () => {
     expect(isChatGuiProposalIntent("/gui status", grants)).toBe(false);
     expect(isChatGuiProposalIntent("帮我给张三发一条 QQ 消息", grants)).toBe(false);
     expect(isChatGuiProposalIntent("在窗口里点击修改系统注册表", grants)).toBe(false);
+    expect(isChatGuiProposalIntent("帮我在 QQ测试小号 里冒充我点击输入框", grants)).toBe(false);
     expect(isChatGuiProposalIntent("今天天气怎么样", grants)).toBe(false);
     expect(isChatGuiProposalIntent("帮我在输入框输入文字", [])).toBe(false);
   });

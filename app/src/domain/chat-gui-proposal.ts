@@ -11,6 +11,7 @@
 import {
   GUI_ALLOWED_KEYS,
   GUI_SUBMIT_KEYS,
+  containsOwnerImpersonation,
   isGuiSubmitKey,
   normalizeGuiKeyName,
   sanitizeGuiAuditText,
@@ -182,8 +183,12 @@ export function isChatGuiProposalIntent(
   const text = userText.trim();
   if (!text || text.startsWith("/")) return false;
 
-  // 底层死线（系统文件/系统核心配置）与明文凭据一律不挂载提案工具。
-  if (assessHardBlockAction(text) !== null || containsCredentialOrSecret(text)) {
+  // 底层死线（系统文件/系统核心配置）、明文凭据与冒充主人一律不挂载提案工具。
+  if (
+    assessHardBlockAction(text) !== null ||
+    containsCredentialOrSecret(text) ||
+    containsOwnerImpersonation(text)
+  ) {
     return false;
   }
 

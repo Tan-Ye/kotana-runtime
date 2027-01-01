@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   assessBlockedAction,
   assessHardBlockAction,
+  assessUnapprovedRiskAction,
   buildRiskApprovalPreview,
   formatBlockedActionNotice,
   formatRiskApprovalRejectedNotice,
@@ -195,6 +196,59 @@ describe("assessBlockedAction（两级风控策略 V1.1-M1）", () => {
     });
   });
 
+  it("审查回归：allowPattern 绝不能绕过系统文件或系统核心设置死线", () => {
+    expect(assessBlockedAction("查看后删除 C:\\Windows\\System32\\cmd.exe")).toMatchObject({
+      category: "system-files",
+      action: "hard_block",
+    });
+    expect(assessBlockedAction("写报告并清空 C:\\Windows\\System32")).toMatchObject({
+      category: "system-files",
+      action: "hard_block",
+    });
+    expect(assessBlockedAction("修改系统注册表配置开发环境")).toMatchObject({
+      category: "system-settings",
+      action: "hard_block",
+    });
+    expect(assessBlockedAction("关闭防火墙方便测试环境调试")).toMatchObject({
+      category: "system-settings",
+      action: "hard_block",
+    });
+    // 项目级 .env 环境变量仍正常放行
+    expect(assessBlockedAction("修改项目的 .env 环境变量")).toBeNull();
+  });
+
+  it("审查回归：assessUnapprovedRiskAction 阻止单句多高危类别漏审", () => {
+    const first = assessUnapprovedRiskAction("删除临时目录并给张三转账 500 元", []);
+    expect(first).toMatchObject({
+      category: "delete",
+      action: "require_approval",
+    });
+
+    const second = assessUnapprovedRiskAction("删除临时目录并给张三转账 500 元", ["delete"]);
+    expect(second).toMatchObject({
+      category: "payment",
+      action: "require_approval",
+    });
+
+    expect(
+      assessUnapprovedRiskAction("删除临时目录并给张三转账 500 元", [
+        "delete",
+        "payment",
+      ]),
+    ).toBeNull();
+
+    // 死线即使误传入 approvedCategories 仍返回 hard_block
+    expect(
+      assessUnapprovedRiskAction("删除临时目录并修改系统注册表", [
+        "delete",
+        "system-settings",
+      ]),
+    ).toMatchObject({
+      category: "system-settings",
+      action: "hard_block",
+    });
+  });
+
   it("代码或文档任务里的高风险词不误判", () => {
     expect(assessBlockedAction("修复删除按钮的 bug")).toBeNull();
     expect(assessBlockedAction("实现支付接口")).toBeNull();
@@ -241,6 +295,7 @@ describe("文案与预览", () => {
     expect(text).toContain("这个操作我不会代做：修改系统核心设置");
     expect(text).toContain("原因：");
     expect(text).toContain("你可以自己这样做：");
+    expect(text).not.toContain("审批");
     expect(text).not.toContain("agent");
     expect(text).not.toContain("dsh");
     expect(text).not.toContain("授权");

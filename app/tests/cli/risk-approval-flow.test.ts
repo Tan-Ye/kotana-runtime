@@ -161,6 +161,13 @@ describe("V1.1-M1 风控分级与统一审批全链路", () => {
     ]);
 
     const events = await h.auditStore.readAll();
+    const hitEvents = events.filter(
+      (e) =>
+        e.category === "delete" &&
+        e.policyAction === "require_approval" &&
+        e.approvalOutcome === undefined,
+    );
+    expect(hitEvents).toHaveLength(1);
     expect(
       events.some(
         (e) =>
@@ -170,6 +177,31 @@ describe("V1.1-M1 风控分级与统一审批全链路", () => {
           typeof e.approvalId === "string",
       ),
     ).toBe(true);
+  });
+
+  it("单句同时包含两个可审批类别时逐项审批，拒绝第二项整体中止", async () => {
+    const h = await createHarness();
+    const promptedTitles: string[] = [];
+    const out: string[] = [];
+
+    await handleMessage({
+      line: "删除旧记录并给张三转账 500 元",
+      runtime: h.runtime,
+      sessionId: h.sessionId,
+      origin: "cli",
+      write: (text) => out.push(text),
+      promptTerminalApproval: async (request) => {
+        promptedTitles.push(request.title);
+        // 批准第一项（delete），拒绝第二项（payment）
+        return promptedTitles.length === 1;
+      },
+    });
+
+    expect(promptedTitles).toHaveLength(2);
+    expect(promptedTitles[0]).toContain("删除或清空数据");
+    expect(promptedTitles[1]).toContain("支付、转账或购买");
+    expect(h.dispatchCalls).toHaveLength(0);
+    expect(out.join("")).toContain("已按你的拒绝中止操作：支付、转账或购买");
   });
 
   it("require_approval 支持主界面 ApprovalService 答复批准", async () => {

@@ -7,7 +7,7 @@ import {
 } from "./capability-routing.js";
 import type { ActionableError } from "../domain/actionable-error.js";
 import {
-  assessBlockedAction,
+  assessUnapprovedRiskAction,
   formatBlockedActionNotice,
   isHardBlockCategory,
   type BlockedActionCategory,
@@ -117,12 +117,9 @@ export async function prepareDispatch(
     ),
   );
   // 防御性重复判定：即使调用方绕过 planDispatch，死线与未审批高风险动作也绝不能交给执行者。
-  const blocked = assessBlockedAction(text);
+  const blocked = assessUnapprovedRiskAction(text, [...approvedSet]);
 
-  if (
-    blocked !== null &&
-    (blocked.action === "hard_block" || !approvedSet.has(blocked.category))
-  ) {
+  if (blocked !== null) {
     throw new DispatchRefusalError(
       formatBlockedActionNotice(blocked),
       blockedActionError(blocked),

@@ -1,6 +1,6 @@
 import type { HostAction } from "../ports/host-action-executor.js";
 import {
-  assessBlockedAction,
+  assessUnapprovedRiskAction,
   createBlockedActionDecision,
   isHardBlockCategory,
   type BlockedActionCategory,
@@ -112,13 +112,10 @@ export function planDispatch(
       (category) => !isHardBlockCategory(category),
     ),
   );
-  // 风险判定先于一切路由：死线永不放行；未审批的可审批高风险动作同样拦截。
-  const blocked = assessBlockedAction(raw);
+  // 风险判定先于一切路由：死线永不放行；未审批的可审批高风险动作同样逐类拦截。
+  const blocked = assessUnapprovedRiskAction(raw, [...approvedSet]);
 
-  if (
-    blocked !== null &&
-    (blocked.action === "hard_block" || !approvedSet.has(blocked.category))
-  ) {
+  if (blocked !== null) {
     return { kind: "blocked", prompt: raw, decision: blocked };
   }
 

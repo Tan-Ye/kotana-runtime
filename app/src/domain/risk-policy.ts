@@ -141,26 +141,35 @@ const BLOCKED_ACTION_RULES: readonly BlockedActionRule[] = [
     category: "system-files",
     title: "删除或修改系统文件与系统目录",
     reason:
-      "操作系统核心目录、系统文件与引导分区一旦被破坏会导致整台电脑无法启动或崩溃，属于底层红线，不能通过审批放开。",
+      "操作系统核心目录、系统文件与引导分区一旦被破坏会导致整台电脑无法启动或崩溃，属于底层安全红线，无法代为执行。",
     guidance:
       "请确认目标文件不在系统目录内；如确需维护系统文件，请自行使用 Windows 管理员工具操作。",
     pattern: new RegExp(
       `${SYSTEM_FILE_VERB}.{0,24}${SYSTEM_FILE_TARGET}|${SYSTEM_FILE_TARGET}.{0,24}${SYSTEM_FILE_VERB}|(?:格式化|清空|抹掉|擦除|销毁|\\bformat\\b).{0,8}(?:c\\s*盘|系统盘)|\\brm\\s+-[a-z]*(?:rf|fr)\\s+\\/(?:\\s|$)`,
       "iu",
     ),
-    allowPattern:
-      /(?:只读|查看|检查|扫描|列出|修复代码|文档|报告|测试用例|单元测试|规则|策略|拦截)(?:.{0,12})(?:系统文件|系统目录|system32|windows)/iu,
   },
   {
     action: "hard_block",
     category: "system-settings",
     title: "修改系统核心设置",
     reason:
-      "注册表、组策略、防火墙、Defender、UAC、系统服务、启动项和环境变量会直接影响整台电脑的稳定与安全，属于底层红线，不能通过审批放开。",
+      "注册表、组策略、防火墙、Defender、UAC、系统服务、启动项和环境变量会直接影响整台电脑的稳定与安全，属于底层安全红线，无法代为执行。",
     guidance:
       "请你自己打开 Windows 设置或对应的管理工具，按需要逐项调整；不确定影响时先创建系统还原点或记录原值。",
     pattern:
-      /(?:修改|更改|调整|设置|配置|关闭|开启|禁用|启用|删除|删掉|添加|清理).{0,16}(?:系统设置|注册表|组策略|环境变量|防火墙|系统服务|电源计划|任务计划|计划任务|安全策略|hosts|defender|uac|管理员权限|系统变量|启动项)|(?:系统设置|注册表|组策略|环境变量|防火墙|系统服务|电源计划|任务计划|计划任务|安全策略|hosts|defender|uac|管理员权限|系统变量|启动项).{0,16}(?:修改|更改|调整|设置|配置|关闭|开启|禁用|启用|删除|删掉|添加)/iu,
+      /(?:修改|更改|调整|设置|配置|关闭|开启|禁用|启用|删除|删掉|添加|清理).{0,16}(?:系统设置|注册表|组策略|防火墙|系统服务|电源计划|任务计划|计划任务|安全策略|hosts|defender|uac|管理员权限|启动项)|(?:系统设置|注册表|组策略|防火墙|系统服务|电源计划|任务计划|计划任务|安全策略|hosts|defender|uac|管理员权限|启动项).{0,16}(?:修改|更改|调整|设置|配置|关闭|开启|禁用|启用|删除|删掉|添加)/iu,
+  },
+  {
+    action: "hard_block",
+    category: "system-settings",
+    title: "修改系统核心设置",
+    reason:
+      "注册表、组策略、防火墙、Defender、UAC、系统服务、启动项和环境变量会直接影响整台电脑的稳定与安全，属于底层安全红线，无法代为执行。",
+    guidance:
+      "请你自己打开 Windows 设置或对应的管理工具，按需要逐项调整；不确定影响时先创建系统还原点或记录原值。",
+    pattern:
+      /(?:修改|更改|调整|设置|配置|关闭|开启|禁用|启用|删除|删掉|添加|清理).{0,16}(?:环境变量|系统变量)|(?:环境变量|系统变量).{0,16}(?:修改|更改|调整|设置|配置|关闭|开启|禁用|启用|删除|删掉|添加)/iu,
     allowPattern: /(?:\.env|项目|仓库|代码|配置文件|开发环境|测试环境)/iu,
   },
   {
@@ -303,6 +312,77 @@ export function assessBlockedAction(
   text: string,
 ): BlockedActionDecision | null {
   return assessRiskPolicy(text);
+}
+
+/**
+ * 在已知部分可审批类别已被主人批准的前提下，继续检测是否存在未放行的风险命中。
+ *
+ * 执行顺序：
+ * 1. 先检查所有 `hard_block` 死线规则（绝不跳过，即使误传入 `approvedCategories`）；
+ * 2. 再检查所有 `require_approval` 规则，跳过已审批类别，返回首个未审批命中。
+ *
+ * 用于防止单句同时包含多个高风险类别（例如「删除旧记录并给张三转账 500 元」）时
+ * 仅审批第一项就放行第二项。
+ */
+export function assessUnapprovedRiskAction(
+  text: string,
+  approvedCategories: readonly BlockedActionCategory[] = [],
+): BlockedActionDecision | null {
+  const normalized = text.trim();
+
+  if (normalized === "") {
+    return null;
+  }
+
+  if (isQuestionOrNarration(normalized)) {
+    return null;
+  }
+
+  const approvedSet = new Set(
+    approvedCategories.filter((category) => !isHardBlockCategory(category)),
+  );
+
+  for (const rule of BLOCKED_ACTION_RULES) {
+    if (rule.action !== "hard_block") {
+      continue;
+    }
+
+    const match = rule.pattern.exec(normalized);
+    if (match === null || rule.allowPattern?.test(normalized) === true) {
+      continue;
+    }
+
+    return {
+      action: rule.action,
+      category: rule.category,
+      title: rule.title,
+      reason: rule.reason,
+      guidance: rule.guidance,
+      matched: truncate(match[0], MAX_MATCH_LENGTH),
+    };
+  }
+
+  for (const rule of BLOCKED_ACTION_RULES) {
+    if (rule.action === "hard_block" || approvedSet.has(rule.category)) {
+      continue;
+    }
+
+    const match = rule.pattern.exec(normalized);
+    if (match === null || rule.allowPattern?.test(normalized) === true) {
+      continue;
+    }
+
+    return {
+      action: rule.action,
+      category: rule.category,
+      title: rule.title,
+      reason: rule.reason,
+      guidance: rule.guidance,
+      matched: truncate(match[0], MAX_MATCH_LENGTH),
+    };
+  }
+
+  return null;
 }
 
 /**
