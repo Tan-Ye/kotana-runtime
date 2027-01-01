@@ -9,7 +9,6 @@
  */
 import {
   CHAT_GUI_ALLOWED_ACTION_KINDS,
-  CHAT_GUI_ALLOWED_HOTKEYS,
   CHAT_GUI_PROPOSAL_TOOL_NAME,
   filterChatProposableGrants,
   isChatGuiProposalIntent,
@@ -18,7 +17,7 @@ import {
   type ChatGuiProposalOutcome,
   type GuiProposalPromptContext,
 } from "../domain/chat-gui-proposal.js";
-import type { GuiWriteGrant } from "../domain/desktop-operator.js";
+import { GUI_ALLOWED_KEYS, type GuiWriteGrant } from "../domain/desktop-operator.js";
 import type { MessageOrigin, MessageToolCall } from "../domain/message.js";
 import type { ProviderToolDefinition } from "../ports/provider.js";
 import type { DesktopOperatorService } from "./desktop-operator-service.js";
@@ -63,7 +62,7 @@ export class ChatGuiProposalService {
   /**
    * 为本轮对话按条件准备提案提示上下文与原生工具定义。
    *
-   * 只有主人本机会话（cli/web）+ 双开关开启 + 非急停 + 存在活跃 T1/T2 许可 +
+   * 只有主人本机会话（cli/web）+ 双开关开启 + 非急停 + 存在活跃许可 +
    * 本轮用户明确提出桌面写操作意图时，才同时返回上下文与 `tools`。
    */
   async prepareForTurn(
@@ -244,7 +243,7 @@ export function buildProposeGuiActionProviderTool(
   return {
     name: CHAT_GUI_PROPOSAL_TOOL_NAME,
     description:
-      "向主人提交一条待审批的受控桌面 GUI 原子操作提案（仅限 T1 click/scroll 与 T2 type_text/hotkey；禁止 T3 提交/发送）。调用此工具不会立即执行操作，只会进入审批队列等待主人批准；每轮对话最多调用 1 次。",
+      "向主人提交一条待审批的受控桌面 GUI 原子操作提案（支持 T1 click/scroll、T2 type_text/hotkey 与许可明确放行的 T3 submit_key/submit_click）。调用此工具不会立即执行操作，只会进入审批队列等待主人批准；每轮对话最多调用 1 次。",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -258,7 +257,8 @@ export function buildProposeGuiActionProviderTool(
         actionKind: {
           type: "string",
           enum: actionEnum,
-          description: "允许提案的动作类型（仅 T1/T2，严禁 submit_key / submit_click）。",
+          description:
+            "允许提案的动作类型（仅限许可明确包含的动作；提交键必须使用 submit_key，提交点击必须使用 submit_click）。",
         },
         intentSummary: {
           type: "string",
@@ -268,7 +268,7 @@ export function buildProposeGuiActionProviderTool(
           type: "object",
           additionalProperties: false,
           required: ["unit", "x", "y"],
-          description: "click / scroll 的目标点坐标。",
+          description: "click / submit_click / scroll 的目标点坐标。",
           properties: {
             unit: { type: "string", enum: ["normalized", "pixels"] },
             x: { type: "number" },
@@ -278,12 +278,12 @@ export function buildProposeGuiActionProviderTool(
         button: {
           type: "string",
           enum: ["left", "right"],
-          description: "click 的鼠标按键（默认 left）。",
+          description: "click / submit_click 的鼠标按键（默认 left）。",
         },
         clickCount: {
           type: "integer",
           enum: [1, 2],
-          description: "click 的点击次数（默认 1）。",
+          description: "click / submit_click 的点击次数（默认 1）。",
         },
         deltaY: {
           type: "integer",
@@ -300,8 +300,9 @@ export function buildProposeGuiActionProviderTool(
         },
         key: {
           type: "string",
-          enum: [...CHAT_GUI_ALLOWED_HOTKEYS],
-          description: "hotkey 允许的编辑/导航快捷键（不含 enter / ctrl+enter）。",
+          enum: [...GUI_ALLOWED_KEYS],
+          description:
+            "hotkey 仅允许编辑/导航快捷键（不含 enter / ctrl+enter）；submit_key 仅允许 enter 或 ctrl+enter。",
         },
       },
     },

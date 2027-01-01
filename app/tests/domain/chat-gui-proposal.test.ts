@@ -60,7 +60,7 @@ describe("Module 5 domain: chat-gui-proposal", () => {
     expect(CHAT_GUI_ALLOWED_HOTKEYS).not.toContain("ctrl+enter");
   });
 
-  it("filters only active enabled grants with T1/T2 allowedActions", () => {
+  it("filters only active enabled grants with proposable allowedActions (including T3)", () => {
     const grants = [
       makeGrant({ id: "active-ok" }),
       makeGrant({ id: "disabled", enabled: false }),
@@ -68,10 +68,13 @@ describe("Module 5 domain: chat-gui-proposal", () => {
       makeGrant({ id: "circuit", health: "circuit_open" }),
       makeGrant({ id: "t3-only", allowedActions: ["submit_key", "submit_click"] }),
     ];
-    expect(filterChatProposableGrants(grants).map((g) => g.id)).toEqual(["active-ok"]);
+    expect(filterChatProposableGrants(grants).map((g) => g.id)).toEqual([
+      "active-ok",
+      "t3-only",
+    ]);
   });
 
-  it("detects explicit GUI proposal intents and rejects read-only/risk/question/dev inputs", () => {
+  it("detects explicit GUI proposal intents (including submit/enter) and rejects hard-block/read-only/question/dev inputs", () => {
     const grants = [makeGrant()];
 
     // 正例
@@ -79,19 +82,20 @@ describe("Module 5 domain: chat-gui-proposal", () => {
     expect(isChatGuiProposalIntent("请在 QQ 输入文本 你好世界", grants)).toBe(true);
     expect(isChatGuiProposalIntent("把当前窗口往下滚动一下", grants)).toBe(true);
     expect(isChatGuiProposalIntent("在输入框里按下 ctrl+a 全选", grants)).toBe(true);
+    expect(isChatGuiProposalIntent("在 QQ测试小号 里按回车提交", grants)).toBe(true);
 
-    // 反例：只读查看、疑问/能力探讨、代码任务、命令、风险阻断
+    // 反例：只读查看、疑问/能力探讨、代码任务、命令、底层死线、纯发消息指令（无 GUI 动作线索）
     expect(isChatGuiProposalIntent("帮我看看 QQ测试小号 窗口里说了什么", grants)).toBe(false);
     expect(isChatGuiProposalIntent("你能帮我点击窗口吗？", grants)).toBe(false);
     expect(isChatGuiProposalIntent("修复点击按钮报错的单元测试代码", grants)).toBe(false);
     expect(isChatGuiProposalIntent("/gui status", grants)).toBe(false);
     expect(isChatGuiProposalIntent("帮我给张三发一条 QQ 消息", grants)).toBe(false);
-    expect(isChatGuiProposalIntent("在窗口里点击删除按钮清空文件", grants)).toBe(false);
+    expect(isChatGuiProposalIntent("在窗口里点击修改系统注册表", grants)).toBe(false);
     expect(isChatGuiProposalIntent("今天天气怎么样", grants)).toBe(false);
     expect(isChatGuiProposalIntent("帮我在输入框输入文字", [])).toBe(false);
   });
 
-  it("parses valid T1/T2 tool arguments and hard-blocks T3 submission actions", () => {
+  it("parses valid T1/T2/T3 tool arguments while forbidding hotkey masquerading as submit_key", () => {
     expect(
       parseChatGuiProposalToolArgs({
         grantId: "gui-test-01",
@@ -127,7 +131,7 @@ describe("Module 5 domain: chat-gui-proposal", () => {
       }),
     ).toMatchObject({ ok: true, action: { kind: "hotkey", key: "ctrl+a" } });
 
-    // T3 硬禁
+    // T3 显式 submit_key / submit_click 放行解析（强制审批仍由服务层保障）
     expect(
       parseChatGuiProposalToolArgs({
         grantId: "gui-test-01",
@@ -135,7 +139,15 @@ describe("Module 5 domain: chat-gui-proposal", () => {
         key: "enter",
         intentSummary: "提交",
       }),
-    ).toMatchObject({ ok: false, code: "CHAT_PROPOSAL_T3_FORBIDDEN" });
+    ).toEqual({
+      ok: true,
+      grantId: "gui-test-01",
+      action: {
+        kind: "submit_key",
+        key: "enter",
+        intentSummary: "提交",
+      },
+    });
 
     expect(
       parseChatGuiProposalToolArgs({
@@ -144,8 +156,17 @@ describe("Module 5 domain: chat-gui-proposal", () => {
         point: { unit: "normalized", x: 0.9, y: 0.8 },
         intentSummary: "点击发送",
       }),
-    ).toMatchObject({ ok: false, code: "CHAT_PROPOSAL_T3_FORBIDDEN" });
+    ).toEqual({
+      ok: true,
+      grantId: "gui-test-01",
+      action: {
+        kind: "submit_click",
+        point: { unit: "normalized", x: 0.9, y: 0.8 },
+        intentSummary: "点击发送",
+      },
+    });
 
+    // hotkey 伪装提交键仍硬拒
     expect(
       parseChatGuiProposalToolArgs({
         grantId: "gui-test-01",
@@ -153,7 +174,7 @@ describe("Module 5 domain: chat-gui-proposal", () => {
         key: "enter",
         intentSummary: "回车",
       }),
-    ).toMatchObject({ ok: false, code: "CHAT_PROPOSAL_T3_FORBIDDEN" });
+    ).toMatchObject({ ok: false, code: "CHAT_PROPOSAL_T3_SUBMIT_KEY_REQUIRED" });
 
     expect(
       parseChatGuiProposalToolArgs({
@@ -162,7 +183,7 @@ describe("Module 5 domain: chat-gui-proposal", () => {
         key: "ctrl+enter",
         intentSummary: "组合回车",
       }),
-    ).toMatchObject({ ok: false, code: "CHAT_PROPOSAL_T3_FORBIDDEN" });
+    ).toMatchObject({ ok: false, code: "CHAT_PROPOSAL_T3_SUBMIT_KEY_REQUIRED" });
 
     // scroll 合法与非法
     expect(

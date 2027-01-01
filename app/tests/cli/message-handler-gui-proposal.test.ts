@@ -216,10 +216,20 @@ describe("Module 5 CLI & message-handler routing", () => {
     expect(h.classifyMock).not.toHaveBeenCalled();
     expect(h.dispatchRunMock).not.toHaveBeenCalled();
 
-    // risk-policy 硬阻断依然优先，绝不放行「给张三发 QQ 消息」或「删除文件」
+    // 未注入 approvalService 时，可审批动作提示需审批后执行；底层死线直接硬拒绝
     out.length = 0;
     await handleMessage({
       line: "帮我给张三发一条 QQ 消息",
+      runtime: h.runtime,
+      sessionId: h.sessionId,
+      origin: "web",
+      write: (text) => out.push(text),
+    });
+    expect(out.join("")).toContain("需要你审批后才会执行");
+
+    out.length = 0;
+    await handleMessage({
+      line: "帮我修改系统注册表",
       runtime: h.runtime,
       sessionId: h.sessionId,
       origin: "web",

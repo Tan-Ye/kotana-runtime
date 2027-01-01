@@ -354,6 +354,22 @@ describe("MultimodalBodyService (Stage 5.5)", () => {
       path: "C:/Windows/notepad.exe",
       risk: "low",
     });
+
+    // V1.1-M1: 命中底层死线（system-settings）即使 confirm=true 仍硬拦截
+    const hardBlocked = await service.executeBodyAction({
+      action: { kind: "host.launch_app", target: "修改系统注册表" },
+      confirm: true,
+    });
+    expect(hardBlocked.status).toBe("blocked");
+    expect(hardBlocked.error).toBe("system-settings");
+
+    // V1.1-M1: 可审批高风险词未 confirm=true 时拦截并提示 CONFIRM_REQUIRED
+    const needConfirm = await service.executeBodyAction({
+      action: { kind: "host.launch_app", target: "删除临时目录" },
+      confirm: false,
+    });
+    expect(needConfirm.status).toBe("blocked");
+    expect(needConfirm.error).toBe("CONFIRM_REQUIRED");
   });
 
   it("评审回归：控制面拦截 body.root.add 缺 confirm=true 及 body.action.execute 非法入参", async () => {

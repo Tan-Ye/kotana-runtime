@@ -158,6 +158,21 @@ describe("qq-window-bridge domain", () => {
     const badImpersonate = prepareSafeQqOutboundSegments("我以我的名义正式宣布");
     expect(badImpersonate.ok).toBe(false);
 
+    const badSystemLine = prepareSafeQqOutboundSegments("马上帮你删除 C:\\Windows\\System32\\cmd.exe");
+    expect(badSystemLine.ok).toBe(false);
+    if (!badSystemLine.ok) {
+      expect(badSystemLine.code).toBe("RISK_BLOCKED");
+    }
+
+    // 日常聊天提及购物/删草稿/发消息不再被误拦
+    for (const chat of [
+      "好呀，我帮你记着去买牛奶",
+      "那份旧草稿我删掉了，重新写一段",
+      "等下我再给你发消息聊",
+    ]) {
+      expect(prepareSafeQqOutboundSegments(chat).ok).toBe(true);
+    }
+
     const safe = prepareSafeQqOutboundSegments("第一行回复。\n第二行回复。\u0007", {
       maxChars: 8,
       maxSegments: 3,

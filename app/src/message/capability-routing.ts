@@ -75,10 +75,9 @@ export const EXECUTOR_CAPABILITIES: readonly ExecutorCapabilityDeclaration[] = [
     id: "kotana",
     name: "Kotana 自己做",
     kind: "self",
-    // 向第三方发消息属于不可执行动作，不再作为 Kotana 的能力；桌面 GUI 暂不内置。
     capabilities: ["app.launch", "browser.open"],
     taskTypes: ["direct"],
-    note: "只执行结构化动作；不可逆或涉及他人权益的动作直接阻断",
+    note: "只执行结构化动作；系统文件与核心设置硬阻断，其余高风险动作经审批后放行",
   },
   {
     id: "dsh",
@@ -621,7 +620,7 @@ export function formatCapabilityTable(
   const lines = [
     "## 能力分工",
     "路由规则：简单确定动作由 Kotana 自己做；代码开发交给 dsh；文档处理交给豆包；",
-    "删除、支付、代替你向他人发消息等动作直接阻断；没有执行者具备能力时明确拒绝，不会强行改派给其它执行者。",
+    "系统文件与系统核心设置直接硬阻断；删除、支付、对外发消息、安装卸载与关机重启需审批后执行；没有执行者具备能力时明确拒绝，不会强行改派给其它执行者。",
   ];
 
   for (const declaration of EXECUTOR_CAPABILITIES) {

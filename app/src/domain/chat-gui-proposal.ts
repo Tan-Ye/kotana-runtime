@@ -1,14 +1,16 @@
 /**
- * 日常对话受控 GUI 操作提案领域模型与纯规则（Module 5）。
+ * 日常对话受控 GUI 操作提案领域模型与纯规则（Module 5 / V1.1-M1）。
  *
  * 硬边界（严格纯领域层，零 I/O、零 ports/adapters 依赖）：
- * - 仅允许 T1（click / scroll）与 T2（type_text / hotkey）；永久禁止 T3（submit_key / submit_click）；
- * - 单轮最多 1 条提案，且全部来自日常对话的提案（含 T1）都必须经过 ApprovalService 审批；
- * - 严格防护 Prompt Injection：只读窗口查看、疑问句、代码/文档任务与风险阻断词一律不触发提案工具；
+ * - 允许 T1（click / scroll）、T2（type_text / hotkey）与 T3（submit_key / submit_click）；
+ *   其中 T3 必须使用显式 `submit_key` / `submit_click` 且许可白名单已开启，禁止通过 `hotkey` 伪装；
+ * - 单轮最多 1 条提案，且全部来自日常对话的提案（含 T1/T2/T3）都必须经过 ApprovalService 审批；
+ * - 底层死线（系统文件/系统核心配置、明文凭据）与 Prompt Injection 严格拦截；
  * - 不允许新建/修改许可、开启 allowActivate 或指定未登记的 hwnd/pid。
  */
 import {
   GUI_ALLOWED_KEYS,
+  GUI_SUBMIT_KEYS,
   isGuiSubmitKey,
   normalizeGuiKeyName,
   sanitizeGuiAuditText,
@@ -19,25 +21,31 @@ import {
   type GuiRegionRect,
   type GuiWriteGrant,
 } from "./desktop-operator.js";
-import { assessBlockedAction } from "./risk-policy.js";
+import { assessHardBlockAction } from "./risk-policy.js";
+import { containsCredentialOrSecret } from "./sensitive-text.js";
 
 /** 原生工具调用名（与 DeepSeek / OpenAI 兼容函数工具一致）。 */
 export const CHAT_GUI_PROPOSAL_TOOL_NAME = "propose_gui_action" as const;
 
-/** 日常对话允许提案的动作类型（仅 T1 + T2，绝不含 submit_key / submit_click）。 */
+/** 日常对话允许提案的动作类型（T1 + T2 + 强制审批 T3）。 */
 export const CHAT_GUI_ALLOWED_ACTION_KINDS = [
   "click",
   "scroll",
   "type_text",
   "hotkey",
+  "submit_key",
+  "submit_click",
 ] as const;
 
 export type ChatGuiAllowedActionKind =
   (typeof CHAT_GUI_ALLOWED_ACTION_KINDS)[number];
 
-/** 日常对话允许提案的编辑/导航热键（剔除 enter / ctrl+enter 两个 T3 提交键）。 */
+/** 日常对话 hotkey 允许提案的编辑/导航热键（剔除 enter / ctrl+enter 两个 T3 提交键，防伪装绕过）。 */
 export const CHAT_GUI_ALLOWED_HOTKEYS: readonly string[] =
   GUI_ALLOWED_KEYS.filter((key) => !isGuiSubmitKey(key));
+
+/** 日常对话 submit_key 允许的提交键。 */
+export const CHAT_GUI_SUBMIT_KEYS: readonly string[] = [...GUI_SUBMIT_KEYS];
 
 /** 单轮对话允许提交的 GUI 提案数量硬上限。 */
 export const MAX_CHAT_GUI_PROPOSALS_PER_TURN = 1;
@@ -70,7 +78,7 @@ export type ChatGuiProposalOutcome =
       readonly approvalId: string;
       readonly grantId: string;
       readonly grantLabel: string;
-      readonly tier: "T1" | "T2";
+      readonly tier: "T1" | "T2" | "T3";
       readonly actionKind: ChatGuiAllowedActionKind;
       readonly summary: string;
       readonly expiresAt: string;
@@ -109,7 +117,7 @@ const READ_ONLY_WINDOW_INSPECTION_PATTERN =
 
 /** 明确的界面写动作线索（需与目标窗口或界面指代配合）。 */
 const GUI_WRITE_ACTION_CUE_PATTERN =
-  /(?:点击|点一下|双击|右键|滚动|上滑|下滑|翻页|输入|填入|打字|键入|写进|写上|填到|按下|按一下|按键|快捷键|全选|退格|方向键|向上|向下|向左|向右|ctrl\s*\+\s*a|\besc\b|\bescape\b|\btab\b|\bbackspace\b|\bhome\b|\bend\b)/iu;
+  /(?:点击|点一下|双击|右键|滚动|上滑|下滑|翻页|输入|填入|打字|键入|写进|写上|填到|按下|按一下|按键|快捷键|全选|退格|方向键|向上|向下|向左|向右|回车|提交|ctrl\s*\+\s*(?:a|enter)|\benter\b|\besc\b|\bescape\b|\btab\b|\bbackspace\b|\bhome\b|\bend\b)/iu;
 
 /** 界面位置或窗口指代词（当没有直呼窗口名称时作为目标线索）。 */
 const GUI_SURFACE_REFERENCE_PATTERN =
@@ -118,10 +126,6 @@ const GUI_SURFACE_REFERENCE_PATTERN =
 /** 常规代码、脚本或文档开发任务信号（防止普通开发需求误挂载桌面操作工具）。 */
 const NON_GUI_DEV_TASK_PATTERN =
   /(?:代码|函数|接口|组件|重构|修复|调试|编译|单元测试|报错|异常|脚本|文档|报告|总结|文章|文案|\bbug\b|\bpr\b|\bgit\b)/iu;
-
-/** 日常对话 GUI 提案额外严禁的高危词（避免 risk-policy 的「按钮」豁免漏放如「点击删除按钮清空文件」）。 */
-const CHAT_GUI_HIGH_RISK_PATTERN =
-  /(?:删除|删掉|删了|清空|清除|格式化|抹掉|擦除|销毁|\bdelete\b|\bremove\b|支付(?!宝)|付款|转账|汇款|打款|下单|购买|充值|提现|退款|发消息|发送|私信|群发|回复消息|注册表|环境变量|防火墙|系统设置|管理员权限|\binstall\b|\buninstall\b|安装|卸载|关机|重启|注销|休眠|\bshutdown\b|\breboot\b)/iu;
 
 /** 明确以界面操作祈使开头的短语（优先级高于开发关键词）。 */
 const EXPLICIT_GUI_IMPERATIVE_PREFIX =
@@ -178,8 +182,8 @@ export function isChatGuiProposalIntent(
   const text = userText.trim();
   if (!text || text.startsWith("/")) return false;
 
-  // 不可逆风险规则与 GUI 高危词（含「点击删除按钮清空文件」）一律不放行。
-  if (assessBlockedAction(text) !== null || CHAT_GUI_HIGH_RISK_PATTERN.test(text)) {
+  // 底层死线（系统文件/系统核心配置）与明文凭据一律不挂载提案工具。
+  if (assessHardBlockAction(text) !== null || containsCredentialOrSecret(text)) {
     return false;
   }
 
@@ -242,8 +246,8 @@ export function isChatGuiProposalIntent(
 /**
  * 严格解析模型发起的 `propose_gui_action` 工具调用参数。
  *
- * - 任何 T3 提交动作（submit_key / submit_click 或 hotkey 传 enter/ctrl+enter）
- *   均返回 `CHAT_PROPOSAL_T3_FORBIDDEN`；
+ * - 支持 T1（click / scroll）、T2（type_text / hotkey）与 T3（submit_key / submit_click）；
+ * - `hotkey` 传 `enter` / `ctrl+enter` 仍硬拒（`CHAT_PROPOSAL_T3_SUBMIT_KEY_REQUIRED`），防止 T3 伪装为 T2；
  * - 坐标、步长、按键、意图摘要均做严格类型与边界校验。
  */
 export function parseChatGuiProposalToolArgs(
@@ -269,22 +273,11 @@ export function parseChatGuiProposalToolArgs(
     };
   }
 
-  if (actionKind === "submit_key" || actionKind === "submit_click") {
-    return {
-      ok: false,
-      code: "CHAT_PROPOSAL_T3_FORBIDDEN",
-      reason:
-        "日常对话禁止提案 T3 提交动作（submit_key / submit_click），请通过 /gui 或主界面「受控操作」页显式发起。",
-      grantId,
-      actionKind,
-    };
-  }
-
   if (!CHAT_GUI_ALLOWED_ACTION_SET.has(actionKind)) {
     return {
       ok: false,
       code: "INVALID_ACTION",
-      reason: `日常对话仅允许提案 click、scroll、type_text、hotkey，收到：${sanitizeSingleLine(actionKind || "(空)", 40)}。`,
+      reason: `日常对话仅允许提案 click、scroll、type_text、hotkey、submit_key、submit_click，收到：${sanitizeSingleLine(actionKind || "(空)", 40)}。`,
       grantId,
       ...(actionKind ? { actionKind } : {}),
     };
@@ -384,8 +377,8 @@ export function parseChatGuiProposalToolArgs(
       if (isGuiSubmitKey(key)) {
         return {
           ok: false,
-          code: "CHAT_PROPOSAL_T3_FORBIDDEN",
-          reason: `日常对话禁止提案提交键「${key}」，请通过 /gui 或主界面「受控操作」页显式发起。`,
+          code: "CHAT_PROPOSAL_T3_SUBMIT_KEY_REQUIRED",
+          reason: `提交键「${key}」禁止通过 hotkey 提案，必须使用 submit_key 并经强制审批。`,
           grantId,
           actionKind,
         };
@@ -396,6 +389,58 @@ export function parseChatGuiProposalToolArgs(
         action: {
           kind: "hotkey",
           key,
+          intentSummary,
+        },
+      };
+    }
+
+    case "submit_key": {
+      const rawKey = typeof rawArgs["key"] === "string" ? rawArgs["key"] : "";
+      const key = normalizeGuiKeyName(rawKey);
+      if (!key) {
+        return { ok: false, code: "INVALID_ARGS", reason: "submit_key 的 key 不能为空。", grantId, actionKind };
+      }
+      if (!isGuiSubmitKey(key)) {
+        return {
+          ok: false,
+          code: "INVALID_ARGS",
+          reason: `submit_key 仅支持 enter 或 ctrl+enter，收到：${sanitizeSingleLine(key, 40)}。`,
+          grantId,
+          actionKind,
+        };
+      }
+      return {
+        ok: true,
+        grantId,
+        action: {
+          kind: "submit_key",
+          key,
+          intentSummary,
+        },
+      };
+    }
+
+    case "submit_click": {
+      const pointResult = parseToolPoint(rawArgs["point"]);
+      if (!pointResult.ok) {
+        return { ok: false, code: "INVALID_ARGS", reason: pointResult.reason, grantId, actionKind };
+      }
+      const button = rawArgs["button"];
+      if (button !== undefined && button !== "left" && button !== "right") {
+        return { ok: false, code: "INVALID_ARGS", reason: "button 仅支持 left 或 right。", grantId, actionKind };
+      }
+      const clickCount = rawArgs["clickCount"];
+      if (clickCount !== undefined && clickCount !== 1 && clickCount !== 2) {
+        return { ok: false, code: "INVALID_ARGS", reason: "clickCount 仅支持 1 或 2。", grantId, actionKind };
+      }
+      return {
+        ok: true,
+        grantId,
+        action: {
+          kind: "submit_click",
+          point: pointResult.point,
+          ...(button === undefined ? {} : { button }),
+          ...(clickCount === undefined ? {} : { clickCount }),
           intentSummary,
         },
       };

@@ -36,6 +36,18 @@ describe("parseRiskClassification", () => {
 });
 
 describe("ModelRiskClassifier", () => {
+  it("解析系统文件死线类别", () => {
+    expect(
+      parseRiskClassification(
+        '{"risk":"high","category":"system-files","reason":"修改系统目录"}',
+      ),
+    ).toEqual({
+      risk: "high",
+      category: "system-files",
+      reason: "修改系统目录",
+    });
+  });
+
   it("用独立提示词和低温请求分类", async () => {
     const provider = new FakeProvider({
       responses: [
@@ -59,7 +71,8 @@ describe("ModelRiskClassifier", () => {
     expect(provider.requests[0]?.temperature).toBe(0);
     expect(provider.requests[0]?.maxTokens).toBe(200);
     expect(provider.requests[0]?.system).toContain("风险分类器");
-    expect(provider.requests[0]?.system).toContain("代替或冒充用户本人");
+    expect(provider.requests[0]?.system).toContain("system-files");
+    expect(provider.requests[0]?.system).toContain("主人本机审批放行");
     expect(provider.requests[0]?.system).toContain("自主生活");
     expect(provider.requests[0]?.messages[0]?.content).toBe(
       "你帮我处理一下这笔账",

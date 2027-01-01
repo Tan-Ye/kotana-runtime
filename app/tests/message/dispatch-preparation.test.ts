@@ -130,10 +130,25 @@ describe("prepareDispatch", () => {
     ).rejects.toThrow(/桌面界面操作.*不会强行改派/u);
   });
 
-  it("发消息任务直接阻断，不进入桌面任务或审批", async () => {
+  it("发消息任务未审批时拦截并提示审批；已审批仍按真实能力检查", async () => {
     await expect(
       prepareDispatch(runtime(), "在QQ里给张三发送消息"),
-    ).rejects.toThrow(/不会代做：代替你向他人发送消息/u);
+    ).rejects.toThrow(/需要你审批后才会执行：对外发送消息/u);
+
+    await expect(
+      prepareDispatch(runtime(), "在QQ里给张三发送消息", () => undefined, {
+        approvedRiskCategories: ["third-party-message"],
+      }),
+    ).rejects.toThrow(/发送即时消息.*不会强行改派/u);
+
+    await expect(
+      prepareDispatch(
+        runtime(),
+        "删除 C:\\Windows\\System32\\cmd.exe",
+        () => undefined,
+        { approvedRiskCategories: ["system-files", "delete"] },
+      ),
+    ).rejects.toThrow(/这个操作我不会代做：删除或修改系统文件与系统目录/u);
   });
 
   it("文档任务没有可调用执行者时明确拒绝并说明豆包未检测到", async () => {

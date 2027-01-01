@@ -16,13 +16,15 @@ import type {
 import type { ActionableError } from "../domain/actionable-error.js";
 import type { MessageOrigin } from "../domain/message.js";
 import {
-  assessBlockedAction,
   formatBlockedActionNotice,
+  isHardBlockCategory,
+  type BlockedActionCategory,
   type BlockedActionDecision,
 } from "../domain/risk-policy.js";
 import type { BlockedActionAudit } from "../ports/blocked-action-audit.js";
 import {
   RiskAssessmentService,
+  type RecordRiskApprovalOutcomeInput,
   type RiskAssessmentResult,
 } from "./risk-assessment-service.js";
 import {
@@ -45,6 +47,7 @@ import {
 import {
   DispatchRefusalError,
   type DispatchPreparation,
+  type PrepareDispatchOptions,
 } from "../message/dispatch-preparation.js";
 import { buildHostActionPreview } from "../domain/action-preview.js";
 import {
@@ -87,6 +90,7 @@ export interface DispatchServiceOptions {
   readonly prepareAgentJob: (
     text: string,
     notify: (text: string) => void,
+    options?: PrepareDispatchOptions,
   ) => Promise<DispatchPreparation>;
   /** 派活时下属的工作目录。 */
   readonly cwd: string;
@@ -132,6 +136,8 @@ export interface DispatchRunHooks {
   readonly invokeModelRisk?: boolean;
   /** 消息入口已经完成风险判定时跳过重复判定，避免多一次模型调用。 */
   readonly riskAlreadyAssessed?: boolean;
+  /** 已由本机主人通过统一审批放行的风险类别；死线类别会被强制忽略。 */
+  readonly approvedRiskCategories?: readonly BlockedActionCategory[];
 }
 
 /** 一次派活的运行状态；blocked 不落派活记录，也不算失败任务。 */
@@ -315,13 +321,20 @@ export class DispatchService {
     });
   }
 
-  /** 只关心是否阻断时的便捷入口。 */
+  /** 只关心是否命中风险策略时的便捷入口。 */
   async assessAndBlock(
     text: string,
     channel?: MessageOrigin,
     options: { readonly invokeModel?: boolean } = {},
   ): Promise<BlockedActionDecision | null> {
     return (await this.assessRisk(text, channel, options)).decision;
+  }
+
+  /** 记录可审批高风险动作的审批结果（批准 / 拒绝 / 超时 / 外部不可信拦截）。 */
+  recordRiskApprovalOutcome(
+    input: RecordRiskApprovalOutcomeInput,
+  ): Promise<void> {
+    return this.riskAssessment.recordApprovalOutcome(input);
   }
 
   /** 注册当前运行；重复调用返回同一控制器，避免后台 start 与执行路径分叉。 */
@@ -454,6 +467,9 @@ export class DispatchService {
   ): Promise<DispatchRunOutcome> {
     this.assertAccepting();
     const id = this.generateId();
+    const approvedCategories = filterApprovableCategories(
+      hooks.approvedRiskCategories,
+    );
 
     if (hooks.riskAlreadyAssessed !== true) {
       const assessment = await this.assessRisk(text, hooks.channel, {
@@ -462,7 +478,11 @@ export class DispatchService {
           : { invokeModel: hooks.invokeModelRisk }),
       });
 
-      if (assessment.decision !== null) {
+      if (
+        assessment.decision !== null &&
+        (assessment.decision.action === "hard_block" ||
+          !approvedCategories.includes(assessment.decision.category))
+      ) {
         return {
           id,
           plan: blockedPlan(text, assessment.decision),
@@ -476,9 +496,9 @@ export class DispatchService {
     // 前台调用方的返回值就是结果，不再重复走陪伴投递。
     return this.execute(
       id,
-      planDispatch(text),
+      planDispatch(text, { approvedRiskCategories: approvedCategories }),
       text,
-      hooks,
+      { ...hooks, approvedRiskCategories: approvedCategories },
       undefined,
       run.controller,
       false,
@@ -493,10 +513,14 @@ export class DispatchService {
       readonly channel?: MessageOrigin;
       readonly invokeModelRisk?: boolean;
       readonly riskAlreadyAssessed?: boolean;
+      readonly approvedRiskCategories?: readonly BlockedActionCategory[];
     } = {},
   ): Promise<DispatchHandle> {
     this.assertAccepting();
     const id = this.generateId();
+    const approvedCategories = filterApprovableCategories(
+      options.approvedRiskCategories,
+    );
     if (options.riskAlreadyAssessed !== true) {
       const assessment = await this.assessRisk(text, options.channel, {
         ...(options.invokeModelRisk === undefined
@@ -504,18 +528,25 @@ export class DispatchService {
           : { invokeModel: options.invokeModelRisk }),
       });
 
-      if (assessment.decision !== null) {
+      if (
+        assessment.decision !== null &&
+        (assessment.decision.action === "hard_block" ||
+          !approvedCategories.includes(assessment.decision.category))
+      ) {
         return { id, plan: blockedPlan(text, assessment.decision) };
       }
     }
 
-    const plan = planDispatch(text);
+    const plan = planDispatch(text, {
+      approvedRiskCategories: approvedCategories,
+    });
     const run = this.registerRun(id);
 
     // 后台任务没有调用方等待；错误已经写进记录，这里只需吞掉 Promise 拒绝。
     const hooks: DispatchRunHooks = {
       ...(options.channel === undefined ? {} : { channel: options.channel }),
       riskAlreadyAssessed: true,
+      approvedRiskCategories: approvedCategories,
     };
     // 后台任务没有调用方等待，终态必须通过陪伴投递链路送达。
     void this.execute(
@@ -1115,6 +1146,9 @@ export class DispatchService {
       preparation = await this.prepareAgentJob(
         text,
         hooks.notify ?? (() => undefined),
+        hooks.approvedRiskCategories === undefined
+          ? undefined
+          : { approvedRiskCategories: hooks.approvedRiskCategories },
       );
     } catch (error) {
       if (error instanceof DispatchRefusalError) {
@@ -1606,6 +1640,16 @@ function parseArtifacts(
   }
 
   return artifacts;
+}
+
+/** 过滤掉底层死线类别，确保透传白名单永远无法绕过 hard_block。 */
+function filterApprovableCategories(
+  categories: readonly BlockedActionCategory[] | undefined,
+): BlockedActionCategory[] {
+  if (categories === undefined || categories.length === 0) {
+    return [];
+  }
+  return categories.filter((category) => !isHardBlockCategory(category));
 }
 
 /** 把风险判定结果收敛成阻断计划，供 run/start 在写入记录前返回。 */

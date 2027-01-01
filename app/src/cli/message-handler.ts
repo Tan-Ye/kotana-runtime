@@ -4,7 +4,15 @@ import {
   toActionableError,
 } from "../application/error-catalog.js";
 import type { ActionableError } from "../domain/actionable-error.js";
-import { formatBlockedActionNotice } from "../domain/risk-policy.js";
+import {
+  buildRiskApprovalPreview,
+  formatBlockedActionNotice,
+  formatRiskApprovalRejectedNotice,
+  type BlockedActionCategory,
+  type BlockedActionDecision,
+  type BlockedActionSource,
+} from "../domain/risk-policy.js";
+import type { ApprovalRequest } from "../domain/approval.js";
 import { ExecutionPausedError } from "../domain/execution-control.js";
 import type { ApprovalService } from "../application/approval-service.js";
 import {
@@ -114,8 +122,16 @@ export type MessageHandlerRuntime = Pick<
       | "desktopObserverService"
       | "desktopOperatorService"
       | "qqWindowBridgeService"
+      | "approvalService"
     >
   >;
+
+/** 风险审批默认超时时长（90 秒，小于主界面 120 秒默认 IPC 超时以避免竞态）。 */
+const DEFAULT_RISK_APPROVAL_TIMEOUT_MS = 90_000;
+
+/** 不可信外部内容围栏标签检测（命中时严禁代发起或批准风险审批）。 */
+const UNTRUSTED_CONTENT_FENCE_PATTERN =
+  /<\/?\s*untrusted_(?:desktop|web)_content\s*>/iu;
 
 /** 处理一条输入所需的信息。 */
 export interface HandleMessageOptions {
@@ -145,6 +161,17 @@ export interface HandleMessageOptions {
   readonly onError?: (error: ActionableError) => void;
   /** 模型流式文本增量回调；只透传普通聊天的真实增量，不混入派活或系统日志。 */
   readonly onTextDelta?: (delta: string) => void;
+  /**
+   * 终端风险审批提示回调（仅交互式 CLI 传入）。
+   *
+   * 会与主界面审批收件箱并发竞态：任意一端答复或触发急停后均会通过 signal 中止。
+   */
+  readonly promptTerminalApproval?: (
+    request: ApprovalRequest,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
+  /** 可审批高风险动作的审批等待超时毫秒数；默认 90 秒。 */
+  readonly riskApprovalTimeoutMs?: number;
 }
 
 /** 只保留在 CLI 执行的控制类命令；外部渠道里给出提示而不是交给模型。 */
@@ -464,6 +491,8 @@ async function dispatchMessage(
         text.slice("--background".length).trim(),
         write,
         options.origin,
+        sessionId,
+        options,
       );
       return sessionId;
     }
@@ -474,6 +503,8 @@ async function dispatchMessage(
         text.slice("bg".length).trim(),
         write,
         options.origin,
+        sessionId,
+        options,
       );
       return sessionId;
     }
@@ -491,6 +522,9 @@ async function dispatchMessage(
       options.onDispatch,
       options.onError,
       options.origin,
+      false,
+      [],
+      options,
     );
   }
 
@@ -499,22 +533,34 @@ async function dispatchMessage(
     return sessionId;
   }
 
-  // 打开网址/浏览器/已登记软件这类短指令是顺手动作：规则规划里已先做词表阻断，
+  // 打开网址/浏览器/已登记软件这类短指令是顺手动作：规则规划里已先做词表风险判定，
   // 不再调用模型做风险或意图分类，也不建工单、不走审批。
   if (await runQuickAction(runtime, line, write)) {
     return sessionId;
   }
 
-  // 风险阻断先于意图分类：词表与模型两层判定，纯闲聊和疑问不调用模型。
-  // 判定与审计都在领域/应用层完成，这里只负责输出统一文案。
+  // 风险判定先于意图分类：
+  // - 底层死线（hard_block）直接拒绝，零审批；
+  // - 可审批高风险（require_approval）经本机主人统一审批放行后继续流程；
+  // - 外部联系人/QQ/不可信围栏输入绝不允许代审批。
   const preAssessment = await runtime.dispatchService.assessRisk?.(
     line,
     options.origin,
   );
+  const approvedRiskCategories: BlockedActionCategory[] = [];
 
   if (preAssessment !== undefined && preAssessment.decision !== null) {
-    write(`${formatBlockedActionNotice(preAssessment.decision)}\n`);
-    return sessionId;
+    const verdict = await resolveRiskDecision(
+      runtime,
+      options,
+      line,
+      preAssessment.decision,
+      preAssessment.source === "model" ? "model" : "rule",
+    );
+    if (!verdict.allowed) {
+      return sessionId;
+    }
+    approvedRiskCategories.push(verdict.approvedCategory);
   }
 
   // 模型已经参与判定时，后续派活不再重复调用。
@@ -617,23 +663,38 @@ async function dispatchMessage(
   ) {
     const rewritten = intent.task.trim() || line;
     let taskText = rewritten;
-    const rewrittenPlan = planDispatch(rewritten);
+    const rewrittenPlan = planDispatch(rewritten, { approvedRiskCategories });
     if (rewrittenPlan.kind === "blocked") {
-      // 分类器改写可能把只读查询或上下文回复改写成命中阻断词的文本；
-      // 先复核原话：原话也阻断则直接输出阻断文案；
-      // 原话未阻断时，仅当原话自身有明确动手请求才退回原话派活，否则转回对话。
-      const originalPlan = rewritten !== line ? planDispatch(line) : rewrittenPlan;
+      // 分类器改写可能把只读查询或上下文回复改写成命中风险规则的文本；
+      // 先复核原话：原话也命中则按两级策略处理（死线硬拒 / 未审批可审批类别走审批）；
+      // 原话未命中时，仅当原话自身有明确动手请求才退回原话派活，否则转回对话。
+      const originalPlan =
+        rewritten !== line
+          ? planDispatch(line, { approvedRiskCategories })
+          : rewrittenPlan;
       if (originalPlan.kind === "blocked") {
-        write(`${formatBlockedActionNotice(originalPlan.decision)}\n`);
-        return sessionId;
+        const verdict = await resolveRiskDecision(
+          runtime,
+          options,
+          line,
+          originalPlan.decision,
+          "rule",
+        );
+        if (!verdict.allowed) {
+          return sessionId;
+        }
+        if (!approvedRiskCategories.includes(verdict.approvedCategory)) {
+          approvedRiskCategories.push(verdict.approvedCategory);
+        }
+      } else {
+        if (!hasActionableTaskCue(line)) {
+          return runChatTurn(options, line, sessionId);
+        }
+        taskText = line;
       }
-      if (!hasActionableTaskCue(line)) {
-        return runChatTurn(options, line, sessionId);
-      }
-      taskText = line;
     }
 
-    const finalPlan = taskText === rewritten ? rewrittenPlan : planDispatch(taskText);
+    const finalPlan = planDispatch(taskText, { approvedRiskCategories });
     if (finalPlan.kind === "agent-job") {
       // 自动分流兜底防线：
       // 1) 若误改写成桌面客户端登录/界面操作工单且原话并非强界面动作祈使句，回到对话说明能力边界；
@@ -656,6 +717,8 @@ async function dispatchMessage(
       options.onError,
       options.origin,
       riskAlreadyAssessed,
+      approvedRiskCategories,
+      options,
     );
   }
 
@@ -3915,6 +3978,199 @@ async function runQuickAction(
   return true;
 }
 
+/**
+ * 按两级风险策略处理命中的风险决策：
+ * 1. `hard_block`（系统文件/系统核心配置）：直接硬拒绝，绝不发起审批；
+ * 2. 急停状态下：直接中止；
+ * 3. 外部联系人、远程 QQ/system 来源或含不可信围栏文本：绝不允许发起或批准审批，写 `denied_untrusted` 审计；
+ * 4. 其余 `require_approval`：经本机 `ApprovalService` 发起审批卡片（支持 CLI 终端与主界面双向竞态收敛）。
+ */
+async function resolveRiskDecision(
+  runtime: MessageHandlerRuntime,
+  options: Pick<
+    HandleMessageOptions,
+    | "sessionId"
+    | "origin"
+    | "personId"
+    | "write"
+    | "promptTerminalApproval"
+    | "riskApprovalTimeoutMs"
+  >,
+  text: string,
+  decision: BlockedActionDecision,
+  source: BlockedActionSource,
+): Promise<
+  | {
+      readonly allowed: true;
+      readonly approvedCategory: BlockedActionCategory;
+      readonly approvalId: string;
+    }
+  | { readonly allowed: false }
+> {
+  const { write } = options;
+
+  if (decision.action === "hard_block") {
+    write(`${formatBlockedActionNotice(decision)}\n`);
+    return { allowed: false };
+  }
+
+  if (runtime.executionControlService?.isPaused() === true) {
+    write(`${formatRiskApprovalRejectedNotice(decision, "paused")}\n`);
+    return { allowed: false };
+  }
+
+  const isExternalSession =
+    options.sessionId !== undefined &&
+    isExternalContactSessionId(options.sessionId);
+  const isExternalPerson = await isExternalContactPerson(
+    runtime,
+    options.personId,
+  );
+  const hasUntrustedFence = UNTRUSTED_CONTENT_FENCE_PATTERN.test(text);
+  const isRemoteOrigin =
+    options.origin !== undefined &&
+    options.origin !== "cli" &&
+    options.origin !== "web";
+
+  if (
+    isExternalSession ||
+    isExternalPerson ||
+    hasUntrustedFence ||
+    isRemoteOrigin
+  ) {
+    await runtime.dispatchService
+      .recordRiskApprovalOutcome?.({
+        text,
+        decision,
+        source,
+        channel: options.origin ?? "unknown",
+        outcome: "denied_untrusted",
+      })
+      .catch(() => undefined);
+    write(`${formatRiskApprovalRejectedNotice(decision, "untrusted")}\n`);
+    return { allowed: false };
+  }
+
+  const approvalService = runtime.approvalService;
+  if (approvalService === undefined) {
+    write(`${formatRiskApprovalRejectedNotice(decision, "unavailable")}\n`);
+    return { allowed: false };
+  }
+
+  const approvalOrigin = options.origin === "web" ? "web" : "cli";
+  const timeoutMs =
+    options.riskApprovalTimeoutMs ?? DEFAULT_RISK_APPROVAL_TIMEOUT_MS;
+  const preview = buildRiskApprovalPreview(decision, text);
+
+  let registeredRequest: ApprovalRequest | undefined;
+  const pending = await approvalService.request(
+    {
+      origin: approvalOrigin,
+      title: `高风险操作审批：${decision.title}`,
+      detail: preview.detail,
+      taskText: text,
+      toolName: `risk.${decision.category}`,
+      argsPreview: preview.content ?? decision.title,
+      preview,
+      timeoutMs,
+    },
+    (request) => {
+      registeredRequest = request;
+      write(
+        `\n[待审批] id=${request.id} · ${decision.title}\n` +
+          `原因：${decision.reason}\n` +
+          `请在主界面审批收件箱或本终端确认后再继续（超时自动中止）。\n`,
+      );
+    },
+  );
+
+  // 挂接急停：等待审批期间触发急停立即收敛为 expired。
+  const stopAbortController = new AbortController();
+  const detachRun = runtime.executionControlService?.registerRun?.(
+    stopAbortController,
+  );
+  const onStopAbort = (): void => {
+    void approvalService
+      .expireRequest(pending.id, "shutdown")
+      .catch(() => undefined);
+  };
+  stopAbortController.signal.addEventListener("abort", onStopAbort, {
+    once: true,
+  });
+
+  // 交互式 CLI 并发询问终端 y/N；主界面若先答复，signal 会中止终端提问。
+  const terminalAbortController = new AbortController();
+  const requestForTerminal =
+    registeredRequest ??
+    approvalService.list().find((item) => item.id === pending.id);
+  if (
+    options.promptTerminalApproval !== undefined &&
+    requestForTerminal !== undefined
+  ) {
+    void options
+      .promptTerminalApproval(
+        requestForTerminal,
+        terminalAbortController.signal,
+      )
+      .then(async (approved) => {
+        if (terminalAbortController.signal.aborted) return;
+        await approvalService
+          .respond(pending.id, approved, { origin: "cli" })
+          .catch(() => undefined);
+      })
+      .catch(() => undefined);
+  }
+
+  let outcome;
+  try {
+    outcome = await pending.result;
+  } finally {
+    terminalAbortController.abort();
+    stopAbortController.signal.removeEventListener("abort", onStopAbort);
+    detachRun?.();
+  }
+
+  if (runtime.executionControlService?.isPaused() === true) {
+    await runtime.dispatchService
+      .recordRiskApprovalOutcome?.({
+        text,
+        decision,
+        source,
+        channel: options.origin ?? "unknown",
+        outcome: "expired",
+        approvalId: pending.id,
+      })
+      .catch(() => undefined);
+    write(`${formatRiskApprovalRejectedNotice(decision, "paused")}\n`);
+    return { allowed: false };
+  }
+
+  await runtime.dispatchService
+    .recordRiskApprovalOutcome?.({
+      text,
+      decision,
+      source,
+      channel: options.origin ?? "unknown",
+      outcome: outcome.status,
+      approvalId: pending.id,
+    })
+    .catch(() => undefined);
+
+  if (!outcome.approved) {
+    const rejectReason =
+      outcome.status === "expired" ? "expired" : "rejected";
+    write(`${formatRiskApprovalRejectedNotice(decision, rejectReason)}\n`);
+    return { allowed: false };
+  }
+
+  write(`已收到你的审批，继续处理：${decision.title}。\n`);
+  return {
+    allowed: true,
+    approvedCategory: decision.category,
+    approvalId: pending.id,
+  };
+}
+
 /** 执行一条派活，并输出规划结果；/task 与自动分流共用。 */
 async function runDispatch(
   runtime: MessageHandlerRuntime,
@@ -3925,11 +4181,68 @@ async function runDispatch(
   onError?: (error: ActionableError) => void,
   origin?: MessageOrigin,
   riskAlreadyAssessed = false,
+  initialApprovedCategories: readonly BlockedActionCategory[] = [],
+  approvalOptions?: Pick<
+    HandleMessageOptions,
+    "personId" | "promptTerminalApproval" | "riskApprovalTimeoutMs"
+  >,
 ): Promise<string | undefined> {
+  const approvedRiskCategories = [...initialApprovedCategories];
+  let assessed = riskAlreadyAssessed;
+
+  if (!assessed) {
+    const assessment = await runtime.dispatchService.assessRisk?.(text, origin);
+    if (assessment !== undefined) {
+      if (assessment.modelAttempted) {
+        assessed = true;
+      }
+      if (
+        assessment.decision !== null &&
+        (assessment.decision.action === "hard_block" ||
+          !approvedRiskCategories.includes(assessment.decision.category))
+      ) {
+        const verdict = await resolveRiskDecision(
+          runtime,
+          {
+            sessionId,
+            ...(origin === undefined ? {} : { origin }),
+            ...(approvalOptions?.personId === undefined
+              ? {}
+              : { personId: approvalOptions.personId }),
+            write,
+            ...(approvalOptions?.promptTerminalApproval === undefined
+              ? {}
+              : {
+                  promptTerminalApproval:
+                    approvalOptions.promptTerminalApproval,
+                }),
+            ...(approvalOptions?.riskApprovalTimeoutMs === undefined
+              ? {}
+              : {
+                  riskApprovalTimeoutMs: approvalOptions.riskApprovalTimeoutMs,
+                }),
+          },
+          text,
+          assessment.decision,
+          assessment.source === "model" ? "model" : "rule",
+        );
+        if (!verdict.allowed) {
+          return sessionId;
+        }
+        if (!approvedRiskCategories.includes(verdict.approvedCategory)) {
+          approvedRiskCategories.push(verdict.approvedCategory);
+        }
+      }
+    }
+  }
+
   const outcome = await runtime.dispatchService.run(text, {
     notify: write,
     ...(origin === undefined ? {} : { channel: origin }),
-    ...(riskAlreadyAssessed ? { riskAlreadyAssessed: true } : {}),
+    ...(assessed ? { riskAlreadyAssessed: true } : {}),
+    ...(approvedRiskCategories.length === 0
+      ? {}
+      : { approvedRiskCategories }),
     onAgentSelected: (preparation) => {
       const roleLabel =
         preparation.agentRole === undefined ? "" : `（岗位：${preparation.agentRole}）`;
@@ -4056,6 +4369,11 @@ async function startBackgroundDispatch(
   text: string,
   write: (text: string) => void,
   origin?: MessageOrigin,
+  sessionId?: string,
+  approvalOptions?: Pick<
+    HandleMessageOptions,
+    "personId" | "promptTerminalApproval" | "riskApprovalTimeoutMs"
+  >,
 ): Promise<void> {
   if (text === "") {
     write("用法：/task --background <任务>\n");
@@ -4063,10 +4381,35 @@ async function startBackgroundDispatch(
   }
 
   const assessment = await runtime.dispatchService.assessRisk?.(text, origin);
+  const approvedRiskCategories: BlockedActionCategory[] = [];
 
   if (assessment !== undefined && assessment.decision !== null) {
-    write(`${formatBlockedActionNotice(assessment.decision)}\n`);
-    return;
+    const verdict = await resolveRiskDecision(
+      runtime,
+      {
+        sessionId,
+        ...(origin === undefined ? {} : { origin }),
+        ...(approvalOptions?.personId === undefined
+          ? {}
+          : { personId: approvalOptions.personId }),
+        write,
+        ...(approvalOptions?.promptTerminalApproval === undefined
+          ? {}
+          : {
+              promptTerminalApproval: approvalOptions.promptTerminalApproval,
+            }),
+        ...(approvalOptions?.riskApprovalTimeoutMs === undefined
+          ? {}
+          : { riskApprovalTimeoutMs: approvalOptions.riskApprovalTimeoutMs }),
+      },
+      text,
+      assessment.decision,
+      assessment.source === "model" ? "model" : "rule",
+    );
+    if (!verdict.allowed) {
+      return;
+    }
+    approvedRiskCategories.push(verdict.approvedCategory);
   }
 
   const handle = await runtime.dispatchService.start(text, {
@@ -4074,6 +4417,9 @@ async function startBackgroundDispatch(
     ...(assessment?.modelAttempted === true
       ? { riskAlreadyAssessed: true }
       : {}),
+    ...(approvedRiskCategories.length === 0
+      ? {}
+      : { approvedRiskCategories }),
   });
 
   if (handle.plan.kind === "blocked") {
@@ -4326,9 +4672,13 @@ export function createChannelMessageHandler(
     lastError = null;
     let streamed = false;
     try {
+      const effectiveRuntime =
+        runtime.approvalService === undefined && options.approvals !== undefined
+          ? { ...runtime, approvalService: options.approvals }
+          : runtime;
       const nextSessionId = await handleMessage({
         line: text,
-        runtime,
+        runtime: effectiveRuntime,
         sessionId: active.id,
         origin,
         ...(ownerPersonId === undefined ? {} : { personId: ownerPersonId }),

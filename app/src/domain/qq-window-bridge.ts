@@ -30,7 +30,7 @@ import {
   type GuiSubmitKeyName,
   type GuiWindowTarget,
 } from "./desktop-operator.js";
-import { assessBlockedAction } from "./risk-policy.js";
+import { assessHardBlockAction } from "./risk-policy.js";
 import {
   containsCredentialOrSecret,
   redactSensitiveCredentials,
@@ -937,12 +937,12 @@ export function prepareSafeQqOutboundSegments(
       reason: "回复命中冒充主人规则，已拦截发送",
     };
   }
-  const risk = assessBlockedAction(trimmed);
+  const risk = assessHardBlockAction(trimmed);
   if (risk !== null) {
     return {
       ok: false,
       code: "RISK_BLOCKED",
-      reason: `回复命中高风险拦截规则：${risk.title}`,
+      reason: `回复命中底层安全红线：${risk.title}`,
     };
   }
 

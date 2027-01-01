@@ -436,6 +436,22 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         sessionId,
         origin: "cli",
         write: (text) => output.write(text),
+        promptTerminalApproval: async (request, signal) => {
+          try {
+            const answer = (
+              await readline.question(
+                `是否批准继续「${request.title}」？[y/N] `,
+                { signal },
+              )
+            )
+              .trim()
+              .toLowerCase();
+            return answer === "y" || answer === "yes" || answer === "是";
+          } catch {
+            // 被主界面答复或急停中止时交给审批服务收敛，不在此处覆盖结果。
+            return false;
+          }
+        },
       });
     }
   } finally {

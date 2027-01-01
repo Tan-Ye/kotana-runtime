@@ -582,12 +582,26 @@ export class MultimodalBodyService {
 
     const riskText = actionRiskText(action);
     if (riskText) {
-      const blocked = assessBlockedAction(riskText);
-      if (blocked !== null) {
-        return finalize("blocked", `命中高风险拦截规则：${blocked.title}。`, {
-          error: blocked.category,
+      const decision = assessBlockedAction(riskText);
+      if (decision !== null && decision.action === "hard_block") {
+        return finalize("blocked", `命中底层安全红线：${decision.title}。`, {
+          error: decision.category,
           recordExperience: false,
         });
+      }
+      if (
+        decision !== null &&
+        decision.action === "require_approval" &&
+        !confirmed
+      ) {
+        return finalize(
+          "blocked",
+          `该操作命中需审批风险规则（${decision.title}），需要显式确认（confirm=true）。`,
+          {
+            error: "CONFIRM_REQUIRED",
+            recordExperience: false,
+          },
+        );
       }
     }
 

@@ -176,7 +176,7 @@ export const CLI_HELP = `Kotana 本地 CLI
   /desktop [status|windows|bind|unbind|observe|settings|uia]
                        只读强绑定桌面感知（默认关闭视觉外发与自动轮询，禁止盲抓/外部联系人调用）
   /gui [status|enable|disable|settings|grant|preflight|click|scroll|type|key|receipts|audit]
-                       受控强绑定桌面 GUI 写操作（默认关闭、独立许可、T2/T3 审批、硬拒外部联系人；settings 支持 --chat-proposals on|off 开启日常对话 T1/T2 提案）
+                       受控强绑定桌面 GUI 写操作（默认关闭、独立许可、T2/T3 审批、硬拒外部联系人；settings 支持 --chat-proposals on|off 开启日常对话 T1/T2/T3 提案）
   /qqwin [status|windows|bind|unbind|enable|disable|settings|poll|history|audit]
                        强绑定普通 QQ 测试小号窗口的受控私聊收发（默认关闭、默认排队不抢焦点、仅回复精确匹配白名单的主人会话）
   /agents                             检测本机可用执行者、桌面客户端与本地模型服务

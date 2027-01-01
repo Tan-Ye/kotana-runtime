@@ -224,7 +224,7 @@ describe("desktop-operator domain", () => {
       requiresApproval: true,
     });
 
-    // T4：危险热键、凭据、risk-policy 与冒充主人
+    // T4：危险热键、凭据、系统核心死线与冒充主人
     expect(classifyGuiAction({ kind: "hotkey", key: "alt+f4" })).toMatchObject({
       outcome: "block",
       tier: "T4",
@@ -238,13 +238,6 @@ describe("desktop-operator domain", () => {
       status: "blocked_credential",
     });
     expect(
-      classifyGuiAction({ kind: "type_text", text: "请帮我转账 500 元" }),
-    ).toMatchObject({
-      outcome: "block",
-      tier: "T4",
-      status: "blocked_t4",
-    });
-    expect(
       classifyGuiAction({ kind: "type_text", text: "以我名义跟他说同意" }),
     ).toMatchObject({
       outcome: "block",
@@ -255,12 +248,42 @@ describe("desktop-operator domain", () => {
       classifyGuiAction({
         kind: "click",
         point: { unit: "normalized", x: 0.5, y: 0.8 },
-        intentSummary: "帮我删除所有文件",
+        intentSummary: "修改系统注册表关闭防火墙",
       }),
     ).toMatchObject({
       outcome: "block",
       tier: "T4",
       status: "blocked_t4",
+    });
+
+    // require_approval 风险类别不再 T4 硬阻断，而是升级为强制走 ApprovalService 审批
+    expect(
+      classifyGuiAction({ kind: "type_text", text: "请帮我转账 500 元" }),
+    ).toMatchObject({
+      outcome: "allow",
+      tier: "T2",
+      requiresConfirm: false,
+      requiresApproval: true,
+      riskDecision: {
+        category: "payment",
+        action: "require_approval",
+      },
+    });
+    expect(
+      classifyGuiAction({
+        kind: "click",
+        point: { unit: "normalized", x: 0.5, y: 0.8 },
+        intentSummary: "帮我删除临时文件",
+      }),
+    ).toMatchObject({
+      outcome: "allow",
+      tier: "T1",
+      requiresConfirm: false,
+      requiresApproval: true,
+      riskDecision: {
+        category: "delete",
+        action: "require_approval",
+      },
     });
   });
 

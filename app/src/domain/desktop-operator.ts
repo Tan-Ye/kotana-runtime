@@ -4,7 +4,8 @@
  * 定位与硬边界：
  * - 与只读桌面感知 `desktop-observer` 物理与权限解耦；
  * - 默认全局关闭（enabled=false）、默认零写授权、默认 require_foreground（allowActivate=false）；
- * - 强制 T0–T4 风险分级：T2/T3 走 ApprovalService（T3 永不可豁免），T4 与明文凭据永久硬阻断；
+ * - 强制 T0–T4 风险分级：T2/T3 及命中 require_approval 的动作走 ApprovalService（T3 永不可豁免），
+ *   系统底层死线、危险热键、冒充主人与明文凭据永久 T4 硬阻断；
  * - 严格保持纯领域层，零 I/O、零 SDK/工具源码依赖。
  */
 import type { ActionPreview } from "./action-preview.js";
@@ -303,6 +304,8 @@ export type GuiActionClassification =
       readonly requiresConfirm: boolean;
       readonly requiresApproval: boolean;
       readonly normalizedKey?: GuiAllowedKeyName;
+      /** 命中两级风控中 require_approval 规则时携带，用于审批卡片提示与审计。 */
+      readonly riskDecision?: BlockedActionDecision;
     }
   | {
       readonly outcome: "block";
@@ -691,36 +694,68 @@ export function classifyGuiAction(
   const maxTextLength = options.maxTextLength ?? DEFAULT_GUI_MAX_TEXT_LENGTH;
   const intentSummary = action.intentSummary?.trim() ?? "";
 
-  const inspectIntent = (): Extract<GuiActionClassification, { outcome: "block" }> | null => {
-    if (!intentSummary) return null;
+  const inspectIntent = (): {
+    readonly block?: Extract<GuiActionClassification, { outcome: "block" }>;
+    readonly approvalRisk?: BlockedActionDecision;
+  } => {
+    if (!intentSummary) return {};
     if (containsCredentialOrSecret(intentSummary)) {
       return {
-        outcome: "block",
-        tier: "T4",
-        status: "blocked_credential",
-        reason: "动作意图说明疑似包含明文凭据或密钥，已永久拦截。",
+        block: {
+          outcome: "block",
+          tier: "T4",
+          status: "blocked_credential",
+          reason: "动作意图说明疑似包含明文凭据或密钥，已永久拦截。",
+        },
       };
     }
     if (containsOwnerImpersonation(intentSummary)) {
       return {
-        outcome: "block",
-        tier: "T4",
-        status: "blocked_t4",
-        reason: "命中冒充主人或代表主人对外表态规则，已永久阻断。",
+        block: {
+          outcome: "block",
+          tier: "T4",
+          status: "blocked_t4",
+          reason: "命中冒充主人或代表主人对外表态规则，已永久阻断。",
+        },
       };
     }
     const risk = assessBlockedAction(intentSummary);
     if (risk !== null) {
+      if (risk.action === "hard_block") {
+        return {
+          block: {
+            outcome: "block",
+            tier: "T4",
+            status: "blocked_t4",
+            reason: `命中底层安全红线：${risk.title}`,
+            matched: sanitizeGuiAuditText(risk.matched, 80),
+            riskDecision: risk,
+          },
+        };
+      }
+      return { approvalRisk: risk };
+    }
+    return {};
+  };
+
+  const applyIntentDecision = (
+    base: Extract<GuiActionClassification, { outcome: "allow" }>,
+    extraRisk?: BlockedActionDecision,
+  ): GuiActionClassification => {
+    const inspected = inspectIntent();
+    if (inspected.block !== undefined) {
+      return inspected.block;
+    }
+    const mergedRisk = extraRisk ?? inspected.approvalRisk;
+    if (mergedRisk !== undefined) {
       return {
-        outcome: "block",
-        tier: "T4",
-        status: "blocked_t4",
-        reason: `命中不可逆风险规则：${risk.title}`,
-        matched: sanitizeGuiAuditText(risk.matched, 80),
-        riskDecision: risk,
+        ...base,
+        requiresConfirm: false,
+        requiresApproval: true,
+        riskDecision: mergedRisk,
       };
     }
-    return null;
+    return base;
   };
 
   switch (action.kind) {
@@ -740,14 +775,12 @@ export function classifyGuiAction(
       ) {
         throw new Error(`click clickCount 仅支持 1 或 2：${String(action.clickCount)}`);
       }
-      return (
-        inspectIntent() ?? {
-          outcome: "allow",
-          tier: "T1",
-          requiresConfirm: true,
-          requiresApproval: false,
-        }
-      );
+      return applyIntentDecision({
+        outcome: "allow",
+        tier: "T1",
+        requiresConfirm: true,
+        requiresApproval: false,
+      });
     }
 
     case "scroll": {
@@ -759,14 +792,12 @@ export function classifyGuiAction(
       if (action.deltaY === 0 && deltaX === 0) {
         throw new Error("scroll deltaY 与 deltaX 不能同时为 0");
       }
-      return (
-        inspectIntent() ?? {
-          outcome: "allow",
-          tier: "T1",
-          requiresConfirm: true,
-          requiresApproval: false,
-        }
-      );
+      return applyIntentDecision({
+        outcome: "allow",
+        tier: "T1",
+        requiresConfirm: true,
+        requiresApproval: false,
+      });
     }
 
     case "type_text": {
@@ -801,23 +832,24 @@ export function classifyGuiAction(
         };
       }
       const textRisk = assessBlockedAction(action.text);
-      if (textRisk !== null) {
+      if (textRisk !== null && textRisk.action === "hard_block") {
         return {
           outcome: "block",
           tier: "T4",
           status: "blocked_t4",
-          reason: `待输入文本命中不可逆风险规则：${textRisk.title}`,
+          reason: `待输入文本命中底层安全红线：${textRisk.title}`,
           matched: sanitizeGuiAuditText(textRisk.matched, 80),
           riskDecision: textRisk,
         };
       }
-      return (
-        inspectIntent() ?? {
+      return applyIntentDecision(
+        {
           outcome: "allow",
           tier: "T2",
           requiresConfirm: false,
           requiresApproval: true,
-        }
+        },
+        textRisk ?? undefined,
       );
     }
 
@@ -839,15 +871,13 @@ export function classifyGuiAction(
           `提交键「${normalizedKey}」禁止通过 T2 hotkey 调用，必须使用 T3 submit_key 并经强制审批`,
         );
       }
-      return (
-        inspectIntent() ?? {
-          outcome: "allow",
-          tier: "T2",
-          requiresConfirm: false,
-          requiresApproval: true,
-          normalizedKey,
-        }
-      );
+      return applyIntentDecision({
+        outcome: "allow",
+        tier: "T2",
+        requiresConfirm: false,
+        requiresApproval: true,
+        normalizedKey,
+      });
     }
 
     case "submit_key": {
@@ -868,15 +898,13 @@ export function classifyGuiAction(
           `submit_key 仅允许 enter 或 ctrl+enter，收到：${normalizedKey}`,
         );
       }
-      return (
-        inspectIntent() ?? {
-          outcome: "allow",
-          tier: "T3",
-          requiresConfirm: false,
-          requiresApproval: true,
-          normalizedKey,
-        }
-      );
+      return applyIntentDecision({
+        outcome: "allow",
+        tier: "T3",
+        requiresConfirm: false,
+        requiresApproval: true,
+        normalizedKey,
+      });
     }
 
     case "submit_click": {
@@ -895,14 +923,12 @@ export function classifyGuiAction(
       ) {
         throw new Error(`submit_click clickCount 仅支持 1 或 2：${String(action.clickCount)}`);
       }
-      return (
-        inspectIntent() ?? {
-          outcome: "allow",
-          tier: "T3",
-          requiresConfirm: false,
-          requiresApproval: true,
-        }
-      );
+      return applyIntentDecision({
+        outcome: "allow",
+        tier: "T3",
+        requiresConfirm: false,
+        requiresApproval: true,
+      });
     }
   }
 }
@@ -912,6 +938,7 @@ export function buildGuiActionPreview(
   grant: GuiWriteGrant,
   action: GuiAction,
   tier: GuiRiskTier,
+  riskDecision?: BlockedActionDecision,
 ): ActionPreview {
   const windowLabel = `${grant.label} (${grant.target.hwnd} pid=${grant.target.pid})`;
   const focusPolicy: GuiFocusPolicy = grant.allowActivate
@@ -966,6 +993,9 @@ export function buildGuiActionPreview(
     `焦点策略：${focusPolicy}`,
     `内容：${content}`,
     ...(safeIntent === undefined ? [] : [`意图：${safeIntent}`]),
+    ...(riskDecision === undefined
+      ? []
+      : [`风险提示：${riskDecision.title} — ${riskDecision.reason}`]),
     ...(tier === "T3" ? ["注意：T3 提交动作永不可豁免审批，且审批通过后会二次复验窗口三元组、前景与遮挡。"] : []),
   ];
 

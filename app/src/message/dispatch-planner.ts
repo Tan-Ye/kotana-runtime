@@ -2,9 +2,17 @@ import type { HostAction } from "../ports/host-action-executor.js";
 import {
   assessBlockedAction,
   createBlockedActionDecision,
+  isHardBlockCategory,
+  type BlockedActionCategory,
   type BlockedActionDecision,
 } from "../domain/risk-policy.js";
 import { detectDesktopCapability } from "./capability-routing.js";
+
+/** 派活规划可选参数。 */
+export interface PlanDispatchOptions {
+  /** 已由本机主人通过统一审批放行的风险类别；底层死线类别会被强制忽略。 */
+  readonly approvedRiskCategories?: readonly BlockedActionCategory[];
+}
 
 /** 直接交给宿主机执行的动作计划。 */
 export interface DirectActionPlan {
@@ -93,20 +101,32 @@ const HIGH_RISK_PATTERN =
  * 纯规则实现，不调用任务分析、agent 扫描或软件扫描。先拦截不可执行的风险动作
  * （含向第三方发消息），再按「打开/启动」短指令判断直接动作，剩下的进入能力路由。
  */
-export function planDispatch(text: string): DispatchPlan {
+export function planDispatch(
+  text: string,
+  options: PlanDispatchOptions = {},
+): DispatchPlan {
   const raw = text.trim();
-  // 风险判定先于一切路由：命中后不生成审批、不启动 agent。
+  // 硬保证：即使调用方误传入底层死线类别，也绝不允许绕过 hard_block。
+  const approvedSet = new Set(
+    (options.approvedRiskCategories ?? []).filter(
+      (category) => !isHardBlockCategory(category),
+    ),
+  );
+  // 风险判定先于一切路由：死线永不放行；未审批的可审批高风险动作同样拦截。
   const blocked = assessBlockedAction(raw);
 
-  if (blocked !== null) {
+  if (
+    blocked !== null &&
+    (blocked.action === "hard_block" || !approvedSet.has(blocked.category))
+  ) {
     return { kind: "blocked", prompt: raw, decision: blocked };
   }
 
   const desktop = detectDesktopCapability(raw);
 
-  // 向第三方发消息不再作为可执行能力；即使规则表没有命中，也在这里
-  // 兜底阻断，确保 im.send 永远不会进入执行或审批。
-  if (desktop === "im.send") {
+  // 未经主人审批时兜底拦截 im.send，确保不会悄悄进入执行；
+  // 已审批放行时继续流向后续能力选择（当前无外部执行者时仍会诚实拒绝）。
+  if (desktop === "im.send" && !approvedSet.has("third-party-message")) {
     return {
       kind: "blocked",
       prompt: raw,
@@ -128,7 +148,8 @@ export function planDispatch(text: string): DispatchPlan {
   return {
     kind: "agent-job",
     prompt: raw,
-    risk: HIGH_RISK_PATTERN.test(raw) ? "high" : "medium",
+    risk:
+      approvedSet.size > 0 || HIGH_RISK_PATTERN.test(raw) ? "high" : "medium",
   };
 }
 

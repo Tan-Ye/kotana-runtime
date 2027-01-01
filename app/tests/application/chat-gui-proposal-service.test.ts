@@ -192,7 +192,7 @@ describe("Module 5 application: ChatGuiProposalService & non-blocking queue", ()
       }),
     ).toBeUndefined();
 
-    // 主人本机 + 明确意图才挂载工具（且枚举中不含 T3 submit_key）
+    // 主人本机 + 明确意图才挂载工具（枚举仅包含该许可显式允许的动作）
     const prepared = await h.proposalService.prepareForTurn({
       userText: "帮我在 QQ测试小号 点击输入框 (0.5, 0.8)",
       origin: "web",
@@ -200,7 +200,7 @@ describe("Module 5 application: ChatGuiProposalService & non-blocking queue", ()
     expect(prepared).toBeDefined();
     expect(prepared!.tools).toHaveLength(1);
     const props = prepared!.tools[0]!.inputSchema["properties"] as Record<string, { enum?: string[] }>;
-    expect(props["actionKind"]?.enum).not.toContain("submit_key");
+    expect(props["actionKind"]?.enum).toContain("submit_key");
     expect(props["actionKind"]?.enum).not.toContain("submit_click");
   });
 
@@ -428,7 +428,7 @@ describe("Module 5 application: ChatGuiProposalService & non-blocking queue", ()
     expect(h.port.click).not.toHaveBeenCalled();
   });
 
-  it("rejects T3 submit_key, out-of-region click, credentials, and QQ origin via ChatGuiProposalService", async () => {
+  it("queues allowed T3 submit_key for mandatory approval, executes only after approve, and rejects out-of-region/credentials/QQ origin", async () => {
     const h = await createHarness();
     await h.operatorService.updateSettings({ enabled: true, allowChatProposals: true });
 
@@ -448,7 +448,16 @@ describe("Module 5 application: ChatGuiProposalService & non-blocking queue", ()
       sessionId: "s1",
       runId: "r1",
     });
-    expect(t3).toMatchObject({ status: "blocked", code: "CHAT_PROPOSAL_T3_FORBIDDEN" });
+    expect(t3).toMatchObject({
+      status: "queued",
+      tier: "T3",
+      actionKind: "submit_key",
+    });
+    expect(h.port.pressKey).not.toHaveBeenCalled();
+    if (t3.status === "queued") {
+      await h.approvalService.respond(t3.approvalId, false, { origin: "web" });
+    }
+    expect(h.port.pressKey).not.toHaveBeenCalled();
 
     const outClick = await h.proposalService.submitToolProposal({
       toolCall: {

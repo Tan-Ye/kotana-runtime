@@ -114,10 +114,11 @@ function parseEvent(value: unknown): BlockedActionAuditEvent | undefined {
 
   if (
     ![
+      "system-files",
+      "system-settings",
       "delete",
       "payment",
       "third-party-message",
-      "system-settings",
       "install-uninstall",
       "shutdown-restart",
     ].includes(record["category"])
@@ -125,7 +126,32 @@ function parseEvent(value: unknown): BlockedActionAuditEvent | undefined {
     return undefined;
   }
 
-  if (!["cli", "qq", "web", "unknown"].includes(record["channel"])) {
+  if (!["cli", "qq", "web", "system", "unknown"].includes(record["channel"])) {
+    return undefined;
+  }
+
+  if (
+    record["policyAction"] !== undefined &&
+    record["policyAction"] !== "hard_block" &&
+    record["policyAction"] !== "require_approval"
+  ) {
+    return undefined;
+  }
+
+  if (
+    record["approvalOutcome"] !== undefined &&
+    record["approvalOutcome"] !== "approved" &&
+    record["approvalOutcome"] !== "rejected" &&
+    record["approvalOutcome"] !== "expired" &&
+    record["approvalOutcome"] !== "denied_untrusted"
+  ) {
+    return undefined;
+  }
+
+  if (
+    record["approvalId"] !== undefined &&
+    typeof record["approvalId"] !== "string"
+  ) {
     return undefined;
   }
 

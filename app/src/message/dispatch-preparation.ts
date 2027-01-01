@@ -9,6 +9,8 @@ import type { ActionableError } from "../domain/actionable-error.js";
 import {
   assessBlockedAction,
   formatBlockedActionNotice,
+  isHardBlockCategory,
+  type BlockedActionCategory,
 } from "../domain/risk-policy.js";
 import {
   agentNeedsLoginError,
@@ -88,11 +90,17 @@ export interface DispatchPreparationRuntime {
   };
 }
 
+/** 派活准备可选参数。 */
+export interface PrepareDispatchOptions {
+  /** 已由本机主人通过统一审批放行的风险类别；底层死线类别会被强制忽略。 */
+  readonly approvedRiskCategories?: readonly BlockedActionCategory[];
+}
+
 /**
  * 在一次派活前分析任务、按能力选择执行者，并生成本机工具清单。
  *
  * 路由顺序：
- * 1. 删除、支付、向第三方发消息等不可执行动作直接拒绝，不进入审批；
+ * 1. 底层死线硬拒绝；未审批的可审批高风险动作同样拦截；
  * 2. 代码开发优先 dsh，文档处理找豆包；
  * 3. 没有执行者具备所需能力时抛 DispatchRefusalError，不退回 dsh。
  */
@@ -100,12 +108,21 @@ export async function prepareDispatch(
   runtime: DispatchPreparationRuntime,
   text: string,
   notify: (text: string) => void = () => undefined,
+  options: PrepareDispatchOptions = {},
 ): Promise<DispatchPreparation> {
-  // 防御性重复判定：即使调用方绕过 planDispatch，也不能把高风险动作
-  // 交给任何 agent 或进入审批；这里只拒绝，不提供批准分支。
+  // 硬保证：死线类别永不可被透传白名单绕过。
+  const approvedSet = new Set(
+    (options.approvedRiskCategories ?? []).filter(
+      (category) => !isHardBlockCategory(category),
+    ),
+  );
+  // 防御性重复判定：即使调用方绕过 planDispatch，死线与未审批高风险动作也绝不能交给执行者。
   const blocked = assessBlockedAction(text);
 
-  if (blocked !== null) {
+  if (
+    blocked !== null &&
+    (blocked.action === "hard_block" || !approvedSet.has(blocked.category))
+  ) {
     throw new DispatchRefusalError(
       formatBlockedActionNotice(blocked),
       blockedActionError(blocked),

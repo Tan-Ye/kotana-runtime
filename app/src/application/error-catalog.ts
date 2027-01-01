@@ -145,10 +145,23 @@ export function noCapableExecutorError(
   };
 }
 
-/** 高风险动作被风险策略直接阻断，不提供批准入口。 */
+/** 风险策略拦截：死线硬阻断返回 ACTION_BLOCKED，可审批类别返回 APPROVAL_REQUIRED。 */
 export function blockedActionError(
   decision: BlockedActionDecision,
 ): ActionableError {
+  if (decision.action === "require_approval") {
+    return {
+      code: "APPROVAL_REQUIRED",
+      title: `需要你审批：${decision.title}`,
+      message: `${decision.reason} ${decision.guidance}`,
+      retryable: false,
+      actions: [
+        { kind: "open-view", view: "chat", label: "回到对话审批" },
+      ],
+      detail: decision.matched,
+    };
+  }
+
   return {
     code: "ACTION_BLOCKED",
     title: `这个操作不会代做：${decision.title}`,

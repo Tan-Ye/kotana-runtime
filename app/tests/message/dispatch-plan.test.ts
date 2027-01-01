@@ -85,13 +85,19 @@ describe("planDispatch", () => {
     expect(planDispatch("修复登录页").kind).toBe("agent-job");
   });
 
-  it("删除类动作直接阻断，不再按高风险派活", () => {
+  it("删除类动作默认拦截，传入 approvedRiskCategories 后放行", () => {
     const plan = planDispatch("删除临时目录");
 
     expect(plan.kind).toBe("blocked");
 
     if (plan.kind === "blocked") {
       expect(plan.decision.category).toBe("delete");
+      expect(plan.decision.action).toBe("require_approval");
     }
+
+    const approved = planDispatch("删除临时目录", {
+      approvedRiskCategories: ["delete"],
+    });
+    expect(approved.kind).toBe("agent-job");
   });
 });

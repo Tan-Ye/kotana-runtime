@@ -55,6 +55,7 @@ describe("RiskAssessmentService", () => {
 
     const result = await service.assess("删除临时目录", { channel: "qq" });
 
+    expect(result.action).toBe("require_approval");
     expect(result.source).toBe("rule");
     expect(result.modelAttempted).toBe(false);
     expect(calls).toEqual([]);
@@ -62,6 +63,17 @@ describe("RiskAssessmentService", () => {
       source: "rule",
       channel: "qq",
       category: "delete",
+      policyAction: "require_approval",
+    });
+
+    const hard = await service.assess("修改系统注册表", { channel: "cli" });
+    expect(hard.action).toBe("hard_block");
+    expect(hard.decision?.category).toBe("system-settings");
+    expect(events[1]).toMatchObject({
+      source: "rule",
+      channel: "cli",
+      category: "system-settings",
+      policyAction: "hard_block",
     });
   });
 
@@ -81,6 +93,7 @@ describe("RiskAssessmentService", () => {
       channel: "web",
     });
 
+    expect(result.action).toBe("require_approval");
     expect(result.source).toBe("model");
     expect(result.modelAttempted).toBe(true);
     expect(result.modelFailed).toBe(false);
@@ -92,6 +105,7 @@ describe("RiskAssessmentService", () => {
         source: "model",
         channel: "web",
         category: "delete",
+        policyAction: "require_approval",
         action: "这个文件我不想要了，你看着办",
       }),
     ]);
@@ -162,6 +176,31 @@ describe("RiskAssessmentService", () => {
     }
 
     expect(calls).toEqual([]);
+  });
+
+  it("recordApprovalOutcome 写入审批结果审计字段", async () => {
+    const { events, audit } = createAudit();
+    const service = new RiskAssessmentService({
+      audit,
+      now: () => "2027-01-01T00:00:00.000Z",
+    });
+
+    const assessed = await service.assess("删除临时目录", { channel: "cli" });
+    await service.recordApprovalOutcome({
+      text: "删除临时目录",
+      decision: assessed.decision!,
+      source: "rule",
+      channel: "cli",
+      outcome: "approved",
+      approvalId: "approval-xyz",
+    });
+
+    expect(events[1]).toMatchObject({
+      policyAction: "require_approval",
+      approvalOutcome: "approved",
+      approvalId: "approval-xyz",
+      channel: "cli",
+    });
   });
 
   it("纯闲聊和疑问不触发模型，即使模型会误报高风险", async () => {

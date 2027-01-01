@@ -338,9 +338,10 @@ describe("DispatchService", () => {
         action: "删除临时目录",
         category: "delete",
         title: "删除或清空数据",
-        reason: expect.stringContaining("无法恢复"),
+        reason: expect.stringContaining("难以恢复"),
         matched: "删除",
         channel: "qq",
+        policyAction: "require_approval",
       },
     ]);
   });
@@ -390,8 +391,29 @@ describe("DispatchService", () => {
         source: "model",
         channel: "web",
         category: "delete",
+        policyAction: "require_approval",
       }),
     ]);
+  });
+
+  it("approvedRiskCategories 放行可审批类别，但绝不放行 hard_block 死线", async () => {
+    const { service, preparedCount } = await createService();
+
+    const approved = await service.run("删除临时目录", {
+      channel: "cli",
+      approvedRiskCategories: ["delete"],
+    });
+    expect(approved.status).toBe("completed");
+    expect(preparedCount()).toBe(1);
+
+    const hardBlocked = await service.run("修改系统注册表", {
+      channel: "cli",
+      approvedRiskCategories: ["system-settings"],
+    });
+    expect(hardBlocked.status).toBe("blocked");
+    expect(hardBlocked.blocked?.category).toBe("system-settings");
+    expect(hardBlocked.blocked?.action).toBe("hard_block");
+    expect(preparedCount()).toBe(1);
   });
 
   it("消息入口预判阻断只记录审计，不创建任务", async () => {

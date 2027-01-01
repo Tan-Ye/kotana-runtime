@@ -171,7 +171,7 @@ export type QueueChatGuiProposalResult =
       readonly approvalRequest: ApprovalRequest;
       readonly grantId: string;
       readonly grantLabel: string;
-      readonly tier: "T1" | "T2";
+      readonly tier: "T1" | "T2" | "T3";
       readonly actionKind: ChatGuiAllowedActionKind;
       readonly summary: string;
       readonly whenSettled: Promise<GuiActionReceipt>;
@@ -558,12 +558,12 @@ export class DesktopOperatorService {
   }
 
   /**
-   * 将日常对话提出的 T1/T2 动作非阻塞入队至统一审批流。
+   * 将日常对话提出的 T1/T2/T3 动作非阻塞入队至统一审批流。
    *
    * 强边界：
    * - 禁远程 QQ 来源、禁全局急停态、禁双开关任一关闭；
-   * - 永久禁止 T3（submit_key / submit_click）对话提案；
-   * - 强制走 ApprovalService 审批（含 T1 click/scroll），审批落盘即返回，绝不阻塞 chat.send；
+   * - 强校验 grant.allowedActions（未登记 T3 动作的许可绝不能提案 T3）与 T4 系统死线；
+   * - 强制走 ApprovalService 审批（含 T1 click/scroll 与 T3 submit_*），审批落盘即返回，绝不阻塞 chat.send；
    * - 用户批准后在后台由 executeAction 固定写锁与锁内二次复验执行。
    */
   async queueChatProposal(
@@ -605,17 +605,6 @@ export class DesktopOperatorService {
       return block(
         "CHAT_PROPOSALS_DISABLED",
         "尚未同时开启受控操作总开关与日常对话提案开关（enabled / allowChatProposals）。",
-        { actionKind: input.action.kind },
-      );
-    }
-
-    if (
-      input.action.kind === "submit_key" ||
-      input.action.kind === "submit_click"
-    ) {
-      return block(
-        "CHAT_PROPOSAL_T3_FORBIDDEN",
-        "日常对话禁止提案 T3 提交动作（submit_key / submit_click）。",
         { actionKind: input.action.kind },
       );
     }
@@ -693,7 +682,9 @@ export class DesktopOperatorService {
     }
 
     if (
-      (input.action.kind === "click" || input.action.kind === "scroll") &&
+      (input.action.kind === "click" ||
+        input.action.kind === "submit_click" ||
+        input.action.kind === "scroll") &&
       !isPointWithinNormalizedGrantRegions(
         input.action.point,
         grant.allowedRegions,
@@ -715,7 +706,7 @@ export class DesktopOperatorService {
       );
     }
 
-    const tier = classification.tier as "T1" | "T2";
+    const tier = classification.tier as "T1" | "T2" | "T3";
     const actionKind = input.action.kind as ChatGuiAllowedActionKind;
 
     let resolveRegistered!: (request: ApprovalRequest) => void;
@@ -933,7 +924,12 @@ export class DesktopOperatorService {
     let approvalId: string | undefined;
     let approvalStatus: "approved" | "rejected" | "expired" | undefined;
     if (requiresApproval) {
-      const preview = buildGuiActionPreview(grant, action, classification.tier);
+      const preview = buildGuiActionPreview(
+        grant,
+        action,
+        classification.tier,
+        classification.riskDecision,
+      );
       const isChatProposal = input.proposalSource === "chat_proposal";
       const safeTaskText = input.taskText
         ? sanitizeGuiAuditText(input.taskText, 300)

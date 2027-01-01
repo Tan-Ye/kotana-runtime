@@ -104,14 +104,55 @@ describe("planDispatch", () => {
     expect(planDispatch("修复登录页").kind).toBe("agent-job");
   });
 
-  it("删除类动作直接阻断，不再按高风险派活", () => {
+  it("删除类动作默认拦截；传入 approvedRiskCategories 后放行并标高风险", () => {
     const plan = planDispatch("删除临时目录");
 
     expect(plan.kind).toBe("blocked");
 
     if (plan.kind === "blocked") {
       expect(plan.decision.category).toBe("delete");
+      expect(plan.decision.action).toBe("require_approval");
     }
+
+    const approved = planDispatch("删除临时目录", {
+      approvedRiskCategories: ["delete"],
+    });
+    expect(approved).toEqual({
+      kind: "agent-job",
+      prompt: "删除临时目录",
+      risk: "high",
+    });
+  });
+
+  it("系统文件与系统核心设置即使传入 approvedRiskCategories 也绝不放行", () => {
+    const sysFile = planDispatch("删除 C:\\Windows\\System32\\cmd.exe", {
+      approvedRiskCategories: ["system-files", "delete"],
+    });
+    expect(sysFile.kind).toBe("blocked");
+    if (sysFile.kind === "blocked") {
+      expect(sysFile.decision.category).toBe("system-files");
+      expect(sysFile.decision.action).toBe("hard_block");
+    }
+
+    const sysSetting = planDispatch("修改系统注册表", {
+      approvedRiskCategories: ["system-settings"],
+    });
+    expect(sysSetting.kind).toBe("blocked");
+    if (sysSetting.kind === "blocked") {
+      expect(sysSetting.decision.category).toBe("system-settings");
+      expect(sysSetting.decision.action).toBe("hard_block");
+    }
+  });
+
+  it("已审批 third-party-message 时放行 im.send 兜底拦截", () => {
+    const approved = planDispatch("在QQ里给张三发送消息", {
+      approvedRiskCategories: ["third-party-message"],
+    });
+    expect(approved).toEqual({
+      kind: "agent-job",
+      prompt: "在QQ里给张三发送消息",
+      risk: "high",
+    });
   });
 });
 

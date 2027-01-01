@@ -319,10 +319,10 @@ describe("handleMessage", () => {
     expect(result.sessionId).toBe("kotana-companion");
   });
 
-  it("删除类动作在 CLI/QQ/主界面输出同一份阻断文案并记录渠道", async () => {
-    const decision = assessBlockedAction("删除临时目录");
+  it("底层死线动作在 CLI/QQ/主界面输出同一份硬阻断文案并记录渠道", async () => {
+    const decision = assessBlockedAction("修改系统注册表");
 
-    expect(decision).not.toBeNull();
+    expect(decision?.action).toBe("hard_block");
 
     const expected = `${formatBlockedActionNotice(decision!)}\n`;
 
@@ -341,6 +341,7 @@ describe("handleMessage", () => {
         ).assessRisk = async (_text, channel) => {
           channels.push(channel ?? "unknown");
           return {
+            action: "hard_block",
             decision,
             source,
             modelAttempted: source === "model",
@@ -349,7 +350,7 @@ describe("handleMessage", () => {
         };
 
         const result = await run(
-          "删除临时目录",
+          "修改系统注册表",
           runtime,
           "kotana-companion",
           origin,
@@ -885,7 +886,7 @@ describe("createChannelMessageHandler", () => {
     expect(capturedObservations?.[0]).toContain("QQNT\\QQ.exe");
   });
 
-  it("分类器改写命中阻断词且原话也阻断时，绝不先输出「已识别为任务，开始派活。」再输出「不会代做」", async () => {
+  it("分类器改写命中风险规则且原话也命中时，绝不先输出「已识别为任务，开始派活。」再输出拦截提示", async () => {
     const { runtime, events } = createFakeRuntime({
       intent: {
         kind: "task",
@@ -895,7 +896,7 @@ describe("createChannelMessageHandler", () => {
 
     const result = await run("安装微信", runtime);
 
-    expect(result.output).toContain("这个操作我不会代做：安装或卸载软件");
+    expect(result.output).toContain("这个操作需要你审批后才会执行：安装或卸载软件");
     expect(result.output).not.toContain("已识别为任务，开始派活");
     expect(events.dispatches).toBe(0);
   });

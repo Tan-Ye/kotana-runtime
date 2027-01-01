@@ -1639,7 +1639,7 @@ function assembleCompanionSystem(input: {
             desktopSenseLine,
             ...(chatProposalReady
               ? [
-                  `受控 T1/T2 桌面操作提案（已开启，仅限已许可窗口：${activeGuiGrants.map((g) => g.label).join("、")}；全部操作必须先经人工审批，绝不自动执行）`,
+                  `受控 T1/T2/T3 桌面操作提案（已开启，仅限已许可窗口及其允许动作：${activeGuiGrants.map((g) => g.label).join("、")}；全部操作必须先经人工审批，绝不自动执行）`,
                 ]
               : []),
             "已移除官方 QQ 机器人通道；可通过 /relations 管理多维人际关系档案，普通桌面软件观察、受控操作与 QQ 窗口私聊桥接请使用 /desktop、/gui 与 /qqwin",
@@ -1649,7 +1649,7 @@ function assembleCompanionSystem(input: {
               ? []
               : ["联网关键词搜索（当前尚未配置搜索源，可直接读取用户提供的网页链接）"]),
             ...(chatProposalReady
-              ? ["在日常对话中提交或提案任何发送消息、按回车（enter/ctrl+enter）等 T3 提交动作、未经审批自动执行点击输入、全屏盲抓未授权桌面窗口以及自动还原/激活窗口"]
+              ? ["未经审批自动执行点击输入或提交、修改系统文件或系统核心设置、全屏盲抓未授权桌面窗口以及自动还原/激活窗口"]
               : ["全屏盲抓未授权桌面窗口、未经审批的模拟鼠标键盘点击输入，以及自动还原/激活窗口或接管未授权的个人 QQ/微信桌面客户端"]),
           ],
         };
@@ -1805,7 +1805,7 @@ function assembleSafetyAndExecution(input: {
     steward: stewardService,
     journal: dispatchRecordStore,
     cwd: options.stewardWorkDir ?? process.cwd(),
-    prepareAgentJob: (text, notify) =>
+    prepareAgentJob: (text, notify, prepOptions) =>
       prepareDispatch(
         {
           taskAnalyzer: tooling.taskAnalyzer,
@@ -1815,6 +1815,7 @@ function assembleSafetyAndExecution(input: {
         },
         text,
         notify,
+        prepOptions,
       ),
     resolveAppLaunch: (name) => resolveAppLaunch(tooling.softwareScanner, name),
     blockedAudit: blockedActionAudit,
