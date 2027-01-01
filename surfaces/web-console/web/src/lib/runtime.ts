@@ -62,6 +62,7 @@ import type {
   QqWindowBridgeSettingsView,
   QqWindowBridgeSnapshotView,
   QqWindowExchangeRecordView,
+  SendQqWindowMessageViewInput,
   UpdateDesktopOperatorSettingsInputView,
   UpdateGuiGrantPatchView,
   UpdateQqWindowBindingViewPatch,
@@ -440,6 +441,9 @@ export interface RuntimeBridge {
   ): Promise<QqWindowBindingView>;
   clearQqWinBinding(confirm: true): Promise<{ readonly cleared: boolean }>;
   pollQqWin(forceVision?: boolean): Promise<QqWindowExchangeRecordView>;
+  sendQqWinMessage(
+    input: SendQqWindowMessageViewInput,
+  ): Promise<QqWindowExchangeRecordView>;
   listQqWinExchanges(
     limit?: number,
   ): Promise<readonly QqWindowExchangeRecordView[]>;
@@ -676,6 +680,7 @@ export function createRuntimeBridge(customInvoke?: TauriInvoke): RuntimeBridge {
       transport.updateQqWinBinding(patch, confirm),
     clearQqWinBinding: (confirm) => transport.clearQqWinBinding(confirm),
     pollQqWin: (forceVision) => transport.pollQqWin(forceVision),
+    sendQqWinMessage: (input) => transport.sendQqWinMessage(input),
     listQqWinExchanges: (limit) => transport.listQqWinExchanges(limit),
     listQqWinAudits: (limit) => transport.listQqWinAudits(limit),
     getPersona: () => transport.getPersona(),

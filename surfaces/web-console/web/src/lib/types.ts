@@ -3160,6 +3160,7 @@ export interface QqWindowPendingReplyView {
 
 export type QqWindowExchangeStatusView =
   | "replied"
+  | "proactive_sent"
   | "queued_waiting_focus"
   | "queue_expired"
   | "ignored_disabled"
@@ -3220,6 +3221,7 @@ export interface QqWindowBridgeCountersView {
   readonly visionCalls: number;
   readonly inboundDetected: number;
   readonly repliesSent: number;
+  readonly proactiveSent: number;
   readonly repliesQueued: number;
   readonly blockedByPause: number;
   readonly blockedByBudget: number;
@@ -3263,4 +3265,10 @@ export interface UpdateQqWindowBindingViewPatch {
   readonly inputPoint?: GuiPointView;
   readonly submitKey?: "enter" | "ctrl+enter";
   readonly enabled?: boolean;
+}
+
+export interface SendQqWindowMessageViewInput {
+  readonly peerTitle: string;
+  readonly text: string;
+  readonly confirm: true;
 }

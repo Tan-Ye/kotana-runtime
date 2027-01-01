@@ -1656,6 +1656,7 @@ export function createStandaloneMockResponder(
     visionCalls: 0,
     inboundDetected: 0,
     repliesSent: 0,
+    proactiveSent: 0,
     repliesQueued: 0,
     blockedByPause: 0,
     blockedByBudget: 0,
@@ -4624,6 +4625,99 @@ export function createStandaloneMockResponder(
             durationMs: 18,
             createdAt: iso(0),
           };
+        }
+        mockQqWinExchanges = [...mockQqWinExchanges, rec];
+        return rec;
+      }
+      case "qqwin.send": {
+        if (args["confirm"] !== true) {
+          throw new Error("通过 QQ 测试小号窗口主动发送消息必须携带 confirm=true 确认");
+        }
+        const peerTitle = String(args["peerTitle"] ?? "").trim();
+        const text = String(args["text"] ?? "").trim();
+        if (!peerTitle || !text) {
+          throw new Error("qqwin.send 必须提供非空 peerTitle 与 text");
+        }
+        let rec: QqWindowExchangeRecordView;
+        if (executionControl.paused) {
+          mockQqWinCounters.blockedByPause += 1;
+          rec = {
+            schemaVersion: 1,
+            id: `qqex-${mockQqWinExchanges.length + 1}`,
+            status: "blocked_paused",
+            peerTitle,
+            focusMode: mockQqWinSettings.focusMode,
+            usedCloudApi: false,
+            errorCode: "PAUSED",
+            diagnostic: "已急停，暂停主动发送 QQ 消息。",
+            durationMs: 2,
+            createdAt: iso(0),
+          };
+        } else if (!mockQqWinSettings.enabled) {
+          rec = {
+            schemaVersion: 1,
+            id: `qqex-${mockQqWinExchanges.length + 1}`,
+            status: "ignored_disabled",
+            peerTitle,
+            focusMode: mockQqWinSettings.focusMode,
+            usedCloudApi: false,
+            diagnostic: "QQ 窗口私聊总开关未开启。",
+            durationMs: 1,
+            createdAt: iso(0),
+          };
+        } else if (mockQqWinBinding === null) {
+          rec = {
+            schemaVersion: 1,
+            id: `qqex-${mockQqWinExchanges.length + 1}`,
+            status: "ignored_no_binding",
+            peerTitle,
+            focusMode: mockQqWinSettings.focusMode,
+            usedCloudApi: false,
+            diagnostic: "尚未绑定测试小号 QQ 窗口。",
+            durationMs: 1,
+            createdAt: iso(0),
+          };
+        } else if (!mockQqWinBinding.allowedPeerTitles.includes(peerTitle)) {
+          rec = {
+            schemaVersion: 1,
+            id: `qqex-${mockQqWinExchanges.length + 1}`,
+            bindingId: mockQqWinBinding.id,
+            status: "ignored_peer_not_whitelisted",
+            peerTitle,
+            focusMode: mockQqWinSettings.focusMode,
+            usedCloudApi: false,
+            errorCode: "PEER_NOT_WHITELISTED",
+            diagnostic: `目标会话「${peerTitle}」未精确匹配主人白名单。`,
+            durationMs: 2,
+            createdAt: iso(0),
+          };
+        } else {
+          mockQqWinCounters.proactiveSent += 1;
+          rec = {
+            schemaVersion: 1,
+            id: `qqex-${mockQqWinExchanges.length + 1}`,
+            bindingId: mockQqWinBinding.id,
+            status: "proactive_sent",
+            peerTitle,
+            outboundPreview: text.slice(0, 120),
+            segmentCount: 1,
+            focusMode: mockQqWinSettings.focusMode,
+            usedCloudApi: true,
+            diagnostic: "离线示例：已通过会话核验并主动发送。",
+            durationMs: 85,
+            createdAt: iso(0),
+          };
+          mockQqWinAudits = [
+            ...mockQqWinAudits,
+            {
+              schemaVersion: 1,
+              id: `qqa-${mockQqWinAudits.length + 1}`,
+              kind: "proactive.sent",
+              bindingId: mockQqWinBinding.id,
+              summary: `离线示例：已主动发送给「${peerTitle}」：${text.slice(0, 60)}`,
+              createdAt: iso(0),
+            },
+          ];
         }
         mockQqWinExchanges = [...mockQqWinExchanges, rec];
         return rec;

@@ -144,4 +144,29 @@ describe("/qqwin CLI command", () => {
     });
     expect(pollOnce).toHaveBeenCalledWith({ forceVision: false });
   });
+
+  it("支持 /qqwin send --peer --text --confirm 并透传参数", async () => {
+    const sendMessage = vi.fn(async () => ({
+      status: "proactive_sent",
+      peerTitle: "夜,太朦胧",
+      outboundPreview: "晚上好",
+    }));
+    const runtime = createFakeRuntime({ sendMessage });
+    const out: string[] = [];
+
+    await handleMessage({
+      line: '/qqwin send --peer "夜,太朦胧" --text "晚上好" --confirm',
+      runtime,
+      sessionId: "s1",
+      origin: "cli",
+      write: (t) => out.push(t),
+    });
+    expect(sendMessage).toHaveBeenCalledWith({
+      peerTitle: "夜,太朦胧",
+      text: "晚上好",
+      confirm: true,
+      origin: "cli",
+    });
+    expect(out.join("")).toContain("proactive_sent");
+  });
 });

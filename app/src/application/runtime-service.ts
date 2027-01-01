@@ -52,6 +52,17 @@ import type {
   PreparedChatGuiProposal,
   SubmitChatGuiProposalInput,
 } from "./chat-gui-proposal-service.js";
+import {
+  CHAT_QQ_SEND_PROPOSAL_TOOL_NAME,
+  MAX_CHAT_QQ_SEND_PROPOSALS_PER_TURN,
+  formatChatQqSendProposalFallbackReply,
+  formatChatQqSendProposalToolMessage,
+  type ChatQqSendProposalOutcome,
+} from "../domain/chat-qq-send-proposal.js";
+import type {
+  PreparedChatQqSendProposal,
+  SubmitChatQqSendProposalInput,
+} from "./chat-qq-send-proposal-service.js";
 import type { RuntimeStateReader } from "./mode-task-service.js";
 import type { SessionService } from "./session-service.js";
 import type {
@@ -156,6 +167,17 @@ export interface RuntimeServiceOptions {
       input: SubmitChatGuiProposalInput,
     ) => Promise<ChatGuiProposalOutcome>;
   };
+  /** 可选：日常对话受控 QQ 小号主动发消息提案钩子（仅主人本机且强绑定开启时挂载工具）。 */
+  readonly qqSendProposalObserver?: {
+    readonly prepareForTurn: (input: {
+      readonly userText: string;
+      readonly origin?: MessageOrigin;
+      readonly isExternalContact?: boolean;
+    }) => Promise<PreparedChatQqSendProposal | undefined>;
+    readonly submitToolProposal: (
+      input: SubmitChatQqSendProposalInput,
+    ) => Promise<ChatQqSendProposalOutcome>;
+  };
   /** 会话滑动窗口与摘要；未提供时仍发送完整会话。 */
   readonly conversationContext?: ConversationContextService;
   /** 对话摘要器；提供且消息超过窗口时生成摘要。 */
@@ -205,6 +227,8 @@ export interface RuntimeRunResult {
   readonly memoryResults: readonly Memory[];
   /** 本轮触发的受控桌面操作提案结果（仅已入待审批或被拦截，绝不自动执行）。 */
   readonly guiProposals?: readonly ChatGuiProposalOutcome[];
+  /** 本轮触发的受控 QQ 小号主动发送提案结果（仅已入待审批或被拦截，绝不直接发送）。 */
+  readonly qqSendProposals?: readonly ChatQqSendProposalOutcome[];
 }
 
 /** Runtime 流式输出的文本增量事件。 */
@@ -377,6 +401,7 @@ export class RuntimeService {
         memoryResults: prepared.memoryResults,
         streaming: false,
         allowGuiProposalTool: prepared.allowGuiProposalTool,
+        allowQqSendProposalTool: prepared.allowQqSendProposalTool,
       });
       session = finalized.session;
       succeeded = true;
@@ -508,6 +533,7 @@ export class RuntimeService {
         memoryResults: prepared.memoryResults,
         streaming: true,
         allowGuiProposalTool: prepared.allowGuiProposalTool,
+        allowQqSendProposalTool: prepared.allowQqSendProposalTool,
       });
       session = finalized.session;
       terminalLogged = true;
@@ -625,6 +651,7 @@ export class RuntimeService {
     readonly systemPrompt: string | undefined;
     readonly tools?: PreparedChatGuiProposal["tools"];
     readonly allowGuiProposalTool: boolean;
+    readonly allowQqSendProposalTool: boolean;
   }> {
     const {
       runId,
@@ -772,6 +799,22 @@ export class RuntimeService {
             .catch(() => undefined)
         : undefined;
 
+    const preparedQqSendProposal =
+      !isExternalContact && !isolateUntrusted && this.options.qqSendProposalObserver
+        ? await this.options.qqSendProposalObserver
+            .prepareForTurn({
+              userText: input.content,
+              ...(input.origin === undefined ? {} : { origin: input.origin }),
+              isExternalContact: false,
+            })
+            .catch(() => undefined)
+        : undefined;
+
+    const mergedTools = [
+      ...(preparedGuiProposal?.tools ?? []),
+      ...(preparedQqSendProposal?.tools ?? []),
+    ];
+
     const window = this.buildConversationWindow(session);
     await this.appendLog(runId, {
       eventType: "provider.requested",
@@ -787,9 +830,7 @@ export class RuntimeService {
           ? {}
           : { estimatedWindowTokens: window.estimatedTokens }),
         memoryCount: memoryResults.length,
-        ...(preparedGuiProposal?.tools.length
-          ? { toolCount: preparedGuiProposal.tools.length }
-          : {}),
+        ...(mergedTools.length > 0 ? { toolCount: mergedTools.length } : {}),
         ...(streaming ? { streaming: true } : {}),
       },
     });
@@ -805,6 +846,7 @@ export class RuntimeService {
         isExternalContact,
         webResearch: webResearchOutcome?.context,
         guiProposal: preparedGuiProposal?.promptContext,
+        qqSendProposal: preparedQqSendProposal?.promptContext,
       },
     );
 
@@ -812,6 +854,12 @@ export class RuntimeService {
       !isExternalContact &&
       (preparedGuiProposal?.tools.some(
         (tool) => tool.name === CHAT_GUI_PROPOSAL_TOOL_NAME,
+      ) ??
+        false);
+    const allowQqSendProposalTool =
+      !isExternalContact &&
+      (preparedQqSendProposal?.tools.some(
+        (tool) => tool.name === CHAT_QQ_SEND_PROPOSAL_TOOL_NAME,
       ) ??
         false);
 
@@ -823,9 +871,8 @@ export class RuntimeService {
       window,
       systemPrompt,
       allowGuiProposalTool,
-      ...(preparedGuiProposal?.tools.length
-        ? { tools: preparedGuiProposal.tools }
-        : {}),
+      allowQqSendProposalTool,
+      ...(mergedTools.length > 0 ? { tools: mergedTools } : {}),
     };
   }
 
@@ -841,6 +888,7 @@ export class RuntimeService {
     readonly memoryResults: readonly Memory[];
     readonly streaming: boolean;
     readonly allowGuiProposalTool: boolean;
+    readonly allowQqSendProposalTool: boolean;
   }): Promise<RuntimeRunResult> {
     const {
       runId,
@@ -849,6 +897,7 @@ export class RuntimeService {
       memoryResults,
       streaming,
       allowGuiProposalTool,
+      allowQqSendProposalTool,
     } = params;
     let session = params.session;
     const commandResults: RuntimeCommandExecutionResult[] = [];
@@ -866,13 +915,99 @@ export class RuntimeService {
     });
 
     const guiProposals: ChatGuiProposalOutcome[] = [];
+    const qqSendProposals: ChatQqSendProposalOutcome[] = [];
     const toolResultMessages: Array<{
       readonly toolCallId: string;
       readonly content: string;
     }> = [];
     if (response.toolCalls.length > 0) {
       let guiProposalCount = 0;
+      let qqSendProposalCount = 0;
       for (const toolCall of response.toolCalls) {
+        if (toolCall.name === CHAT_QQ_SEND_PROPOSAL_TOOL_NAME) {
+          if (!allowQqSendProposalTool) {
+            const disallowed: ChatQqSendProposalOutcome = {
+              status: "blocked",
+              toolCallId: toolCall.id,
+              code: "TOOL_NOT_ENABLED_FOR_TURN",
+              reason: "本轮对话未启用 QQ 小号主动发送提案工具，已拒绝该调用。",
+            };
+            qqSendProposals.push(disallowed);
+            toolResultMessages.push({
+              toolCallId: toolCall.id,
+              content: formatChatQqSendProposalToolMessage(disallowed),
+            });
+            await this.appendLog(runId, {
+              eventType: "tool.failed",
+              level: "warn",
+              sessionId: session.id,
+              payload: {
+                tool: CHAT_QQ_SEND_PROPOSAL_TOOL_NAME,
+                status: "blocked",
+                errorCode: disallowed.code,
+              },
+            });
+            continue;
+          }
+          if (qqSendProposalCount >= MAX_CHAT_QQ_SEND_PROPOSALS_PER_TURN) {
+            const capped: ChatQqSendProposalOutcome = {
+              status: "blocked",
+              toolCallId: toolCall.id,
+              code: "MAX_PROPOSALS_PER_TURN_EXCEEDED",
+              reason: `单轮对话最多提交 ${MAX_CHAT_QQ_SEND_PROPOSALS_PER_TURN} 条 QQ 小号主动发送提案。`,
+            };
+            qqSendProposals.push(capped);
+            toolResultMessages.push({
+              toolCallId: toolCall.id,
+              content: formatChatQqSendProposalToolMessage(capped),
+            });
+            await this.appendLog(runId, {
+              eventType: "tool.failed",
+              level: "warn",
+              sessionId: session.id,
+              payload: {
+                tool: CHAT_QQ_SEND_PROPOSAL_TOOL_NAME,
+                status: "blocked",
+                errorCode: capped.code,
+              },
+            });
+            continue;
+          }
+          qqSendProposalCount += 1;
+          const outcome: ChatQqSendProposalOutcome = this.options
+            .qqSendProposalObserver
+            ? await this.options.qqSendProposalObserver.submitToolProposal({
+                toolCall,
+                userText: input.content,
+                ...(input.origin === undefined ? {} : { origin: input.origin }),
+                sessionId: session.id,
+                runId,
+              })
+            : {
+                status: "blocked",
+                toolCallId: toolCall.id,
+                code: "PROPOSAL_SERVICE_UNAVAILABLE",
+                reason: "当前环境未开启 QQ 小号主动发送提案。",
+              };
+          qqSendProposals.push(outcome);
+          toolResultMessages.push({
+            toolCallId: toolCall.id,
+            content: formatChatQqSendProposalToolMessage(outcome),
+          });
+          await this.appendLog(runId, {
+            eventType: outcome.status === "queued" ? "tool.completed" : "tool.failed",
+            level: outcome.status === "queued" ? "info" : "warn",
+            sessionId: session.id,
+            payload: {
+              tool: CHAT_QQ_SEND_PROPOSAL_TOOL_NAME,
+              status: outcome.status,
+              ...(outcome.status === "queued"
+                ? { approvalId: outcome.approvalId, peerTitle: outcome.peerTitle }
+                : { errorCode: outcome.code }),
+            },
+          });
+          continue;
+        }
         if (toolCall.name === CHAT_GUI_PROPOSAL_TOOL_NAME) {
           if (!allowGuiProposalTool) {
             const disallowed: ChatGuiProposalOutcome = {
@@ -980,10 +1115,17 @@ export class RuntimeService {
       }
     }
 
+    const fallbackParts: string[] = [];
+    if (guiProposals.length > 0) {
+      fallbackParts.push(formatChatGuiProposalFallbackReply(guiProposals));
+    }
+    if (qqSendProposals.length > 0) {
+      fallbackParts.push(formatChatQqSendProposalFallbackReply(qqSendProposals));
+    }
     const assistantContent =
       response.content.trim().length === 0 && toolResultMessages.length > 0
-        ? guiProposals.length > 0
-          ? formatChatGuiProposalFallbackReply(guiProposals)
+        ? fallbackParts.length > 0
+          ? fallbackParts.join("\n")
           : "本轮未执行任何操作：收到了不受支持的工具调用请求。"
         : response.content;
     const finalResponse: ProviderResponse =
@@ -1058,6 +1200,9 @@ export class RuntimeService {
         commandResultCount: commandResults.length,
         memoryResultCount: memoryResults.length,
         ...(guiProposals.length > 0 ? { guiProposalCount: guiProposals.length } : {}),
+        ...(qqSendProposals.length > 0
+          ? { qqSendProposalCount: qqSendProposals.length }
+          : {}),
         ...(streaming ? { streaming: true } : {}),
       },
     });
@@ -1068,6 +1213,7 @@ export class RuntimeService {
       commandResults,
       memoryResults,
       ...(guiProposals.length > 0 ? { guiProposals } : {}),
+      ...(qqSendProposals.length > 0 ? { qqSendProposals } : {}),
     };
   }
 
@@ -1116,6 +1262,7 @@ export class RuntimeService {
       readonly isExternalContact?: boolean;
       readonly webResearch?: ChatWebResearchPromptContext | undefined;
       readonly guiProposal?: PreparedChatGuiProposal["promptContext"] | undefined;
+      readonly qqSendProposal?: PreparedChatQqSendProposal["promptContext"] | undefined;
     },
   ): Promise<string | undefined> {
     const assembler = this.options.promptAssembler;
@@ -1168,6 +1315,9 @@ export class RuntimeService {
     const outboundGuiProposal = isExternalContact
       ? undefined
       : precomputed?.guiProposal;
+    const outboundQqSendProposal = isExternalContact
+      ? undefined
+      : precomputed?.qqSendProposal;
     const outboundMemories = filterOutboundMemories(memories);
     const prompt = assembler
       .assemble({
@@ -1207,6 +1357,9 @@ export class RuntimeService {
         ...(outboundGuiProposal === undefined
           ? {}
           : { guiProposal: outboundGuiProposal }),
+        ...(outboundQqSendProposal === undefined
+          ? {}
+          : { qqSendProposal: outboundQqSendProposal }),
         ...(!isExternalContact && state && state.tasks.length > 0
           ? { tasks: state.tasks }
           : {}),

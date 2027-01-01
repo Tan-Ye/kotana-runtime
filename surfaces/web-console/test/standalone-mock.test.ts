@@ -662,10 +662,31 @@ test("离线桩完整走通 QQ 窗口私聊 9 个 qqwin.* 接口与 confirm=true
   const r2 = await store.pollQqWin();
   assert.equal(r2.status, "ignored_unchanged");
 
+  await assert.rejects(
+    store.sendQqWinMessage({
+      peerTitle: "夜,太朦胧",
+      text: "晚上好",
+    } as never),
+  );
+  const blockedPeer = await store.sendQqWinMessage({
+    peerTitle: "陌生群",
+    text: "晚上好",
+    confirm: true,
+  });
+  assert.equal(blockedPeer.status, "ignored_peer_not_whitelisted");
+  const sent = await store.sendQqWinMessage({
+    peerTitle: "夜,太朦胧",
+    text: "晚上好",
+    confirm: true,
+  });
+  assert.equal(sent.status, "proactive_sent");
+  const snapAfterSend = await store.getQqWin();
+  assert.equal(snapAfterSend.counters.proactiveSent, 1);
+
   const exchanges = await store.listQqWinExchanges();
-  assert.equal(exchanges.length, 2);
+  assert.equal(exchanges.length, 4);
   const audits = await store.listQqWinAudits();
-  assert.ok(audits.length >= 3);
+  assert.ok(audits.length >= 4);
 
   await assert.rejects(store.clearQqWinBinding(false as never));
   const cleared = await store.clearQqWinBinding(true);

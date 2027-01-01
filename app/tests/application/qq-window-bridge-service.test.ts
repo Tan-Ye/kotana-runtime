@@ -1000,4 +1000,130 @@ describe("QqWindowBridgeService (Module 2A)", () => {
     expect(retried.status).toBe("replied");
     expect(ctx.operatorPort.click).toHaveBeenCalledTimes(1);
   });
+
+  it("sendMessage 强校验 confirm=true、精确白名单、当前会话 activePeer 防误发与出站安全门禁", async () => {
+    const ctx = await setup({
+      captureShas: ["sha-p1", "sha-p2", "sha-p2", "sha-p2"],
+      visionReplies: [
+        makeVisionJson("陌生群聊", []),
+        makeVisionJson("夜,太朦胧", []),
+      ],
+    });
+    await ctx.service.bindWindow({
+      target: TARGET,
+      allowedPeerTitles: ["夜,太朦胧"],
+      confirm: true,
+    });
+    await ctx.service.updateSettings({ enabled: true });
+
+    // 缺 confirm=true 抛错
+    await expect(
+      ctx.service.sendMessage({ peerTitle: "夜,太朦胧", text: "你好" }),
+    ).rejects.toThrow("confirm=true");
+
+    // 非白名单直接拦截（零截图/零点击）
+    const nonWhitelist = await ctx.service.sendMessage({
+      peerTitle: "其他联系人",
+      text: "你好",
+      confirm: true,
+    });
+    expect(nonWhitelist.status).toBe("ignored_peer_not_whitelisted");
+    expect(nonWhitelist.errorCode).toBe("PEER_NOT_WHITELISTED");
+    expect(ctx.operatorPort.click).not.toHaveBeenCalled();
+
+    // 凭据泄露拦截
+    const secretBlocked = await ctx.service.sendMessage({
+      peerTitle: "夜,太朦胧",
+      text: "我的 key 是 sk-1234567890abcdef123456",
+      confirm: true,
+    });
+    expect(secretBlocked.status).toBe("blocked_outbound_safety");
+    expect(ctx.operatorPort.click).not.toHaveBeenCalled();
+
+    // 当前打开会话与目标不一致（ACTIVE_PEER_MISMATCH），零键鼠注入
+    const mismatch = await ctx.service.sendMessage({
+      peerTitle: "夜,太朦胧",
+      text: "你好呀",
+      confirm: true,
+    });
+    expect(mismatch.status).toBe("ignored_peer_not_whitelisted");
+    expect(mismatch.errorCode).toBe("ACTIVE_PEER_MISMATCH");
+    expect(ctx.operatorPort.click).not.toHaveBeenCalled();
+
+    // 当前打开会话精确匹配，主动发送成功并记录防回声文本
+    const sent = await ctx.service.sendMessage({
+      peerTitle: "夜,太朦胧",
+      text: "你好呀",
+      confirm: true,
+    });
+    expect(sent.status).toBe("proactive_sent");
+    expect(ctx.operatorPort.typeText).toHaveBeenCalledTimes(1);
+    const snap = await ctx.service.getSnapshot();
+    expect(snap.counters.proactiveSent).toBe(1);
+    expect(snap.state.recentOutboundTexts).toContain("你好呀");
+  });
+
+  it("sendMessage 在 1A queue_wait 下排队后可被后续 pollOnce 排空，且拒绝覆盖忙队列（QUEUE_BUSY）", async () => {
+    let isOperable = false;
+    const ctx = await setup({
+      captureShas: ["sha-q1", "sha-q1", "sha-q1", "sha-q1"],
+      visionReplies: [makeVisionJson("夜,太朦胧", [])],
+      operatorPort: {
+        preflight: vi.fn(async () => ({
+          schemaVersion: 1 as const,
+          checkedAt: "2027-01-01T00:00:00.000Z",
+          target: TARGET,
+          window: {
+            hwnd: TARGET.hwnd,
+            pid: TARGET.pid,
+            processStartTime: TARGET.processStartTime,
+            processName: "QQ.exe",
+            title: "QQ",
+            className: "Chrome_WidgetWin_1",
+            state: "normal" as const,
+            bounds: { x: 100, y: 100, width: 1200, height: 800 },
+            clientBounds: { x: 100, y: 100, width: 1200, height: 800 },
+            dpi: 120,
+            scaleFactor: 1.25,
+            isForeground: isOperable,
+            isMinimized: false,
+            isVisible: true,
+            isCloaked: false,
+          },
+          operable: isOperable,
+          blockers: isOperable ? [] : ["WINDOW_NOT_FOREGROUND"],
+          isForeground: isOperable,
+        })),
+      },
+    });
+    await ctx.service.bindWindow({
+      target: TARGET,
+      allowedPeerTitles: ["夜,太朦胧"],
+      confirm: true,
+    });
+    await ctx.service.updateSettings({ enabled: true });
+
+    const queued = await ctx.service.sendMessage({
+      peerTitle: "夜,太朦胧",
+      text: "排队消息",
+      confirm: true,
+    });
+    expect(queued.status).toBe("queued_waiting_focus");
+
+    // 队列忙时拒绝覆盖
+    const busy = await ctx.service.sendMessage({
+      peerTitle: "夜,太朦胧",
+      text: "第二条",
+      confirm: true,
+    });
+    expect(busy.status).toBe("failed");
+    expect(busy.errorCode).toBe("QUEUE_BUSY");
+
+    // 恢复前台后 pollOnce 排空主动发送项
+    isOperable = true;
+    const flushed = await ctx.service.pollOnce();
+    expect(flushed.status).toBe("proactive_sent");
+    expect(ctx.operatorPort.typeText).toHaveBeenCalledTimes(1);
+    expect((await ctx.service.getSnapshot()).pendingReply).toBeNull();
+  });
 });

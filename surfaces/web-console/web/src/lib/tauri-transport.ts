@@ -42,6 +42,7 @@ import type {
   QqWindowBridgeSettingsView,
   QqWindowBridgeSnapshotView,
   QqWindowExchangeRecordView,
+  SendQqWindowMessageViewInput,
   UpdateDesktopOperatorSettingsInputView,
   UpdateGuiGrantPatchView,
   UpdateQqWindowBindingViewPatch,
@@ -785,6 +786,12 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
       "qqwin.poll",
       forceVision === undefined ? {} : { forceVision },
     );
+  }
+
+  sendQqWinMessage(
+    input: SendQqWindowMessageViewInput,
+  ): Promise<QqWindowExchangeRecordView> {
+    return this.request("qqwin.send", input);
   }
 
   listQqWinExchanges(

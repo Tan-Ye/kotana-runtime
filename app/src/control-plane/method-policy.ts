@@ -313,6 +313,14 @@ const DANGEROUS_METHODS: readonly {
       message: "解绑 QQ 测试小号窗口必须携带 confirm=true 确认",
     },
   },
+  {
+    method: "qqwin.send",
+    confirmation: {
+      field: "confirm",
+      value: true,
+      message: "通过 QQ 测试小号窗口主动发送消息必须携带 confirm=true 确认",
+    },
+  },
 ];
 
 /** 完整的方法策略表。 */

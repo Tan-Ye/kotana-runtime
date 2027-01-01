@@ -433,6 +433,9 @@ export function App({
       ) => store.updateQqWinBinding(patch, confirm),
       clearQqWinBinding: (confirm: true) => store.clearQqWinBinding(confirm),
       pollQqWin: (forceVision?: boolean) => store.pollQqWin(forceVision),
+      sendQqWinMessage: (
+        input: Parameters<typeof store.sendQqWinMessage>[0],
+      ) => store.sendQqWinMessage(input),
       refreshApprovals: () => store.refreshApprovals(),
     }),
     [store],

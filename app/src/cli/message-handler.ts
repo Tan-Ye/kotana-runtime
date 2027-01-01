@@ -50,6 +50,7 @@ import {
   filterChatProposableGrants,
   isChatGuiProposalIntent,
 } from "../domain/chat-gui-proposal.js";
+import { isChatQqSendProposalIntent } from "../domain/chat-qq-send-proposal.js";
 import type { RuntimeComponents } from "../runtime/create-runtime.js";
 import {
   PERSONALITY_TRAIT_KEYS,
@@ -541,9 +542,15 @@ async function dispatchMessage(
     return sessionId;
   }
 
+  const isExternalPerson =
+    (sessionId !== undefined && isExternalContactSessionId(sessionId)) ||
+    (await isExternalContactPerson(runtime, options.personId));
+
   // 风险判定先于意图分类：
   // - 底层死线（hard_block）直接拒绝，零审批；
-  // - 可审批高风险（require_approval）经本机主人统一审批放行后继续流程；
+  // - 单一可审批 third-party-message 且命中已启用 QQ 小号主动发送提案意图时，
+  //   直通对话层由 propose_qqwin_send 生成唯一审批卡片（消除双重审批）；
+  // - 其余可审批高风险经本机主人统一审批放行后继续流程；
   // - 外部联系人/QQ/不可信围栏输入绝不允许代审批。
   const preAssessment = await runtime.dispatchService.assessRisk?.(
     line,
@@ -552,6 +559,27 @@ async function dispatchMessage(
   const approvedRiskCategories: BlockedActionCategory[] = [];
 
   if (preAssessment !== undefined && preAssessment.decision !== null) {
+    const isSingleThirdPartyMessage =
+      preAssessment.decision.action === "require_approval" &&
+      preAssessment.decision.category === "third-party-message" &&
+      assessUnapprovedRiskAction(line, ["third-party-message"]) === null;
+
+    if (
+      isSingleThirdPartyMessage &&
+      (await shouldRouteToChatQqSendProposal(
+        runtime,
+        line,
+        options,
+        isExternalPerson,
+      ))
+    ) {
+      if (runtime.executionControlService?.isPaused() === true) {
+        write("已急停：当前已暂停 QQ 窗口主动发送，请先用 /resume 恢复。\n");
+        return sessionId;
+      }
+      return runChatTurn(options, line, sessionId);
+    }
+
     const verdict = await resolveRiskDecision(
       runtime,
       options,
@@ -594,9 +622,6 @@ async function dispatchMessage(
 
   // 读取最近几轮对话供只读扫描关键词识别与意图分类器理解语境。
   const recentMessages = await loadRecentIntentMessages(runtime, sessionId, 4);
-  const isExternalPerson =
-    (sessionId !== undefined && isExternalContactSessionId(sessionId)) ||
-    (await isExternalContactPerson(runtime, options.personId));
 
   // 用户让 Kotana 扫描/检查本机是否装有某软件时，在对话内直接调用内置只读扫描，
   // 把真实结果交给模型自然回答，不再硬拆成外部工单或误撞风控。
@@ -652,6 +677,22 @@ async function dispatchMessage(
         return runChatTurn(options, line, sessionId);
       }
     }
+  }
+
+  // 主人本机明确请求通过已启用 QQ 小号发消息时，直通对话提案层（防止未命中通用风控正则的表达被误派活）。
+  if (
+    await shouldRouteToChatQqSendProposal(
+      runtime,
+      line,
+      options,
+      isExternalPerson,
+    )
+  ) {
+    if (runtime.executionControlService?.isPaused() === true) {
+      write("已急停：当前已暂停 QQ 窗口主动发送，请先用 /resume 恢复。\n");
+      return sessionId;
+    }
+    return runChatTurn(options, line, sessionId);
   }
 
   // 纯只读网页阅读或实时查资料请求直接进入对话层（由 RuntimeService 触发查资料与防护），
@@ -830,7 +871,54 @@ async function runChatTurn(
     }
   }
 
+  for (const proposal of result.qqSendProposals ?? []) {
+    if (proposal.status === "queued") {
+      if (!result.response.content.includes(proposal.approvalId)) {
+        write(
+          `\n[待审批] id=${proposal.approvalId}（QQ 主动发送给「${proposal.peerTitle}」，还没有发出）\n`,
+        );
+      }
+    } else if (!result.response.content.includes(proposal.reason)) {
+      write(`\n[提案已拦截] ${proposal.reason}\n`);
+    }
+  }
+
   return result.session.id;
+}
+
+/** 判断当前输入是否应直通对话层 `propose_qqwin_send` 提案工具。 */
+async function shouldRouteToChatQqSendProposal(
+  runtime: MessageHandlerRuntime,
+  line: string,
+  options: HandleMessageOptions,
+  isExternalPerson: boolean,
+): Promise<boolean> {
+  if (
+    isExternalPerson ||
+    (options.origin !== undefined &&
+      options.origin !== "cli" &&
+      options.origin !== "web") ||
+    UNTRUSTED_CONTENT_FENCE_PATTERN.test(line) ||
+    runtime.qqWindowBridgeService === undefined
+  ) {
+    return false;
+  }
+
+  const snap = await runtime.qqWindowBridgeService
+    .getSnapshot()
+    .catch(() => undefined);
+  if (
+    !snap ||
+    !snap.settings.enabled ||
+    snap.binding === null ||
+    !snap.binding.enabled ||
+    snap.binding.health === "binding_mismatch" ||
+    snap.binding.health === "circuit_open"
+  ) {
+    return false;
+  }
+
+  return isChatQqSendProposalIntent(line, snap.binding);
 }
 
 /**
@@ -3105,6 +3193,39 @@ async function handleQqWinCommand(
     return;
   }
 
+  if (sub === "send") {
+    let peerTitle: string | undefined;
+    let text: string | undefined;
+    let confirm = false;
+    for (let i = 0; i < args.length; i += 1) {
+      const tok = args[i]!;
+      if (tok === "--confirm") {
+        confirm = true;
+      } else if (tok === "--peer") {
+        peerTitle = args[++i];
+      } else if (tok === "--text") {
+        text = args[++i];
+      } else {
+        throw new Error(`未知参数：${tok}`);
+      }
+    }
+    if (!peerTitle || !text) {
+      throw new Error(
+        "用法：/qqwin send --peer <主人会话标题> --text <消息正文> --confirm",
+      );
+    }
+    const rec = await service.sendMessage({
+      peerTitle,
+      text,
+      confirm,
+      origin: options.origin === "web" ? "web" : "cli",
+    });
+    write(
+      `QQ 窗口主动发送结果：${rec.status}${rec.peerTitle ? ` | 对象=${rec.peerTitle}` : ""}${rec.errorCode ? ` | 错误=${rec.errorCode}` : ""}${rec.diagnostic ? ` | 说明=${rec.diagnostic}` : ""}${rec.outboundPreview ? ` | 内容=${rec.outboundPreview}` : ""}\n`,
+    );
+    return;
+  }
+
   if (sub === "audit") {
     const limit = Math.max(1, Number.parseInt(args[0] ?? "20", 10) || 20);
     const items = await service.listAudits(limit);
@@ -3119,7 +3240,7 @@ async function handleQqWinCommand(
   }
 
   throw new Error(
-    "用法：/qqwin [status|windows|bind|unbind|enable|disable|settings|poll|history|audit]",
+    "用法：/qqwin [status|windows|bind|unbind|enable|disable|settings|poll|send|history|audit]",
   );
 }
 

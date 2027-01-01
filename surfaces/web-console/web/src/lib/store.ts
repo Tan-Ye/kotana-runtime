@@ -44,6 +44,7 @@ import type {
   QqWindowBridgeSettingsView,
   QqWindowBridgeSnapshotView,
   QqWindowExchangeRecordView,
+  SendQqWindowMessageViewInput,
   UpdateDesktopOperatorSettingsInputView,
   UpdateGuiGrantPatchView,
   UpdateQqWindowBindingViewPatch,
@@ -1239,6 +1240,12 @@ export class KotanaStore {
 
   pollQqWin(forceVision?: boolean): Promise<QqWindowExchangeRecordView> {
     return this.bridge.pollQqWin(forceVision);
+  }
+
+  sendQqWinMessage(
+    input: SendQqWindowMessageViewInput,
+  ): Promise<QqWindowExchangeRecordView> {
+    return this.bridge.sendQqWinMessage(input);
   }
 
   listQqWinExchanges(

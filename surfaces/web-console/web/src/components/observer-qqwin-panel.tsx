@@ -5,6 +5,7 @@ import {
   RefreshCw,
   Save,
   ScanSearch,
+  Send,
   ShieldAlert,
   Trash2,
 } from "lucide-react";
@@ -30,6 +31,7 @@ import type {
   QqWindowExchangeStatusView,
   QqWindowFocusModeView,
   QqWindowHealthView,
+  SendQqWindowMessageViewInput,
   UpdateQqWindowBindingViewPatch,
   UpdateQqWindowBridgeSettingsViewInput,
 } from "@/lib/types";
@@ -54,6 +56,9 @@ export interface ObserverQqWinActions {
   readonly pollQqWin: (
     forceVision?: boolean,
   ) => Promise<QqWindowExchangeRecordView>;
+  readonly sendQqWinMessage: (
+    input: SendQqWindowMessageViewInput,
+  ) => Promise<QqWindowExchangeRecordView>;
 }
 
 const HEALTH_LABELS: Readonly<Record<QqWindowHealthView, string>> = {
@@ -70,6 +75,7 @@ const EXCHANGE_STATUS_LABELS: Readonly<
   Record<QqWindowExchangeStatusView, string>
 > = {
   replied: "已自动回复",
+  proactive_sent: "主动发送成功",
   queued_waiting_focus: "排队等待焦点",
   queue_expired: "队列已过期/放弃",
   ignored_disabled: "已关闭跳过",
@@ -105,7 +111,7 @@ function healthTone(
 function exchangeTone(
   status: QqWindowExchangeStatusView,
 ): "ok" | "warn" | "bad" | "neutral" {
-  if (status === "replied") return "ok";
+  if (status === "replied" || status === "proactive_sent") return "ok";
   if (
     status === "binding_mismatch" ||
     status === "blocked_circuit_open" ||
@@ -171,6 +177,9 @@ export function QqWinObserverTab({
   const [confirmBind, setConfirmBind] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmResetCircuit, setConfirmResetCircuit] = useState(false);
+  const [sendPeerDraft, setSendPeerDraft] = useState("");
+  const [sendTextDraft, setSendTextDraft] = useState("");
+  const [confirmSend, setConfirmSend] = useState(false);
 
   const syncDrafts = useCallback((snap: QqWindowBridgeSnapshotView) => {
     setEnabledDraft(snap.settings.enabled);
@@ -185,6 +194,11 @@ export function QqWinObserverTab({
       setLabelDraft(snap.binding.label);
       setPeersDraft(snap.binding.allowedPeerTitles.join("\n"));
       setSubmitKeyDraft(snap.binding.submitKey);
+      setSendPeerDraft((prev) =>
+        prev && snap.binding!.allowedPeerTitles.includes(prev)
+          ? prev
+          : (snap.binding!.allowedPeerTitles[0] ?? ""),
+      );
     }
   }, []);
 
@@ -329,6 +343,45 @@ export function QqWinObserverTab({
     }
   };
 
+  const handleSendMessage = async () => {
+    if (!confirmSend) {
+      setError("主动发送消息前请先勾选确认框。");
+      return;
+    }
+    const peerTitle = sendPeerDraft.trim();
+    const text = sendTextDraft.trim();
+    if (!peerTitle) {
+      setError("请先选择白名单内的精确会话标题。");
+      return;
+    }
+    if (!text) {
+      setError("请输入要发送的消息正文。");
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const rec = await actions.sendQqWinMessage({
+        peerTitle,
+        text,
+        confirm: true,
+      });
+      setConfirmSend(false);
+      if (rec.status === "proactive_sent" || rec.status === "queued_waiting_focus") {
+        setSendTextDraft("");
+      }
+      await loadSnapshot();
+      setNotice(
+        `主动发送结果：${EXCHANGE_STATUS_LABELS[rec.status]}${rec.diagnostic ? `（${rec.diagnostic}）` : ""}`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleClearBinding = async () => {
     if (!confirmClear) {
       setError("解绑窗口前请先勾选确认框。");
@@ -425,7 +478,7 @@ export function QqWinObserverTab({
           <div className="mt-2 text-[20px] font-semibold text-desk-ink">
             {counters?.repliesSent ?? 0}
             <span className="ml-1.5 text-[12px] font-normal text-desk-ink-3">
-              / 入站 {counters?.inboundDetected ?? 0}
+              / 主动 {counters?.proactiveSent ?? 0} / 入站 {counters?.inboundDetected ?? 0}
             </span>
           </div>
           <div className="mt-1 text-[11px] text-desk-ink-3">
@@ -671,6 +724,73 @@ export function QqWinObserverTab({
                 >
                   解除熔断
                 </button>
+              </div>
+            ) : null}
+
+            {binding.health !== "binding_mismatch" && binding.health !== "circuit_open" ? (
+              <div className="space-y-2.5 rounded-xl border border-desk-line bg-desk-surface-2/40 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-desk-ink">
+                    受控主动发送消息
+                  </span>
+                  <span className="text-[11px] text-desk-ink-3">
+                    发送前会视觉核验当前打开会话标题与目标完全一致，防误发群聊
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+                  <label className="space-y-1 text-[11px] text-desk-ink-2">
+                    <span>目标会话（精确白名单）</span>
+                    <select
+                      value={sendPeerDraft}
+                      onChange={(e) => setSendPeerDraft(e.target.value)}
+                      className="w-full rounded-lg border border-desk-line-2 bg-desk-surface px-2.5 py-1.5 text-[12px] text-desk-ink"
+                    >
+                      {binding.allowedPeerTitles.map((title) => (
+                        <option key={title} value={title}>
+                          {title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1 text-[11px] text-desk-ink-2 md:col-span-2">
+                    <span>
+                      待发正文（{sendTextDraft.trim().length} 字，上限 {snapshot?.settings.maxReplyChars ?? 360}×{snapshot?.settings.maxSegments ?? 3}）
+                    </span>
+                    <input
+                      type="text"
+                      value={sendTextDraft}
+                      onChange={(e) => setSendTextDraft(e.target.value)}
+                      placeholder="输入要通过测试小号发送的纯文本消息"
+                      className="w-full rounded-lg border border-desk-line-2 bg-desk-surface px-2.5 py-1.5 text-[12px] text-desk-ink"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-[12px] text-desk-ink-2">
+                    <input
+                      type="checkbox"
+                      checked={confirmSend}
+                      onChange={(e) => setConfirmSend(e.target.checked)}
+                    />
+                    已核对收件人与正文，确认通过测试小号发送
+                  </label>
+                  <button
+                    type="button"
+                    disabled={
+                      busy ||
+                      !confirmSend ||
+                      !snapshot?.settings.enabled ||
+                      !binding.enabled ||
+                      !sendTextDraft.trim() ||
+                      !sendPeerDraft.trim()
+                    }
+                    onClick={() => void handleSendMessage()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-desk-teal px-3 text-[12px] font-medium text-desk-surface disabled:opacity-50"
+                  >
+                    <Send className="size-3.5" aria-hidden="true" />
+                    主动发送
+                  </button>
+                </div>
               </div>
             ) : null}
 

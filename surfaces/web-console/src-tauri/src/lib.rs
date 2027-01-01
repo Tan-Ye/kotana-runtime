@@ -150,6 +150,7 @@ const ALLOWED_METHODS: &[&str] = &[
     "qqwin.binding.update",
     "qqwin.binding.clear",
     "qqwin.poll",
+    "qqwin.send",
     "qqwin.exchanges.list",
     "qqwin.audit.list",
     "proactive.get",
@@ -1545,6 +1546,7 @@ mod tests {
         assert!(is_allowed_method("qqwin.get"));
         assert!(is_allowed_method("qqwin.binding.set"));
         assert!(is_allowed_method("qqwin.poll"));
+        assert!(is_allowed_method("qqwin.send"));
     }
 
     #[test]

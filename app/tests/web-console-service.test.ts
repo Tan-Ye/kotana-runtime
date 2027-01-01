@@ -1539,6 +1539,7 @@ describe("createWebConsoleService", () => {
     const { runtime } = fakeRuntime(dataDir);
     const bindWindow = vi.fn(async () => ({ id: "qqwin-1" }));
     const unbindWindow = vi.fn(async () => undefined);
+    const sendMessage = vi.fn(async () => ({ status: "proactive_sent", peerTitle: "夜,太朦胧" }));
     (runtime as unknown as Record<string, unknown>).qqWindowBridgeService = {
       getSnapshot: async () => ({ paused: false, pollingActive: false }),
       listCandidateWindows: async () => ({ schemaVersion: 1, windows: [], total: 0, skippedInaccessible: 0 }),
@@ -1552,6 +1553,7 @@ describe("createWebConsoleService", () => {
       updateBinding: async () => ({ id: "qqwin-1" }),
       unbindWindow,
       pollOnce: async () => ({ status: "ignored_unchanged" }),
+      sendMessage,
       listExchanges: async () => [],
       listAudits: async () => [],
     };
@@ -1562,6 +1564,17 @@ describe("createWebConsoleService", () => {
     expect(await service.handle("qqwin.exchanges.list", { limit: 10 })).toEqual([]);
     expect(await service.handle("qqwin.audit.list", { limit: 10 })).toEqual([]);
     expect(await service.handle("qqwin.poll", { forceVision: true })).toEqual({ status: "ignored_unchanged" });
+
+    await expect(service.handle("qqwin.send", {
+      peerTitle: "夜,太朦胧",
+      text: "晚上好",
+    })).rejects.toThrow("confirm=true");
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(await service.handle("qqwin.send", {
+      peerTitle: "夜,太朦胧",
+      text: "晚上好",
+      confirm: true,
+    })).toMatchObject({ status: "proactive_sent" });
 
     await expect(service.handle("qqwin.binding.set", {
       target: { hwnd: "0x10", pid: 100, processStartTime: "123" },
@@ -1585,7 +1598,7 @@ describe("createWebConsoleService", () => {
     for (const m of [
       "qqwin.get", "qqwin.windows.list", "qqwin.settings.update",
       "qqwin.binding.set", "qqwin.binding.update", "qqwin.binding.clear",
-      "qqwin.poll", "qqwin.exchanges.list", "qqwin.audit.list",
+      "qqwin.poll", "qqwin.send", "qqwin.exchanges.list", "qqwin.audit.list",
     ]) {
       expect(tauriSrc).toContain(`"${m}"`);
     }

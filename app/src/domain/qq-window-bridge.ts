@@ -30,6 +30,7 @@ import {
   type GuiSubmitKeyName,
   type GuiWindowTarget,
 } from "./desktop-operator.js";
+import type { ActionPreview } from "./action-preview.js";
 import { assessHardBlockAction } from "./risk-policy.js";
 import {
   containsCredentialOrSecret,
@@ -183,9 +184,13 @@ export interface QqWindowBridgeRuntimeState {
   readonly updatedAt: string;
 }
 
-/** 排队等待窗口就绪后发出的回复项（仅驻留内存，急停或解绑时清空）。 */
+/** 排队等待窗口就绪后发出的回复或主动消息项（仅驻留内存，急停或解绑时清空）。 */
 export interface QqWindowPendingReply {
   readonly id: string;
+  /** 消息类型：reply 为入站自动回复；proactive 为经审批的主动发送。 */
+  readonly kind?: "reply" | "proactive";
+  /** 主动发送对应的审批请求 ID（可选，仅审计追溯）。 */
+  readonly approvalId?: string;
   readonly peerTitle: string;
   readonly inboundFingerprint: string;
   readonly inboundPreview: string;
@@ -202,6 +207,7 @@ export interface QqWindowPendingReply {
 /** 单次收发/判定结果状态。 */
 export type QqWindowExchangeStatus =
   | "replied"
+  | "proactive_sent"
   | "queued_waiting_focus"
   | "queue_expired"
   | "ignored_disabled"
@@ -259,6 +265,10 @@ export type QqWindowBridgeAuditKind =
   | "reply.sent"
   | "reply.blocked"
   | "reply.failed"
+  | "proactive.queued"
+  | "proactive.sent"
+  | "proactive.blocked"
+  | "proactive.failed"
   | "queue.cleared"
   | "queue.expired";
 
@@ -1011,6 +1021,46 @@ export function sanitizeQqBridgePreview(text: string, maxChars = 160): string {
     .trim();
   if (cleaned.length <= maxChars) return cleaned;
   return `${cleaned.slice(0, Math.max(1, maxChars - 1))}…`;
+}
+
+/** 构造 QQ 小号主动发送的统一审批卡片预览（已脱敏）。 */
+export function buildQqSendApprovalPreview(input: {
+  readonly bindingLabel: string;
+  readonly windowTitle: string;
+  readonly peerTitle: string;
+  readonly segments: readonly string[];
+  readonly focusMode: QqWindowFocusMode;
+  readonly intentSummary?: string;
+}): ActionPreview {
+  const safeContent = sanitizeQqBridgePreview(input.segments.join(" "), 500);
+  const safePeer = sanitizeQqBridgePreview(input.peerTitle, 64);
+  const safeLabel = sanitizeQqBridgePreview(input.bindingLabel, 64);
+  const safeWindow = sanitizeQqBridgePreview(input.windowTitle, 80);
+  const focusLabel =
+    input.focusMode === "temporary_activate_restore"
+      ? "临时置前发送后切回原窗口"
+      : "排队等待不抢焦点";
+  const detailLines = [
+    `动作：通过 QQ 小号窗口主动发送消息`,
+    `目标窗口：${safeLabel}（${safeWindow}）`,
+    `收件会话：${safePeer}`,
+    `焦点策略：${focusLabel}`,
+    `发送段数：${input.segments.length}`,
+    ...(input.intentSummary?.trim()
+      ? [`意图说明：${sanitizeQqBridgePreview(input.intentSummary, 160)}`]
+      : []),
+    `待发正文：${safeContent}`,
+  ];
+  return {
+    kind: "host",
+    action: "qqwin.send",
+    target: safeLabel,
+    window: safeWindow,
+    recipient: safePeer,
+    content: safeContent,
+    summary: `QQ 小号发消息给「${safePeer}」`,
+    detail: detailLines.join("\n"),
+  };
 }
 
 /** 追加去重指纹并保持有界环形上限。 */

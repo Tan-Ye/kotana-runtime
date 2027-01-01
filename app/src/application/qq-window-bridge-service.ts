@@ -31,12 +31,15 @@ import {
   appendBoundedUnique,
   assertInputPointInRegion,
   buildFencedQqInboundPrompt,
+  buildQqSendApprovalPreview,
   collectAllLeftMessageFingerprints,
   createDefaultQqWindowBridgeSettings,
   createEmptyQqWindowBridgeRuntimeState,
   extractLatestInboundLeftMessage,
+  matchAllowedPeerTitle,
   mergeQqWindowBridgeSettings,
   normalizeMessageTextForDedup,
+  normalizeQqPeerTitle,
   normalizeQqWindowBridgeSettings,
   prepareSafeQqOutboundSegments,
   sanitizeQqBridgePreview,
@@ -79,6 +82,8 @@ import {
 } from "../ports/desktop-operator.js";
 import type { ExecutionControl } from "../ports/execution-control.js";
 import type { QqWindowBridgeStore } from "../ports/qq-window-bridge-store.js";
+import type { ApprovalRequest } from "../domain/approval.js";
+import type { ApprovalService } from "./approval-service.js";
 import type { RuntimeService } from "./runtime-service.js";
 import type { SessionService } from "./session-service.js";
 
@@ -86,6 +91,9 @@ const PAUSED_MESSAGE =
   "已急停：已停止 QQ 窗口受控私聊与待发队列，请先恢复执行。";
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
+const PROACTIVE_CURRENT_FRAME_FILE = "proactive-current.png";
+const PROACTIVE_REF_FRAME_FILE = "proactive-ref.png";
+const DEFAULT_PROACTIVE_APPROVAL_TIMEOUT_MS = 90_000;
 
 export interface QqWindowBridgeCounters {
   readonly polls: number;
@@ -95,6 +103,7 @@ export interface QqWindowBridgeCounters {
   readonly visionCalls: number;
   readonly inboundDetected: number;
   readonly repliesSent: number;
+  readonly proactiveSent: number;
   readonly repliesQueued: number;
   readonly blockedByPause: number;
   readonly blockedByBudget: number;
@@ -158,9 +167,47 @@ export interface QqWindowBridgeServiceOptions {
     ExecutionControl,
     "isPaused" | "registerRun"
   >;
+  readonly approvalService?: Pick<ApprovalService, "request" | "expireRequest">;
   readonly withGlobalWriteLock?: <T>(task: () => Promise<T>) => Promise<T>;
   readonly now?: () => string;
 }
+
+export interface SendQqWindowMessageInput {
+  readonly peerTitle: string;
+  readonly text: string;
+  readonly confirm?: boolean;
+  readonly origin?: "cli" | "web";
+  readonly approvalId?: string;
+  readonly signal?: AbortSignal;
+}
+
+export interface QueueChatQqSendProposalInput {
+  readonly peerTitle: string;
+  readonly text: string;
+  readonly intentSummary: string;
+  readonly origin: "cli" | "web";
+  readonly taskText: string;
+  readonly taskId?: string;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+export type QueueChatQqSendProposalResult =
+  | {
+      readonly status: "queued";
+      readonly approvalRequest: ApprovalRequest;
+      readonly bindingId: string;
+      readonly bindingLabel: string;
+      readonly peerTitle: string;
+      readonly summary: string;
+      readonly whenSettled: Promise<QqWindowExchangeRecord | null>;
+    }
+  | {
+      readonly status: "blocked";
+      readonly code: string;
+      readonly reason: string;
+      readonly peerTitle?: string;
+    };
 
 export interface PollQqWindowOptions {
   readonly forceVision?: boolean;
@@ -192,6 +239,7 @@ export class QqWindowBridgeService {
   private readonly getRuntimeService: QqWindowBridgeServiceOptions["getRuntimeService"];
   private readonly sessionService: QqWindowBridgeServiceOptions["sessionService"];
   private readonly executionControl: QqWindowBridgeServiceOptions["executionControl"];
+  private readonly approvalService: QqWindowBridgeServiceOptions["approvalService"];
   private readonly withGlobalWriteLock: <T>(task: () => Promise<T>) => Promise<T>;
   private readonly now: () => string;
 
@@ -211,6 +259,7 @@ export class QqWindowBridgeService {
     visionCalls: 0,
     inboundDetected: 0,
     repliesSent: 0,
+    proactiveSent: 0,
     repliesQueued: 0,
     blockedByPause: 0,
     blockedByBudget: 0,
@@ -235,6 +284,7 @@ export class QqWindowBridgeService {
     this.getRuntimeService = options.getRuntimeService;
     this.sessionService = options.sessionService;
     this.executionControl = options.executionControl;
+    this.approvalService = options.approvalService;
     this.withGlobalWriteLock =
       options.withGlobalWriteLock ?? (async (task) => task());
     this.now = options.now ?? (() => new Date().toISOString());
@@ -301,6 +351,7 @@ export class QqWindowBridgeService {
     if (!next.enabled && this.pendingReply !== null) {
       this.pendingReply = null;
       this.forceReverifyNextPoll = false;
+      await this.cleanupProactiveRefFrame();
       await this.appendAudit(
         "queue.cleared",
         "总开关已关闭，已清空待发队列。",
@@ -469,6 +520,7 @@ export class QqWindowBridgeService {
       this.forceReverifyNextPoll = false;
       if (this.pendingReply !== null) {
         this.pendingReply = null;
+        await this.cleanupProactiveRefFrame();
         await this.appendAudit(
           "queue.cleared",
           "当前窗口绑定已停用，已清空待发队列。",
@@ -593,6 +645,7 @@ export class QqWindowBridgeService {
       this.counters.blockedByPause += 1;
       if (this.pendingReply !== null) {
         this.pendingReply = null;
+        await this.cleanupProactiveRefFrame();
         await this.appendAudit(
           "queue.cleared",
           "触发急停，已清空 QQ 窗口待发队列。",
@@ -1097,6 +1150,622 @@ export class QqWindowBridgeService {
     });
   }
 
+  /**
+   * 通过已强绑定的测试小号 QQ 窗口主动发送消息（必须显式 confirm=true）。
+   *
+   * 关键防护：
+   * - 经 `pollChain` 与轮询严格串行；
+   * - 白名单精确匹配 + 出站安全清洗 + 速率上限 + 待发队列非忙；
+   * - 发送前视觉精读核验当前打开会话 `activePeer === matchedPeer`（fail-closed，防误发群聊）；
+   * - 复用全局 GUI 写锁内的 TOCTOU 帧核验、焦点策略与防回声记录。
+   */
+  async sendMessage(
+    input: SendQqWindowMessageInput,
+  ): Promise<QqWindowExchangeRecord> {
+    if (input.confirm !== true) {
+      throw new Error("主动通过 QQ 小号窗口发送消息需要显式确认（confirm=true）");
+    }
+    let result!: QqWindowExchangeRecord;
+    const next = this.pollChain.then(async () => {
+      result = await this.sendMessageUnlocked(input);
+    });
+    this.pollChain = next.catch(() => undefined);
+    await next;
+    return result;
+  }
+
+  private async sendMessageUnlocked(
+    input: SendQqWindowMessageInput,
+  ): Promise<QqWindowExchangeRecord> {
+    const startedMs = Date.now();
+    const settings = await this.getSettings();
+
+    if (this.executionControl?.isPaused()) {
+      this.counters.blockedByPause += 1;
+      await this.appendAudit(
+        "proactive.blocked",
+        "急停状态拦截主动 QQ 消息发送。",
+      );
+      return this.recordExchange({
+        status: "blocked_paused",
+        focusMode: settings.focusMode,
+        usedCloudApi: false,
+        errorCode: "PAUSED",
+        diagnostic: PAUSED_MESSAGE,
+        startedMs,
+      });
+    }
+
+    if (!settings.enabled) {
+      return this.recordExchange({
+        status: "ignored_disabled",
+        focusMode: settings.focusMode,
+        usedCloudApi: false,
+        diagnostic: "QQ 窗口受控私聊总开关未开启（enabled=false）。",
+        startedMs,
+      });
+    }
+
+    const binding = await this.store.loadBinding();
+    if (binding === null) {
+      return this.recordExchange({
+        status: "ignored_no_binding",
+        focusMode: settings.focusMode,
+        usedCloudApi: false,
+        diagnostic: "尚未绑定测试小号 QQ 窗口。",
+        startedMs,
+      });
+    }
+    if (binding.health === "binding_mismatch") {
+      return this.recordExchange({
+        bindingId: binding.id,
+        status: "binding_mismatch",
+        focusMode: settings.focusMode,
+        usedCloudApi: false,
+        errorCode: "WINDOW_BINDING_MISMATCH",
+        diagnostic: "窗口三元组已失配并永久禁用，请解绑后重新核验绑定。",
+        startedMs,
+      });
+    }
+    if (binding.health === "circuit_open") {
+      return this.recordExchange({
+        bindingId: binding.id,
+        status: "blocked_circuit_open",
+        focusMode: settings.focusMode,
+        usedCloudApi: false,
+        errorCode: "CIRCUIT_OPEN",
+        diagnostic: "连续执行失败已触发自动熔断，请确认窗口状态后手动解除熔断。",
+        startedMs,
+      });
+    }
+    if (!binding.enabled) {
+      return this.recordExchange({
+        bindingId: binding.id,
+        status: "ignored_disabled",
+        focusMode: settings.focusMode,
+        usedCloudApi: false,
+        diagnostic: "当前 QQ 窗口绑定已手动禁用。",
+        startedMs,
+      });
+    }
+
+    const matchedPeer = matchAllowedPeerTitle(
+      input.peerTitle,
+      binding.allowedPeerTitles,
+    );
+    if (matchedPeer === null) {
+      await this.appendAudit(
+        "proactive.blocked",
+        `主动发送目标「${sanitizeQqBridgePreview(input.peerTitle, 64)}」不在精确白名单内，已拦截。`,
+        binding.id,
+      );
+      return this.recordExchange({
+        bindingId: binding.id,
+        status: "ignored_peer_not_whitelisted",
+        peerTitle: normalizeQqPeerTitle(input.peerTitle),
+        focusMode: settings.focusMode,
+        usedCloudApi: false,
+        errorCode: "PEER_NOT_WHITELISTED",
+        diagnostic: `目标会话「${sanitizeQqBridgePreview(input.peerTitle, 64)}」未精确匹配主人白名单。`,
+        startedMs,
+      });
+    }
+
+    const prepared = prepareSafeQqOutboundSegments(input.text, {
+      maxChars: settings.maxReplyChars,
+      maxSegments: settings.maxSegments,
+    });
+    if (!prepared.ok) {
+      this.counters.blockedBySafety += 1;
+      await this.appendAudit(
+        "proactive.blocked",
+        `主动发送被出站安全门禁拦截（${prepared.code}）：${prepared.reason}`,
+        binding.id,
+      );
+      return this.recordExchange({
+        bindingId: binding.id,
+        status: "blocked_outbound_safety",
+        peerTitle: matchedPeer,
+        focusMode: settings.focusMode,
+        usedCloudApi: false,
+        errorCode: prepared.code,
+        diagnostic: prepared.reason,
+        startedMs,
+      });
+    }
+
+    if (this.isRateLimited(settings.maxRepliesPerMinute)) {
+      this.counters.blockedByRateLimit += 1;
+      await this.appendAudit(
+        "proactive.blocked",
+        `超出每分钟发送上限（${settings.maxRepliesPerMinute}/min），已拦截主动发送给「${matchedPeer}」。`,
+        binding.id,
+      );
+      return this.recordExchange({
+        bindingId: binding.id,
+        status: "blocked_rate_limited",
+        peerTitle: matchedPeer,
+        focusMode: settings.focusMode,
+        usedCloudApi: false,
+        errorCode: "RATE_LIMITED",
+        diagnostic: `每分钟最多发送 ${settings.maxRepliesPerMinute} 条。`,
+        startedMs,
+      });
+    }
+
+    if (this.pendingReply !== null) {
+      await this.appendAudit(
+        "proactive.blocked",
+        `待发队列当前已有等待项（发给「${this.pendingReply.peerTitle}」），拒绝覆盖。`,
+        binding.id,
+      );
+      return this.recordExchange({
+        bindingId: binding.id,
+        status: "failed",
+        peerTitle: matchedPeer,
+        focusMode: settings.focusMode,
+        usedCloudApi: false,
+        errorCode: "QUEUE_BUSY",
+        diagnostic: "当前待发队列已有等待发送的消息，请等待完成或清空后再发起主动发送。",
+        startedMs,
+      });
+    }
+
+    const proactiveCurrentPath = path.join(
+      this.cacheDir,
+      PROACTIVE_CURRENT_FRAME_FILE,
+    );
+    const proactiveRefPath = path.join(this.cacheDir, PROACTIVE_REF_FRAME_FILE);
+    await mkdir(this.cacheDir, { recursive: true });
+
+    return this.withAbortControl(input.signal, async (signal) => {
+      let capture;
+      try {
+        capture = await this.cognitionGateway.runLocal("L1", () =>
+          this.observerPort.capture(binding.target, {
+            crop: binding.chatCrop,
+            coordinateSpace: binding.coordinateSpace,
+            outputPath: proactiveCurrentPath,
+            includeBase64: false,
+            signal,
+          }),
+        );
+        this.counters.captures += 1;
+      } catch (error) {
+        await unlink(proactiveCurrentPath).catch(() => undefined);
+        return this.handleCaptureError(binding, settings, error, startedMs);
+      }
+
+      if (capture.fingerprint.isLikelyBlank) {
+        await unlink(proactiveCurrentPath).catch(() => undefined);
+        return this.recordExchange({
+          bindingId: binding.id,
+          status: "ignored_blank",
+          peerTitle: matchedPeer,
+          focusMode: settings.focusMode,
+          usedCloudApi: false,
+          diagnostic: "捕获帧近似空白/纯色，无法核验当前打开会话，已中止发送。",
+          startedMs,
+        });
+      }
+
+      const profile: CognitionProfile = {
+        level: "L3",
+        role: "vision",
+        category: "multimodal",
+        autonomous: false,
+        priority: "realtime",
+        purpose: "vision.qq_window_bridge.proactive_verify",
+      };
+      const access = await this.cognitionGateway.evaluateAccess(profile);
+      if (!access.allowed) {
+        await unlink(proactiveCurrentPath).catch(() => undefined);
+        if (access.code === "AUTONOMOUS_PAUSED") {
+          this.counters.blockedByPause += 1;
+        } else {
+          this.counters.blockedByBudget += 1;
+        }
+        return this.recordExchange({
+          bindingId: binding.id,
+          status:
+            access.code === "AUTONOMOUS_PAUSED"
+              ? "blocked_paused"
+              : "blocked_budget",
+          peerTitle: matchedPeer,
+          focusMode: settings.focusMode,
+          usedCloudApi: false,
+          errorCode: access.code ?? "BUDGET_BLOCKED",
+          diagnostic: access.reason ?? "认知网关已拦截发送前会话核验。",
+          startedMs,
+        });
+      }
+
+      const nowIso = this.now();
+      let imageBuffer: Buffer;
+      try {
+        imageBuffer = await readFile(proactiveCurrentPath);
+      } catch (error) {
+        await unlink(proactiveCurrentPath).catch(() => undefined);
+        return this.recordExchange({
+          bindingId: binding.id,
+          status: "failed",
+          peerTitle: matchedPeer,
+          focusMode: settings.focusMode,
+          usedCloudApi: false,
+          errorCode: "CAPTURE_READ_FAILED",
+          diagnostic: error instanceof Error ? error.message : String(error),
+          startedMs,
+        });
+      }
+
+      const visionPrompt = buildDesktopVisionPrompt(
+        "chat_transcript",
+        binding.label,
+        `发送前安全核验：重点准确抄录当前会话顶部联系人标题，以确认是否正是「${matchedPeer}」。`,
+      );
+      let visionResponse;
+      try {
+        visionResponse = await this.cognitionGateway.complete({
+          messages: [
+            createMessage({
+              role: "user",
+              content: visionPrompt,
+              createdAt: nowIso,
+            }),
+          ],
+          attachments: [
+            {
+              kind: "image",
+              mimeType: "image/png",
+              dataBase64: imageBuffer.toString("base64"),
+              name: `${binding.id}-proactive.png`,
+            },
+          ],
+          temperature: 0.1,
+          maxTokens: settings.visionMaxTokens,
+          metadata: {
+            purpose: "vision.qq_window_bridge.proactive_verify",
+            channel: input.origin ?? "cli",
+            cognition: profile,
+          },
+          signal,
+        });
+        this.counters.visionCalls += 1;
+      } catch (error) {
+        await unlink(proactiveCurrentPath).catch(() => undefined);
+        if (error instanceof CognitionGatewayError) {
+          if (error.code === "AUTONOMOUS_PAUSED") {
+            this.counters.blockedByPause += 1;
+          } else {
+            this.counters.blockedByBudget += 1;
+          }
+          return this.recordExchange({
+            bindingId: binding.id,
+            status:
+              error.code === "AUTONOMOUS_PAUSED"
+                ? "blocked_paused"
+                : "blocked_budget",
+            peerTitle: matchedPeer,
+            focusMode: settings.focusMode,
+            usedCloudApi: false,
+            errorCode: error.code,
+            diagnostic: error.message,
+            startedMs,
+          });
+        }
+        return this.recordExchange({
+          bindingId: binding.id,
+          status: "failed",
+          peerTitle: matchedPeer,
+          focusMode: settings.focusMode,
+          usedCloudApi: true,
+          errorCode: "VISION_CALL_FAILED",
+          diagnostic: error instanceof Error ? error.message : String(error),
+          startedMs,
+        });
+      }
+
+      const analysis = parseDesktopVisionAnalysis(
+        visionResponse.content,
+        "chat_transcript",
+      );
+      if (
+        !analysis.parsed ||
+        analysis.mode !== "chat_transcript" ||
+        analysis.confidence === "low"
+      ) {
+        await unlink(proactiveCurrentPath).catch(() => undefined);
+        await this.appendAudit(
+          "proactive.blocked",
+          `发送前会话核验置信度偏低或解析失败，已中止发给「${matchedPeer}」。`,
+          binding.id,
+        );
+        return this.recordExchange({
+          bindingId: binding.id,
+          status: "ignored_low_confidence",
+          peerTitle: matchedPeer,
+          focusMode: settings.focusMode,
+          usedCloudApi: true,
+          errorCode: "ACTIVE_PEER_UNVERIFIED",
+          diagnostic: "发送前未能可靠识别当前打开会话标题，已保守中止。",
+          startedMs,
+        });
+      }
+
+      const activePeer = normalizeQqPeerTitle(analysis.activePeer ?? "");
+      if (activePeer !== matchedPeer) {
+        await unlink(proactiveCurrentPath).catch(() => undefined);
+        await this.appendAudit(
+          "proactive.blocked",
+          `当前打开会话「${activePeer || "(空)"}」与目标「${matchedPeer}」不一致，已防误发拦截。`,
+          binding.id,
+        );
+        return this.recordExchange({
+          bindingId: binding.id,
+          status: "ignored_peer_not_whitelisted",
+          peerTitle: matchedPeer,
+          focusMode: settings.focusMode,
+          usedCloudApi: true,
+          errorCode: "ACTIVE_PEER_MISMATCH",
+          diagnostic: `当前打开会话是「${activePeer || "(未知)"}」，与目标「${matchedPeer}」不一致；请先切换到目标会话后再发送。`,
+          startedMs,
+        });
+      }
+
+      await this.promoteFrame(proactiveCurrentPath, proactiveRefPath);
+      const activeSession = await this.sessionService
+        .getActive()
+        .catch(() => ({ id: "proactive" }));
+      const queuedAtMs = Date.parse(this.now());
+      const pending: QqWindowPendingReply = {
+        id: `qqsend-${createDomainId().slice(0, 8)}`,
+        kind: "proactive",
+        ...(input.approvalId === undefined
+          ? {}
+          : { approvalId: input.approvalId }),
+        peerTitle: matchedPeer,
+        inboundFingerprint: "",
+        inboundPreview: "",
+        expectedFrameSha256: capture.fingerprint.sha256,
+        segments: prepared.segments,
+        sessionId: activeSession.id,
+        queuedAt: new Date(
+          Number.isFinite(queuedAtMs) ? queuedAtMs : Date.now(),
+        ).toISOString(),
+        expiresAt: new Date(
+          (Number.isFinite(queuedAtMs) ? queuedAtMs : Date.now()) +
+            settings.queueTtlMs,
+        ).toISOString(),
+        attempts: 0,
+      };
+
+      return this.deliverOrQueuePending(
+        pending,
+        binding,
+        settings,
+        true,
+        startedMs,
+        signal,
+        proactiveRefPath,
+      );
+    });
+  }
+
+  /**
+   * 将日常对话提出的主动 QQ 小号发送请求非阻塞提交至统一审批队列。
+   *
+   * 审批单落盘即返回，绝不阻塞 `chat.send`；主人批准后在后台调用 `sendMessage({ confirm: true })`。
+   */
+  async queueChatSendProposal(
+    input: QueueChatQqSendProposalInput,
+  ): Promise<QueueChatQqSendProposalResult> {
+    const block = async (
+      code: string,
+      reason: string,
+      peerTitle?: string,
+    ): Promise<QueueChatQqSendProposalResult> => {
+      await this.appendAudit(
+        "proactive.blocked",
+        `日常对话发送提案已拦截（${code}）：${sanitizeQqBridgePreview(reason, 220)}`,
+      );
+      return {
+        status: "blocked",
+        code,
+        reason,
+        ...(peerTitle === undefined ? {} : { peerTitle }),
+      };
+    };
+
+    if (this.executionControl?.isPaused()) {
+      return block("PAUSED", PAUSED_MESSAGE, input.peerTitle);
+    }
+
+    const settings = await this.getSettings();
+    if (!settings.enabled) {
+      return block(
+        "BRIDGE_DISABLED",
+        "QQ 窗口受控私聊总开关未开启（enabled=false）。",
+        input.peerTitle,
+      );
+    }
+
+    const binding = await this.store.loadBinding();
+    if (binding === null) {
+      return block(
+        "NO_BINDING",
+        "尚未绑定测试小号 QQ 窗口，无法发起主动发送。",
+        input.peerTitle,
+      );
+    }
+    if (binding.health === "binding_mismatch") {
+      return block(
+        "WINDOW_BINDING_MISMATCH",
+        "当前 QQ 窗口绑定已因三元组失配永久禁用，请解绑后重新核验绑定。",
+        input.peerTitle,
+      );
+    }
+    if (binding.health === "circuit_open") {
+      return block(
+        "CIRCUIT_OPEN",
+        "连续失败已触发自动熔断，请确认窗口状态后手动解除熔断。",
+        input.peerTitle,
+      );
+    }
+    if (!binding.enabled) {
+      return block(
+        "BINDING_DISABLED",
+        "当前 QQ 窗口绑定已停用。",
+        input.peerTitle,
+      );
+    }
+
+    const matchedPeer = matchAllowedPeerTitle(
+      input.peerTitle,
+      binding.allowedPeerTitles,
+    );
+    if (matchedPeer === null) {
+      return block(
+        "PEER_NOT_WHITELISTED",
+        `目标会话「${sanitizeQqBridgePreview(input.peerTitle, 64)}」未精确匹配主人白名单。`,
+        input.peerTitle,
+      );
+    }
+
+    const prepared = prepareSafeQqOutboundSegments(input.text, {
+      maxChars: settings.maxReplyChars,
+      maxSegments: settings.maxSegments,
+    });
+    if (!prepared.ok) {
+      this.counters.blockedBySafety += 1;
+      return block(prepared.code, prepared.reason, matchedPeer);
+    }
+
+    if (this.isRateLimited(settings.maxRepliesPerMinute)) {
+      this.counters.blockedByRateLimit += 1;
+      return block(
+        "RATE_LIMITED",
+        `超出每分钟发送上限（${settings.maxRepliesPerMinute}/min）。`,
+        matchedPeer,
+      );
+    }
+
+    if (this.approvalService === undefined) {
+      return block(
+        "APPROVAL_UNAVAILABLE",
+        "当前环境未接入统一审批服务，无法提交主动发送提案。",
+        matchedPeer,
+      );
+    }
+
+    const approvalService = this.approvalService;
+    const preview = buildQqSendApprovalPreview({
+      bindingLabel: binding.label,
+      windowTitle: binding.windowTitleSnapshot,
+      peerTitle: matchedPeer,
+      segments: prepared.segments,
+      focusMode: settings.focusMode,
+      intentSummary: input.intentSummary,
+    });
+
+    let registeredRequest!: ApprovalRequest;
+    const pending = await approvalService.request(
+      {
+        origin: input.origin,
+        title: `QQ 小号主动发消息：发给「${matchedPeer}」`,
+        detail: preview.detail,
+        taskText: input.taskText,
+        ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+        toolName: "qqwin.send",
+        argsPreview: preview.content ?? "",
+        preview,
+        timeoutMs: input.timeoutMs ?? DEFAULT_PROACTIVE_APPROVAL_TIMEOUT_MS,
+      },
+      (request) => {
+        registeredRequest = request;
+      },
+    );
+
+    const stopAbortController = new AbortController();
+    const detachRun = this.executionControl?.registerRun?.(stopAbortController);
+    const onStopAbort = (): void => {
+      void approvalService
+        .expireRequest(pending.id, "shutdown")
+        .catch(() => undefined);
+    };
+    stopAbortController.signal.addEventListener("abort", onStopAbort, {
+      once: true,
+    });
+
+    await this.appendAudit(
+      "proactive.queued",
+      `日常对话主动发送提案已入审批队列（id=${pending.id}，发给「${matchedPeer}」）：${sanitizeQqBridgePreview(prepared.segments.join(" "), 80)}`,
+      binding.id,
+    );
+
+    const whenSettled = (async (): Promise<QqWindowExchangeRecord | null> => {
+      try {
+        const outcome = await pending.result;
+        if (!outcome.approved || this.executionControl?.isPaused()) {
+          await this.appendAudit(
+            "proactive.blocked",
+            `主动发送审批未通过（${this.executionControl?.isPaused() ? "paused" : outcome.status}，id=${pending.id}，发给「${matchedPeer}」）。`,
+            binding.id,
+          );
+          return null;
+        }
+        return await this.sendMessage({
+          peerTitle: matchedPeer,
+          text: input.text,
+          confirm: true,
+          approvalId: pending.id,
+          origin: input.origin,
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        });
+      } catch (error) {
+        await this.appendAudit(
+          "proactive.failed",
+          `审批后主动发送异常（id=${pending.id}）：${error instanceof Error ? error.message : String(error)}`,
+          binding.id,
+        );
+        return null;
+      } finally {
+        stopAbortController.signal.removeEventListener("abort", onStopAbort);
+        detachRun?.();
+      }
+    })();
+    whenSettled.catch(() => undefined);
+
+    return {
+      status: "queued",
+      approvalRequest: registeredRequest,
+      bindingId: binding.id,
+      bindingLabel: binding.label,
+      peerTitle: matchedPeer,
+      summary: preview.summary,
+      whenSettled,
+    };
+  }
+
   private async tryFlushPendingReply(
     binding: QqWindowBinding,
     settings: QqWindowBridgeSettings,
@@ -1104,21 +1773,32 @@ export class QqWindowBridgeService {
     signal?: AbortSignal,
   ): Promise<QqWindowExchangeRecord> {
     const pending = this.pendingReply!;
+    const isProactive = pending.kind === "proactive";
+    const verifyBaselinePath = isProactive
+      ? path.join(this.cacheDir, PROACTIVE_REF_FRAME_FILE)
+      : undefined;
     const nowMsVal = Date.parse(this.now());
     const expMs = Date.parse(pending.expiresAt);
     if (Number.isFinite(nowMsVal) && Number.isFinite(expMs) && nowMsVal >= expMs) {
       this.pendingReply = null;
+      if (isProactive) {
+        await this.cleanupProactiveRefFrame();
+      }
       await this.appendAudit(
         "queue.expired",
-        `排队回复已超过有效期（${settings.queueTtlMs}ms）并丢弃：${pending.inboundPreview}`,
+        `排队回复已超过有效期（${settings.queueTtlMs}ms）并丢弃：${pending.inboundPreview || pending.peerTitle}`,
         binding.id,
       );
       return this.recordExchange({
         bindingId: binding.id,
         status: "queue_expired",
         peerTitle: pending.peerTitle,
-        inboundFingerprint: pending.inboundFingerprint,
-        inboundPreview: pending.inboundPreview,
+        ...(pending.inboundFingerprint
+          ? { inboundFingerprint: pending.inboundFingerprint }
+          : {}),
+        ...(pending.inboundPreview
+          ? { inboundPreview: pending.inboundPreview }
+          : {}),
         focusMode: settings.focusMode,
         usedCloudApi: false,
         errorCode: "QUEUE_EXPIRED",
@@ -1128,7 +1808,15 @@ export class QqWindowBridgeService {
     }
 
     // 帧指纹 TOCTOU 复核已统一收口至 deliverReply 全局写锁内部执行，避免重复截图
-    return this.deliverOrQueuePending(pending, binding, settings, false, startedMs, signal);
+    return this.deliverOrQueuePending(
+      pending,
+      binding,
+      settings,
+      false,
+      startedMs,
+      signal,
+      verifyBaselinePath,
+    );
   }
 
   private async deliverOrQueuePending(
@@ -1138,13 +1826,23 @@ export class QqWindowBridgeService {
     usedCloudApi: boolean,
     startedMs: number,
     signal?: AbortSignal,
+    verifyBaselinePath?: string,
   ): Promise<QqWindowExchangeRecord> {
-    const outcome = await this.deliverReply(pending, binding, settings, signal);
+    const isProactive = pending.kind === "proactive";
+    const outcome = await this.deliverReply(
+      pending,
+      binding,
+      settings,
+      signal,
+      verifyBaselinePath,
+    );
     const outboundPreview = sanitizeQqBridgePreview(pending.segments.join(" "));
 
     if (outcome.sentSegmentsCount > 0) {
-      // 只要已真实发出 >=1 段，立即落盘指纹与已发文本防重发与防回声
-      await this.recordInboundFingerprint(pending.inboundFingerprint);
+      // 只要已真实发出 >=1 段，立即落盘指纹（如有）与已发文本防重发与防回声
+      if (pending.inboundFingerprint) {
+        await this.recordInboundFingerprint(pending.inboundFingerprint);
+      }
       await this.recordOutboundSent(
         pending.segments.slice(0, outcome.sentSegmentsCount),
       );
@@ -1152,7 +1850,12 @@ export class QqWindowBridgeService {
 
     if (outcome.status === "sent") {
       this.pendingReply = null;
-      this.counters.repliesSent += 1;
+      if (isProactive) {
+        this.counters.proactiveSent += 1;
+        await this.cleanupProactiveRefFrame();
+      } else {
+        this.counters.repliesSent += 1;
+      }
       this.recordReplyTimestamp();
       await this.patchBinding(binding.id, {
         health: "active",
@@ -1161,16 +1864,20 @@ export class QqWindowBridgeService {
       }, true);
       await this.refreshBaselineFrameQuietly(binding, settings, signal);
       await this.appendAudit(
-        "reply.sent",
-        `已自动回复「${pending.peerTitle}」（${pending.segments.length} 段，focusMode=${settings.focusMode}, activated=${outcome.activated}, restored=${String(outcome.focusRestored ?? "n/a")}）：${outboundPreview.slice(0, 80)}`,
+        isProactive ? "proactive.sent" : "reply.sent",
+        `${isProactive ? "已主动发送给" : "已自动回复"}「${pending.peerTitle}」（${pending.segments.length} 段，focusMode=${settings.focusMode}, activated=${outcome.activated}, restored=${String(outcome.focusRestored ?? "n/a")}${pending.approvalId ? `, approvalId=${pending.approvalId}` : ""}）：${outboundPreview.slice(0, 80)}`,
         binding.id,
       );
       return this.recordExchange({
         bindingId: binding.id,
-        status: "replied",
+        status: isProactive ? "proactive_sent" : "replied",
         peerTitle: pending.peerTitle,
-        inboundFingerprint: pending.inboundFingerprint,
-        inboundPreview: pending.inboundPreview,
+        ...(pending.inboundFingerprint
+          ? { inboundFingerprint: pending.inboundFingerprint }
+          : {}),
+        ...(pending.inboundPreview
+          ? { inboundPreview: pending.inboundPreview }
+          : {}),
         outboundPreview,
         segmentCount: pending.segments.length,
         focusMode: settings.focusMode,
@@ -1185,22 +1892,29 @@ export class QqWindowBridgeService {
 
     if (outcome.status === "frame_changed") {
       this.pendingReply = null;
-      this.forceReverifyNextPoll = true;
+      if (isProactive) {
+        await this.cleanupProactiveRefFrame();
+      } else {
+        this.forceReverifyNextPoll = true;
+      }
       await this.appendAudit(
         "queue.cleared",
-        "发送前窗口画面已变化，为防切会话误发已放弃旧待发回复，将在下轮重新核验。",
+        "发送前窗口画面已变化，为防切会话误发已放弃旧待发消息。",
         binding.id,
       );
       return this.recordExchange({
         bindingId: binding.id,
         status: "queue_expired",
         peerTitle: pending.peerTitle,
-        inboundFingerprint: pending.inboundFingerprint,
-        inboundPreview: pending.inboundPreview,
+        ...(pending.inboundFingerprint
+          ? { inboundFingerprint: pending.inboundFingerprint }
+          : {}),
         focusMode: settings.focusMode,
         usedCloudApi,
         errorCode: "FRAME_CHANGED_WHILE_QUEUED",
-        diagnostic: outcome.reason ?? "发送前窗口画面已变化，已放弃旧待发回复，将在下轮重新核验。",
+        diagnostic:
+          outcome.reason ??
+          "发送前窗口画面已变化，为防切会话误发已放弃旧待发消息。",
         startedMs,
       });
     }
@@ -1215,7 +1929,7 @@ export class QqWindowBridgeService {
       if (pending.attempts === 0) {
         this.counters.repliesQueued += 1;
         await this.appendAudit(
-          "reply.queued",
+          isProactive ? "proactive.queued" : "reply.queued",
           `窗口未就绪（${outcome.errorCode ?? "WAITING"}），已进入 1A 待发队列不抢焦点：${outcome.reason ?? ""}`,
           binding.id,
         );
@@ -1224,8 +1938,12 @@ export class QqWindowBridgeService {
         bindingId: binding.id,
         status: "queued_waiting_focus",
         peerTitle: pending.peerTitle,
-        inboundFingerprint: pending.inboundFingerprint,
-        inboundPreview: pending.inboundPreview,
+        ...(pending.inboundFingerprint
+          ? { inboundFingerprint: pending.inboundFingerprint }
+          : {}),
+        ...(pending.inboundPreview
+          ? { inboundPreview: pending.inboundPreview }
+          : {}),
         outboundPreview,
         segmentCount: pending.segments.length,
         focusMode: settings.focusMode,
@@ -1238,11 +1956,16 @@ export class QqWindowBridgeService {
 
     if (outcome.status === "binding_mismatch") {
       this.pendingReply = null;
+      if (isProactive) {
+        await this.cleanupProactiveRefFrame();
+      }
       return this.recordExchange({
         bindingId: binding.id,
         status: "binding_mismatch",
         peerTitle: pending.peerTitle,
-        inboundFingerprint: pending.inboundFingerprint,
+        ...(pending.inboundFingerprint
+          ? { inboundFingerprint: pending.inboundFingerprint }
+          : {}),
         focusMode: settings.focusMode,
         usedCloudApi,
         errorCode: "WINDOW_BINDING_MISMATCH",
@@ -1253,11 +1976,16 @@ export class QqWindowBridgeService {
 
     if (outcome.status === "blocked_paused") {
       this.pendingReply = null;
+      if (isProactive) {
+        await this.cleanupProactiveRefFrame();
+      }
       return this.recordExchange({
         bindingId: binding.id,
         status: "blocked_paused",
         peerTitle: pending.peerTitle,
-        inboundFingerprint: pending.inboundFingerprint,
+        ...(pending.inboundFingerprint
+          ? { inboundFingerprint: pending.inboundFingerprint }
+          : {}),
         focusMode: settings.focusMode,
         usedCloudApi,
         errorCode: "PAUSED",
@@ -1267,9 +1995,12 @@ export class QqWindowBridgeService {
     }
 
     this.pendingReply = null;
+    if (isProactive) {
+      await this.cleanupProactiveRefFrame();
+    }
     await this.appendAudit(
-      "reply.failed",
-      `自动发送失败（${outcome.errorCode ?? "FAILED"}，已发 ${outcome.sentSegmentsCount}/${pending.segments.length} 段）：${outcome.reason ?? ""}`,
+      isProactive ? "proactive.failed" : "reply.failed",
+      `${isProactive ? "主动发送失败" : "自动发送失败"}（${outcome.errorCode ?? "FAILED"}，已发 ${outcome.sentSegmentsCount}/${pending.segments.length} 段）：${outcome.reason ?? ""}`,
       binding.id,
     );
     return this.recordExchange({
@@ -1279,8 +2010,12 @@ export class QqWindowBridgeService {
           ? "blocked_circuit_open"
           : "failed",
       peerTitle: pending.peerTitle,
-      inboundFingerprint: pending.inboundFingerprint,
-      inboundPreview: pending.inboundPreview,
+      ...(pending.inboundFingerprint
+        ? { inboundFingerprint: pending.inboundFingerprint }
+        : {}),
+      ...(pending.inboundPreview
+        ? { inboundPreview: pending.inboundPreview }
+        : {}),
       outboundPreview,
       segmentCount: pending.segments.length,
       focusMode: settings.focusMode,
@@ -1301,6 +2036,7 @@ export class QqWindowBridgeService {
     initialBinding: QqWindowBinding,
     initialSettings: QqWindowBridgeSettings,
     signal?: AbortSignal,
+    verifyBaselinePath?: string,
   ): Promise<DeliveryOutcome> {
     return this.withGlobalWriteLock(async () => {
       if (this.executionControl?.isPaused() || signal?.aborted) {
@@ -1351,7 +2087,8 @@ export class QqWindowBridgeService {
       // 锁内零 API TOCTOU 画面核验（覆盖首次立即发送与排队恢复发送全路径）。
       // Windows QQNT 等 Electron 窗口切前台会引发边框/光标极小面积重绘导致 SHA-256 微变，
       // 故在 SHA-256 不等时再以感知 diff 对照 previous.png，仅放行无实质变化帧。
-      const previousPath = path.join(this.cacheDir, "previous.png");
+      const previousPath =
+        verifyBaselinePath ?? path.join(this.cacheDir, "previous.png");
       const verifyPath = path.join(this.cacheDir, "verify.png");
       await mkdir(this.cacheDir, { recursive: true });
       let frameVerified = false;
@@ -1747,10 +2484,20 @@ export class QqWindowBridgeService {
     });
   }
 
+  private async cleanupProactiveRefFrame(): Promise<void> {
+    await unlink(path.join(this.cacheDir, PROACTIVE_REF_FRAME_FILE)).catch(
+      () => undefined,
+    );
+    await unlink(path.join(this.cacheDir, PROACTIVE_CURRENT_FRAME_FILE)).catch(
+      () => undefined,
+    );
+  }
+
   private async disarmMismatch(bindingId: string, reason: string): Promise<void> {
     this.counters.mismatchDisarmed += 1;
     this.pendingReply = null;
     this.stopPolling();
+    await this.cleanupProactiveRefFrame();
     const current = await this.store.loadBinding();
     if (current !== null && current.id === bindingId) {
       await this.store.saveBinding({

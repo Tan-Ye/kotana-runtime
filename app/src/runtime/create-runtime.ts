@@ -19,6 +19,7 @@ import { DesktopOperatorService } from "../application/desktop-operator-service.
 import { FileQqWindowBridgeStore } from "../adapters/persistence/file-qq-window-bridge-store.js";
 import { QqWindowBridgeService } from "../application/qq-window-bridge-service.js";
 import { ChatGuiProposalService } from "../application/chat-gui-proposal-service.js";
+import { ChatQqSendProposalService } from "../application/chat-qq-send-proposal-service.js";
 import { filterChatProposableGrants } from "../domain/chat-gui-proposal.js";
 import { MAX_GUI_MAX_TEXT_LENGTH } from "../domain/desktop-operator.js";
 import { ChatWebResearchService } from "../application/chat-web-research-service.js";
@@ -801,6 +802,7 @@ export function createRuntime(
   let multimodalServiceRef: MultimodalBodyService | undefined;
   let desktopObserverServiceRef: DesktopObserverService | undefined;
   let desktopOperatorServiceRef: DesktopOperatorService | undefined;
+  let qqWindowBridgeServiceRef: QqWindowBridgeService | undefined;
   const companion = assembleCompanionSystem({
     dataDir: config.dataDir,
     writeQueues,
@@ -809,6 +811,7 @@ export function createRuntime(
     getMultimodalService: () => multimodalServiceRef,
     getDesktopObserverService: () => desktopObserverServiceRef,
     getDesktopOperatorService: () => desktopOperatorServiceRef,
+    getQqWindowBridgeService: () => qqWindowBridgeServiceRef,
     cognitionGateway,
     executionControlService,
     expressionRouter,
@@ -967,10 +970,12 @@ export function createRuntime(
       getRuntimeService: () => companion.runtimeService,
       sessionService,
       executionControl: executionControlService,
+      approvalService: execution.approvalService,
       withGlobalWriteLock: (task) =>
         desktopOperatorService.runWithGlobalWriteLock(task),
       ...(now ? { now } : {}),
     });
+  qqWindowBridgeServiceRef = qqWindowBridgeService;
   executionControlService.onChange((status) => {
     if (status.paused) {
       qqWindowBridgeService.stopPolling();
@@ -1306,6 +1311,7 @@ function assembleCompanionSystem(input: {
   readonly getMultimodalService: () => MultimodalBodyService | undefined;
   readonly getDesktopObserverService: () => DesktopObserverService | undefined;
   readonly getDesktopOperatorService: () => DesktopOperatorService | undefined;
+  readonly getQqWindowBridgeService: () => QqWindowBridgeService | undefined;
   readonly cognitionGateway: CognitionGateway;
   readonly executionControlService: ExecutionControlService;
   readonly expressionRouter: ExpressionRouterService;
@@ -1329,6 +1335,7 @@ function assembleCompanionSystem(input: {
     getMultimodalService,
     getDesktopObserverService,
     getDesktopOperatorService,
+    getQqWindowBridgeService,
     cognitionGateway,
     executionControlService,
     expressionRouter,
@@ -1539,6 +1546,10 @@ function assembleCompanionSystem(input: {
     getDesktopOperatorService,
     ...(now ? { now } : {}),
   });
+  const chatQqSendProposalService = new ChatQqSendProposalService({
+    getQqWindowBridgeService,
+    ...(now ? { now } : {}),
+  });
   const runtimeService = new RuntimeService({
     sessionStore,
     sessionService,
@@ -1590,17 +1601,20 @@ function assembleCompanionSystem(input: {
         getDesktopObserverService()?.getPromptContext(),
     },
     guiProposalObserver: chatGuiProposalService,
+    qqSendProposalObserver: chatQqSendProposalService,
     selfCapabilityObserver: {
       getPromptContext: async () => {
         const body = getMultimodalService();
         const desktop = getDesktopObserverService();
         const operator = getDesktopOperatorService();
-        const [bodySettings, webStatus, desktopSnap, operatorSnap] =
+        const qqwin = getQqWindowBridgeService();
+        const [bodySettings, webStatus, desktopSnap, operatorSnap, qqwinSnap] =
           await Promise.all([
             body ? body.getSettings().catch(() => undefined) : Promise.resolve(undefined),
             webExplorerService.getStatus().catch(() => undefined),
             desktop ? desktop.getSnapshot().catch(() => undefined) : Promise.resolve(undefined),
             operator ? operator.getSnapshot().catch(() => undefined) : Promise.resolve(undefined),
+            qqwin ? qqwin.getSnapshot().catch(() => undefined) : Promise.resolve(undefined),
           ]);
         const rootCount = bodySettings?.authorizedRoots.length ?? 0;
         const controlledBodySummary = bodySettings
@@ -1625,6 +1639,15 @@ function assembleCompanionSystem(input: {
           operatorSnap.settings.allowChatProposals &&
           !operatorSnap.paused &&
           activeGuiGrants.length > 0;
+        const qqSendReady =
+          qqwinSnap !== undefined &&
+          !qqwinSnap.paused &&
+          qqwinSnap.settings.enabled &&
+          qqwinSnap.binding !== null &&
+          qqwinSnap.binding.enabled &&
+          qqwinSnap.binding.health !== "binding_mismatch" &&
+          qqwinSnap.binding.health !== "circuit_open" &&
+          qqwinSnap.binding.allowedPeerTitles.length > 0;
         return {
           platform: process.platform === "win32" ? "Windows" : process.platform,
           onlineModelActive: providerConfig.provider !== "fake",
@@ -1640,6 +1663,11 @@ function assembleCompanionSystem(input: {
             ...(chatProposalReady
               ? [
                   `受控 T1/T2/T3 桌面操作提案（已开启，仅限已许可窗口及其允许动作：${activeGuiGrants.map((g) => g.label).join("、")}；全部操作必须先经人工审批，绝不自动执行）`,
+                ]
+              : []),
+            ...(qqSendReady
+              ? [
+                  `受控 QQ 测试小号主动发消息提案（已开启，仅限精确白名单会话：${qqwinSnap!.binding!.allowedPeerTitles.join("、")}；必须先经人工审批，绝不直接发送）`,
                 ]
               : []),
             "已移除官方 QQ 机器人通道；可通过 /relations 管理多维人际关系档案，普通桌面软件观察、受控操作与 QQ 窗口私聊桥接请使用 /desktop、/gui 与 /qqwin",

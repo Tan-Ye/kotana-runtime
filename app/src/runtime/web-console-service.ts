@@ -1527,6 +1527,20 @@ export function createWebConsoleService(
           forceVision === undefined ? undefined : { forceVision },
         );
       }
+      case "qqwin.send": {
+        const object = readObject(payload);
+        const peerTitle = readString(object, "peerTitle");
+        const text = readString(object, "text");
+        if (object.confirm !== true) {
+          throw new Error("通过 QQ 测试小号窗口主动发送消息必须携带 confirm=true 确认");
+        }
+        return runtime.qqWindowBridgeService.sendMessage({
+          peerTitle,
+          text,
+          confirm: true,
+          origin: "web",
+        });
+      }
       case "qqwin.exchanges.list": {
         const limit = readOptionalPositiveInteger(payload, "limit");
         return runtime.qqWindowBridgeService.listExchanges(limit ?? 30);
