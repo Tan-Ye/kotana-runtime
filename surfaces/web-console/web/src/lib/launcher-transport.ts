@@ -17,8 +17,6 @@ export interface LauncherRuntimeView {
   readonly provider: string | null;
   readonly model: string | null;
   readonly webRunning: boolean;
-  readonly qqBound: boolean;
-  readonly qqState: string;
   readonly petRunning: boolean;
 }
 
@@ -150,14 +148,6 @@ export interface LauncherSaveSettingsInput {
   readonly apiKey?: string;
 }
 
-/** Runtime 的 QQ 扫码绑定阶段。 */
-export type QqBindStatus =
-  | { readonly state: "idle" }
-  | { readonly state: "waiting" }
-  | { readonly state: "qr"; readonly qrSvg: string }
-  | { readonly state: "connected"; readonly appId?: string }
-  | { readonly state: "failed"; readonly error: string };
-
 /** 启动器控制面的完整方法集合。 */
 export class LauncherTransport {
   private readonly invoke: TauriInvoke; constructor(invoke: TauriInvoke) { this.invoke = invoke; }
@@ -187,16 +177,6 @@ export class LauncherTransport {
   /** 确保 Runtime 运行并打开主界面。 */
   openConsole(): Promise<LauncherStatus> {
     return this.request("POST", "/web/start");
-  }
-
-  /** 发起 QQ 扫码绑定。 */
-  qqBind(): Promise<QqBindStatus> {
-    return this.request("POST", "/qq/bind");
-  }
-
-  /** 读取 QQ 扫码绑定进度。 */
-  qqStatus(): Promise<QqBindStatus> {
-    return this.request("GET", "/qq/status");
   }
 
   /** 本次进程内启停桌宠；不修改随 Kotana 启动偏好。 */

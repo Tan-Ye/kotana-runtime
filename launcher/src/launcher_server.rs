@@ -2,7 +2,7 @@
 //!
 //! 只监听 `127.0.0.1` 的随机端口，要求 Bearer 令牌；端口和令牌写入
 //! `<dataDir>/launcher/control.json`，供主界面的 `launcher_request` 读取。
-//! 这里同时承载设置、Runtime 生命周期和 QQ 绑定的业务逻辑。
+//! 这里同时承载设置和 Runtime 生命周期的业务逻辑。
 
 use crate::autostart;
 use crate::control::{self, ControlClient, ControlFile};
@@ -51,10 +51,6 @@ pub struct RuntimeView {
     pub model: Option<String>,
     /// 主界面是否运行中。
     pub web_running: bool,
-    /// QQ 是否已绑定。
-    pub qq_bound: bool,
-    /// QQ 连接状态。
-    pub qq_state: String,
     /// 桌宠是否运行中。
     pub pet_running: bool,
 }
@@ -181,14 +177,10 @@ impl Launcher {
             .and_then(|status| status.provider.as_ref())
             .and_then(|provider| provider.model.clone())
             .or_else(|| provider_settings.model.clone());
-        let (web_running, qq_bound, qq_state) = match &runtime_status {
-            Some(status) => (
-                status.web_running(),
-                status.qq_bound(),
-                status.qq_state().to_string(),
-            ),
-            None => (false, false, "idle".to_string()),
-        };
+        let web_running = runtime_status
+            .as_ref()
+            .map(|status| status.web_running())
+            .unwrap_or(false);
         let pet_running = runtime_status
             .as_ref()
             .map(|status| status.pet_running())
@@ -213,8 +205,6 @@ impl Launcher {
                 provider,
                 model,
                 web_running,
-                qq_bound,
-                qq_state,
                 pet_running,
             },
             settings: view,
@@ -446,16 +436,6 @@ impl Launcher {
         }
 
         let _ = command.spawn();
-    }
-
-    /// 发起 QQ 扫码绑定。
-    pub fn qq_bind(&self) -> Result<Value, String> {
-        self.run_op(|| self.require_client()?.qq_bind())
-    }
-
-    /// 读取 QQ 扫码绑定进度。
-    pub fn qq_status(&self) -> Result<Value, String> {
-        self.run_op(|| self.require_client()?.qq_bind_status())
     }
 
     /// 启动 Runtime 的实际逻辑，调用方需持有生命周期锁。
@@ -785,14 +765,6 @@ fn dispatch(request: &Request, launcher: &Launcher) -> Result<(Value, bool), Api
         ("POST", "/runtime/stop") => status_data(launcher.stop_runtime()),
         ("POST", "/runtime/restart") => status_data(launcher.restart_runtime()),
         ("POST", "/web/start") => status_data(launcher.web_start()),
-        ("POST", "/qq/bind") => launcher
-            .qq_bind()
-            .map(|value| (value, false))
-            .map_err(|error| ApiError::internal(error)),
-        ("GET", "/qq/status") => launcher
-            .qq_status()
-            .map(|value| (value, false))
-            .map_err(|error| ApiError::internal(error)),
         ("POST", "/quit") => Ok((Value::Null, true)),
         _ if is_known_path(path) => Err(ApiError::method_not_allowed()),
         _ => Err(ApiError::not_found()),
@@ -862,8 +834,6 @@ fn is_known_path(path: &str) -> bool {
             | "/runtime/stop"
             | "/runtime/restart"
             | "/web/start"
-            | "/qq/bind"
-            | "/qq/status"
             | "/collector/status"
             | "/collector/start"
             | "/collector/stop"

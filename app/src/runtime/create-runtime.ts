@@ -1602,7 +1602,7 @@ function assembleCompanionSystem(input: {
                   `受控 T1/T2 桌面操作提案（已开启，仅限已许可窗口：${activeGuiGrants.map((g) => g.label).join("、")}；全部操作必须先经人工审批，绝不自动执行）`,
                 ]
               : []),
-            "通过已扫码绑定的 QQ 官方机器人（QQBot）私聊通道（主界面设置中心或 /qq 绑定，绑定的是机器人及允许私聊的白名单，而非接管个人 QQ 号）及 /relations 与已登记联系人以自身 AI 身份交流",
+            "已移除官方 QQ 机器人通道；可通过 /relations 管理多维人际关系档案，普通桌面软件观察与受控操作请使用 /desktop 与 /gui",
           ],
           missingCapabilities: [
             ...(searchReady
@@ -1876,7 +1876,7 @@ function assembleOperationsServices(input: {
     now,
   } = input;
 
-  // 首次使用引导只保存「跳过/关闭」偏好；Provider、QQ 与第一句都由真实状态判断。
+  // 首次使用引导只保存「跳过/关闭」偏好；Provider 与第一句都由真实状态判断。
   // agent 步骤不在 Runtime 首屏扫描：由主界面复用 Agents 页的扫描结果。
   const onboardingService =
     options.onboardingService ??
@@ -1888,10 +1888,6 @@ function assembleOperationsServices(input: {
       providerConfigured: () =>
         providerConfig.provider === "fake" ||
         Boolean(providerConfig.apiKey?.trim()),
-      qqBound: () =>
-        existsSync(
-          path.join(config.dataDir, "channels", "qq", "credentials.json"),
-        ),
       firstChatDone: async () => {
         const hasBothRoles = (session: {
           readonly messages: readonly { readonly role: string }[];

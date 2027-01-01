@@ -261,8 +261,6 @@ const LAUNCHER_ENDPOINTS: &[(&str, &str)] = &[
     ("POST", "/runtime/stop"),
     ("POST", "/runtime/restart"),
     ("POST", "/web/start"),
-    ("POST", "/qq/bind"),
-    ("GET", "/qq/status"),
     ("POST", "/pet"),
     ("GET", "/collector/status"),
     ("POST", "/collector/start"),

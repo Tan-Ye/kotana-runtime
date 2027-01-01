@@ -3,18 +3,18 @@
  *
  * 这里只描述「引导走到哪一步」，不承载业务事实：每一步是否真正完成，
  * 由 OnboardingService 在读取时用真实检测校正（Provider 是否可用、
- * agent 是否安装、QQ 是否绑定、是否已经成功聊过一句）。
+ * agent 是否安装、是否已经成功聊过一句）。
  *
  * 该状态只用于引导，不参与任务执行、权限判断或会话选择。
  */
 
-/** 引导步骤。`agent` 与 `qq` 是可选步骤，允许跳过。 */
-export type OnboardingStepKey = "provider" | "agent" | "qq" | "firstChat";
+/** 引导步骤。`agent` 是可选步骤，允许跳过。 */
+export type OnboardingStepKey = "provider" | "agent" | "firstChat";
 
 /** 单个步骤的状态。`done` 只来自真实检测，不会因为用户点过按钮就写入。 */
 export type OnboardingStepStatus = "pending" | "done" | "skipped";
 
-/** 四个步骤的状态表。 */
+/** 三个步骤的状态表。 */
 export type OnboardingSteps = Record<OnboardingStepKey, OnboardingStepStatus>;
 
 /** 各步骤的真实检测结果。 */
@@ -23,8 +23,6 @@ export interface OnboardingDetected {
   readonly provider: boolean;
   /** 是否已安装可真实调用的 agent。 */
   readonly agent: boolean;
-  /** QQ 是否已完成绑定。 */
-  readonly qq: boolean;
   /** 是否已经成功完成过一轮聊天。 */
   readonly firstChat: boolean;
 }
@@ -55,14 +53,12 @@ export interface OnboardingStatusView {
 export const ONBOARDING_STEP_KEYS: readonly OnboardingStepKey[] = [
   "provider",
   "agent",
-  "qq",
   "firstChat",
 ];
 
 /** 允许用户手动跳过或恢复的步骤；其余步骤只由真实检测决定。 */
 export const ONBOARDING_OPTIONAL_STEPS: readonly OnboardingStepKey[] = [
   "agent",
-  "qq",
 ];
 
 /** 空步骤表。 */
@@ -70,7 +66,6 @@ export function emptyOnboardingSteps(): OnboardingSteps {
   return {
     provider: "pending",
     agent: "pending",
-    qq: "pending",
     firstChat: "pending",
   };
 }
@@ -127,7 +122,6 @@ export function isOnboardingStepKey(
   return (
     value === "provider" ||
     value === "agent" ||
-    value === "qq" ||
     value === "firstChat"
   );
 }

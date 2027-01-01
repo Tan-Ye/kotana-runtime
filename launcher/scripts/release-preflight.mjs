@@ -35,7 +35,6 @@ const REQUIRED_SOURCE_ENTRIES = Object.freeze([
   "tools/web-explorer/src/index.ts",
   "tools/desktop-observer/src/index.ts",
   "tools/desktop-operator/src/index.ts",
-  "surfaces/qq-channel/package.json",
 ]);
 
 /** 校验 semver 版本字符串格式。 */

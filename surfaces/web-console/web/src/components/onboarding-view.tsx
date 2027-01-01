@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Check, Loader2, QrCode, RefreshCw } from "lucide-react";
+import { ArrowRight, Check, Loader2, RefreshCw } from "lucide-react";
 import {
   createLauncherTransport,
   type AgentsStatusView,
   type LauncherStatus,
-  type QqBindStatus,
 } from "@/lib/launcher-transport";
 import {
   EMPTY_FORM,
@@ -52,12 +51,6 @@ const STEP_META: readonly {
     optional: true,
   },
   {
-    key: "qq",
-    title: "绑定 QQ",
-    summary: "扫码后，你可通过 QQ 私聊与 Kotana 对话，也可登记允许交流的联系人；可以稍后再绑。",
-    optional: true,
-  },
-  {
     key: "firstChat",
     title: "试第一句",
     summary: "发一句话，成功就说明整条链路已经通了。",
@@ -68,7 +61,7 @@ const STEP_META: readonly {
 /**
  * 首次使用引导。
  *
- * 只负责把「连接模型服务 → 安装执行者 → 绑 QQ → 试第一句」串成一条路径：
+ * 只负责把「连接模型服务 → 安装执行者 → 试第一句」串成一条路径：
  * - 每一步状态来自真实检测，不因为点过按钮就显示完成；
  * - 执行者步骤跳转执行者页，复用已有的安装与二次确认；
  * - 可随时跳过或稍后再说，跳过后仍能从设置 / 执行者页重新进入。
@@ -94,7 +87,7 @@ export function OnboardingView({
   onRefreshOnboarding: () => Promise<unknown>;
   onDismiss: () => Promise<void> | void;
   onSkipStep: (
-    step: "agent" | "qq",
+    step: "agent",
     status: "pending" | "skipped",
   ) => Promise<unknown>;
   onOpenAgents: (agentId?: string) => void;
@@ -112,7 +105,6 @@ export function OnboardingView({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [qq, setQq] = useState<QqBindStatus>({ state: "idle" });
   const [agents, setAgents] = useState<AgentsStatusView | null>(null);
   const [agentsBusy, setAgentsBusy] = useState(false);
   const agentsRequested = useRef(false);
@@ -123,7 +115,7 @@ export function OnboardingView({
   const [lastResult, setLastResult] = useState<SendMessageResult | null>(null);
   const [sendError, setSendError] = useState<ActionableError | null>(null);
 
-  // 首次读取启动器状态与 QQ 绑定状态；表单跟随已保存设置。
+  // 首次读取启动器状态；表单跟随已保存设置。
   useEffect(() => {
     let activeFlag = true;
 
@@ -160,43 +152,6 @@ export function OnboardingView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, onboarding]);
 
-  // QQ 扫码轮询：带防重入锁与卸载守卫。
-  useEffect(() => {
-    if (qq.state !== "waiting" && qq.state !== "qr") return;
-
-    let activeFlag = true;
-    let inFlight = false;
-
-    const timer = window.setInterval(() => {
-      if (inFlight) return;
-      inFlight = true;
-
-      launcher
-        .qqStatus()
-        .then((next) => {
-          if (!activeFlag) return;
-          setQq(next);
-          if (next.state === "connected") {
-            setNotice("QQ 已绑定。");
-            void onRefreshOnboarding();
-          }
-          if (next.state === "failed") setError(next.error);
-        })
-        .catch(() => {
-          // 单次轮询失败不打断，下一次继续。
-        })
-        .finally(() => {
-          inFlight = false;
-        });
-    }, 1_500);
-
-    return () => {
-      activeFlag = false;
-      window.clearInterval(timer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qq.state]);
-
   function applyStatus(
     next: LauncherStatus,
     options: { readonly forceForm?: boolean } = {},
@@ -231,9 +186,8 @@ export function OnboardingView({
           agents?.items.some(
             (card) => !card.builtin && card.status === "available",
           ) ?? false,
-        qq: Boolean(status?.runtime.qqBound),
       }),
-    [onboarding, status, provider, agents],
+    [onboarding, provider, agents],
   );
 
   const step = active ?? firstPendingKey(onboarding, effective);
@@ -279,20 +233,6 @@ export function OnboardingView({
       applyStatus(next);
       setNotice("Kotana 主程序已重启，模型服务已生效。");
       await onRefreshOnboarding();
-    } catch (cause) {
-      setError(describeError(cause));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function bindQq(): Promise<void> {
-    setBusy("QQ 扫码绑定");
-    setError(null);
-    setNotice(null);
-
-    try {
-      setQq(await launcher.qqBind());
     } catch (cause) {
       setError(describeError(cause));
     } finally {
@@ -432,23 +372,6 @@ export function OnboardingView({
                   void onSkipStep(
                     "agent",
                     onboarding?.steps.agent === "skipped" ? "pending" : "skipped",
-                  )
-                }
-                onNext={() => setActive("qq")}
-              />
-            ) : null}
-
-            {step === "qq" ? (
-              <QqStep
-                qq={qq}
-                bound={effective.qq === "done"}
-                skipped={onboarding?.steps.qq === "skipped"}
-                busy={busy !== null}
-                onBind={() => void bindQq()}
-                onSkip={() =>
-                  void onSkipStep(
-                    "qq",
-                    onboarding?.steps.qq === "skipped" ? "pending" : "skipped",
                   )
                 }
                 onNext={() => setActive("firstChat")}
@@ -801,83 +724,6 @@ function AgentStep({
   );
 }
 
-/** QQ 步骤：复用启动器的扫码绑定能力。 */
-function QqStep({
-  qq,
-  bound,
-  skipped,
-  busy,
-  onBind,
-  onSkip,
-  onNext,
-}: {
-  qq: QqBindStatus;
-  bound: boolean;
-  skipped: boolean;
-  busy: boolean;
-  onBind: () => void;
-  onSkip: () => void;
-  onNext: () => void;
-}) {
-  return (
-    <div className="flex flex-col gap-3">
-      <p className="text-[12px] leading-6 text-desk-muted">
-        扫码绑定后，你可以通过 QQ 私聊与 Kotana 对话，也可在人际关系中登记允许交流的联系人。也可以稍后在设置中心绑定。
-      </p>
-
-      {bound ? (
-        <p className="rounded-xl border border-desk-teal/30 bg-desk-teal-soft px-3.5 py-2.5 text-[12px] leading-5 text-desk-teal">
-          QQ 已绑定。
-        </p>
-      ) : (
-        <div className="flex flex-wrap items-start gap-4">
-          <div className="flex min-w-0 flex-1 flex-col gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onBind}
-              className="inline-flex h-8 w-fit items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
-            >
-              <QrCode className="size-3.5" aria-hidden="true" />
-              开始扫码绑定
-            </button>
-            <p className="text-[11.5px] leading-5 text-desk-muted">
-              {qqStateText(qq)}
-            </p>
-          </div>
-          {qq.state === "qr" ? (
-            <div className="size-[168px] shrink-0 rounded-xl border border-desk-line bg-white p-2">
-              <img
-                src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qq.qrSvg)}`}
-                alt="QQ 绑定二维码"
-                className="size-full object-contain"
-              />
-            </div>
-          ) : null}
-        </div>
-      )}
-
-      <div className="flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          onClick={onNext}
-          className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal"
-        >
-          下一步
-          <ArrowRight className="size-3.5" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          onClick={onSkip}
-          className="rounded-lg px-2 py-1 text-[12px] text-desk-muted transition-colors hover:text-desk-ink"
-        >
-          {skipped ? "恢复此步" : "跳过此步"}
-        </button>
-      </div>
-    </div>
-  );
-}
-
 /** 第一句：直接把真实发送结果、产物、耗时与记忆提示展示出来。 */
 function FirstChatStep({
   done,
@@ -1072,20 +918,17 @@ function resolveSteps(
   detected: {
     provider: boolean;
     agent: boolean;
-    qq: boolean;
   },
 ): Record<OnboardingStepKey, OnboardingStepStatus> {
   const base = onboarding?.steps ?? {
     provider: "pending",
     agent: "pending",
-    qq: "pending",
     firstChat: "pending",
   };
 
   return {
     provider: detected.provider ? "done" : base.provider,
     agent: detected.agent ? "done" : base.agent,
-    qq: detected.qq ? "done" : base.qq,
     firstChat: onboarding?.detected.firstChat ? "done" : base.firstChat,
   };
 }
@@ -1099,7 +942,7 @@ function firstPendingKey(
 
   if (!steps) return "provider";
 
-  for (const key of ["provider", "agent", "qq", "firstChat"] as const) {
+  for (const key of ["provider", "agent", "firstChat"] as const) {
     if (steps[key] !== "done" && steps[key] !== "skipped") {
       return key;
     }
@@ -1121,22 +964,6 @@ function agentStatusLabel(
       return "可用";
     case "error":
       return "异常";
-  }
-}
-
-/** QQ 阶段的可读说明。 */
-function qqStateText(qq: QqBindStatus): string {
-  switch (qq.state) {
-    case "idle":
-      return "尚未开始扫码。";
-    case "waiting":
-      return "等待 QQ 客户端返回二维码…";
-    case "qr":
-      return "请使用手机 QQ 扫描右侧二维码。";
-    case "connected":
-      return "扫码成功，QQ 已绑定。";
-    case "failed":
-      return `绑定失败：${qq.error}`;
   }
 }
 

@@ -17,7 +17,6 @@ packages:
   - tools/software-scanner
   - tools/task-analyzer
   - tools/web-explorer
-  - surfaces/qq-channel
   - surfaces/web-console
   - surfaces/kotana-pet
 

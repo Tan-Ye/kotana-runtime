@@ -4,7 +4,6 @@ import {
   Loader2,
   Play,
   Power,
-  QrCode,
   RefreshCw,
   Save,
   Square,
@@ -14,7 +13,6 @@ import { hasTauriIpc } from "@/lib/ipc";
 import {
   createLauncherTransport,
   type LauncherStatus,
-  type QqBindStatus,
 } from "@/lib/launcher-transport";
 import { PageHeader } from "@/components/page-header";
 import { NoticeBanner, StateView, StatusChip } from "@/components/desk-ui";
@@ -49,7 +47,7 @@ export const EMPTY_FORM: SettingsForm = {
 /**
  * 设置中心。
  *
- * 通过启动器控制面保存模型服务与 API Key、启停 Kotana 主程序和绑定 QQ；
+ * 通过启动器控制面保存模型服务与 API Key、启停 Kotana 主程序；
  * 执行者管理已提升为一级页面，这里只保留指向它的入口。
  */
 export function SettingsView({
@@ -76,7 +74,6 @@ export function SettingsView({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [qq, setQq] = useState<QqBindStatus>({ state: "idle" });
   const runtimeRunning = status?.runtime.running ?? false;
 
   /** 读取状态并按需同步表单；用户有未保存编辑时不覆盖表单输入。 */
@@ -131,45 +128,6 @@ export function SettingsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // QQ 扫码轮询：带防重入锁与卸载守卫，避免慢请求并发叠加。
-  useEffect(() => {
-    if (qq.state !== "waiting" && qq.state !== "qr") return;
-
-    let active = true;
-    let inFlight = false;
-
-    const timer = window.setInterval(() => {
-      if (inFlight) return;
-      inFlight = true;
-
-      launcher
-        .qqStatus()
-        .then((next) => {
-          if (!active) return;
-          setQq(next);
-          if (next.state === "connected") {
-            setNotice("QQ 已绑定。");
-            void refresh();
-          }
-          if (next.state === "failed") {
-            setError(next.error);
-          }
-        })
-        .catch(() => {
-          // 单次轮询失败不打断，下一次继续。
-        })
-        .finally(() => {
-          inFlight = false;
-        });
-    }, 1_500);
-
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qq.state]);
-
   /** 串行执行一个启动器操作。 */
   async function run(
     label: string,
@@ -211,20 +169,6 @@ export function SettingsView({
     }
   }
 
-  async function bindQq(): Promise<void> {
-    setBusy("QQ 扫码绑定");
-    setError(null);
-    setNotice(null);
-
-    try {
-      setQq(await launcher.qqBind());
-    } catch (cause) {
-      setError(describeError(cause));
-    } finally {
-      setBusy(null);
-    }
-  }
-
   /** 本次进程内启停桌宠；不修改随 Kotana 启动偏好。 */
   async function togglePet(enabled: boolean): Promise<void> {
     setBusy(enabled ? "启动桌宠" : "停止桌宠");
@@ -237,7 +181,7 @@ export function SettingsView({
       setNotice(
         enabled
           ? "桌宠已启动，仅本次运行生效。"
-          : "桌宠已停止，仅本次运行生效；任务、QQ 与主程序不受影响，下次启动按「随 Kotana 启动」决定。",
+          : "桌宠已停止，仅本次运行生效；任务与主程序不受影响，下次启动按「随 Kotana 启动」决定。",
       );
     } catch (cause) {
       setError(describeError(cause));
@@ -311,7 +255,7 @@ export function SettingsView({
       <PageHeader
         group="系统"
         title="设置中心"
-        summary="模型服务、主程序启停、QQ 与桌宠都在这里；保存后启动器会自动重启主程序，让配置生效。"
+        summary="模型服务、主程序启停与桌宠都在这里；保存后启动器会自动重启主程序，让配置生效。"
         status={
           status ? (
             <>
@@ -322,9 +266,6 @@ export function SettingsView({
                 {hasApiKey
                   ? `${status.settings.provider} · ${status.settings.model || "未配置模型"}`
                   : "模型服务未配置"}
-              </StatusChip>
-              <StatusChip tone={status.runtime.qqBound ? "ok" : "neutral"}>
-                QQ {status.runtime.qqBound ? "已绑定" : "未绑定"}
               </StatusChip>
               <StatusChip tone={status.runtime.petRunning ? "ok" : "neutral"}>
                 桌宠 {status.runtime.petRunning ? "运行中" : "已停止"}
@@ -424,12 +365,6 @@ export function SettingsView({
             onRequestQuit={() => setConfirmQuitOpen(true)}
             onCancelQuit={() => setConfirmQuitOpen(false)}
             onConfirmQuit={() => void confirmQuit()}
-          />
-          <QqCard
-            qq={qq}
-            bound={status.runtime.qqBound}
-            busy={busy !== null}
-            onBind={() => void bindQq()}
           />
           <PetCard
             autostart={status.settings.petEnabled}
@@ -557,12 +492,6 @@ function StatusCard({
     {
       label: "主界面",
       value: status.runtime.webRunning ? "运行中" : "已停止",
-    },
-    {
-      label: "QQ",
-      value: status.runtime.qqBound
-        ? "已绑定"
-        : `未绑定${status.runtime.qqState === "idle" ? "" : `（${status.runtime.qqState}）`}`,
     },
     {
       label: "桌宠",
@@ -1346,78 +1275,6 @@ function PetAppearancePanel({
       {hint ? <p className="text-[11.5px] text-desk-teal">{hint}</p> : null}
     </div>
   );
-}
-
-/** QQ 扫码绑定。 */
-function QqCard({
-  qq,
-  bound,
-  busy,
-  onBind,
-}: {
-  qq: QqBindStatus;
-  bound: boolean;
-  busy: boolean;
-  onBind: () => void;
-}) {
-  return (
-    <section
-      className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
-      style={{ boxShadow: "var(--k-shadow-sm)" }}
-    >
-      <header className="flex items-center gap-2 border-b border-desk-line bg-desk-surface-2 px-4 py-3">
-        <h2 className="text-[13px] font-semibold text-desk-ink">QQ 通道</h2>
-        <span className="ml-auto text-[11.5px] text-desk-muted">
-          {bound ? "已绑定" : "未绑定"}
-        </span>
-      </header>
-
-      <div className="flex flex-wrap items-start gap-4 px-4 py-3.5">
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <p className="text-[12px] leading-5 text-desk-muted">
-            扫码绑定后，你可以通过 QQ 私聊与 Kotana 对话，也可在人际关系中登记允许交流的联系人。二维码只在本机主界面显示。
-          </p>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onBind}
-            className="inline-flex h-8 w-fit items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
-          >
-            <QrCode className="size-3.5" aria-hidden="true" />
-            开始扫码绑定
-          </button>
-          <p className="text-[11.5px] leading-5 text-desk-muted">{qqStateText(qq)}</p>
-        </div>
-
-        {qq.state === "qr" ? (
-          <div className="size-[168px] shrink-0 rounded-xl border border-desk-line bg-white p-2">
-            {/* 通过 <img> data URL 隔离渲染 SVG，杜绝高权限 WebView 内执行任意脚本；白底保证深色主题下可扫码。 */}
-            <img
-              src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qq.qrSvg)}`}
-              alt="QQ 绑定二维码"
-              className="size-full object-contain"
-            />
-          </div>
-        ) : null}
-      </div>
-    </section>
-  );
-}
-
-/** QQ 阶段的可读说明。 */
-function qqStateText(qq: QqBindStatus): string {
-  switch (qq.state) {
-    case "idle":
-      return "尚未开始扫码。";
-    case "waiting":
-      return "等待 QQ 客户端返回二维码…";
-    case "qr":
-      return "请使用手机 QQ 扫描右侧二维码。";
-    case "connected":
-      return "扫码成功，QQ 已绑定。";
-    case "failed":
-      return `绑定失败：${qq.error}`;
-  }
 }
 
 /** 把异常转成可以展示的一句话。 */

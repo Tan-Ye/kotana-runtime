@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+﻿import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,7 +31,7 @@ function createStatus(): ControlStatusPayload {
     pid: process.pid,
     startedAt: "2026-12-02T00:00:00.000Z",
     provider: { name: "fake", model: "test-model" },
-    qq: { bound: false, state: "idle" },
+
     web: { running: false, exePath: "C:/Kotana/kotana-web-console.exe" },
     pet: { enabled: true, running: true, port: 1 },
   };
@@ -81,9 +81,9 @@ describe("本机控制接口", () => {
         running: false,
         exePath: "C:/Kotana/kotana-web-console.exe",
       }),
-      qqStatus: async () => ({ bound: false, state: "idle" }),
-      startQqBind: async () => ({ state: "waiting" }),
-      qqBindStatus: async () => ({ state: "qr", qrSvg: "<svg />" }),
+
+
+
       petStatus: async () => ({ enabled: true, running: true, port: 1 }),
       petStart: async () => ({ enabled: true, running: true, port: 1 }),
       petStop: async () => ({ enabled: true, running: false }),
@@ -134,21 +134,6 @@ describe("本机控制接口", () => {
         data: { running: true, pid: process.pid },
       });
 
-      const bindStart = await fetch(`${base}/qq/bind`, {
-        method: "POST",
-        headers,
-      });
-      expect(bindStart.status).toBe(202);
-      expect(await bindStart.json()).toMatchObject({
-        ok: true,
-        data: { state: "waiting" },
-      });
-
-      const bindStatus = await fetch(`${base}/qq/bind`, { headers });
-      expect(await bindStatus.json()).toMatchObject({
-        ok: true,
-        data: { state: "qr", qrSvg: "<svg />" },
-      });
 
       const webStart = await fetch(`${base}/web/start`, {
         method: "POST",
@@ -219,9 +204,9 @@ describe("本机控制接口", () => {
       status: async () => createStatus(),
       webStart: async () => createStatus().web,
       webStop: async () => createStatus().web,
-      qqStatus: async () => createStatus().qq,
-      startQqBind: async () => ({ state: "idle" }),
-      qqBindStatus: async () => ({ state: "idle" }),
+
+
+
       petStatus: async () => createStatus().pet,
       petStart: async () => createStatus().pet,
       petStop: async () => ({ enabled: true, running: false }),
@@ -274,9 +259,9 @@ describe("本机控制接口", () => {
       status: async () => createStatus(),
       webStart: async () => createStatus().web,
       webStop: async () => createStatus().web,
-      qqStatus: async () => createStatus().qq,
-      startQqBind: async () => ({ state: "idle" }),
-      qqBindStatus: async () => ({ state: "idle" }),
+
+
+
       petStatus: async () => createStatus().pet,
       petStart: async () => createStatus().pet,
       petStop: async () => ({ enabled: true, running: false }),
@@ -345,9 +330,9 @@ describe("本机控制接口", () => {
         status: async () => createStatus(),
         webStart: async () => createStatus().web,
         webStop: async () => createStatus().web,
-        qqStatus: async () => createStatus().qq,
-        startQqBind: async () => ({ state: "idle" }),
-        qqBindStatus: async () => ({ state: "idle" }),
+  
+  
+  
         petStatus: async () => createStatus().pet,
         petStart: async () => createStatus().pet,
         petStop: async () => ({ enabled: true, running: false }),

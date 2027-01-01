@@ -24,7 +24,7 @@ type Detector = boolean | (() => boolean | Promise<boolean>);
 /** 构造服务；默认所有检测都不通过。 */
 function makeService(
   store: OnboardingStateStore,
-  detected: Partial<Record<"provider" | "agent" | "qq" | "firstChat", Detector>> = {},
+  detected: Partial<Record<"provider" | "agent" | "firstChat", Detector>> = {},
 ): OnboardingService {
   const detector = (value: Detector | undefined) => (): boolean | Promise<boolean> =>
     typeof value === "function" ? value() : (value ?? false);
@@ -33,14 +33,13 @@ function makeService(
     store,
     providerConfigured: detector(detected.provider),
     agentAvailable: detector(detected.agent),
-    qqBound: detector(detected.qq),
     firstChatDone: detector(detected.firstChat),
     now: () => NOW,
   });
 }
 
 describe("OnboardingService", () => {
-  it("全新状态是未开始、四步待完成", async () => {
+  it("全新状态是未开始、三步待完成", async () => {
     const store = new MemoryOnboardingStore();
     const status = await makeService(store).getStatus();
 
@@ -49,7 +48,6 @@ describe("OnboardingService", () => {
     expect(status.steps).toEqual({
       provider: "pending",
       agent: "pending",
-      qq: "pending",
       firstChat: "pending",
     });
     expect(store.document).toBeNull();
@@ -75,7 +73,6 @@ describe("OnboardingService", () => {
       steps: {
         provider: "pending",
         agent: "skipped",
-        qq: "skipped",
         firstChat: "pending",
       },
       dismissed: false,
@@ -85,8 +82,31 @@ describe("OnboardingService", () => {
     const status = await makeService(store, { agent: true }).getStatus();
 
     expect(status.steps.agent).toBe("done");
-    expect(status.steps.qq).toBe("skipped");
     expect(status.detected.agent).toBe(true);
+  });
+
+  it("兼容读取包含旧 qq 字段的 onboarding.json 并忽略该步骤", async () => {
+    const store = new MemoryOnboardingStore();
+    store.document = {
+      schemaVersion: 1,
+      steps: {
+        provider: "pending",
+        agent: "skipped",
+        qq: "skipped",
+        firstChat: "pending",
+      },
+      dismissed: false,
+      updatedAt: NOW,
+    } as OnboardingStateDocument;
+
+    const status = await makeService(store, { provider: true }).getStatus();
+
+    expect(status.steps).toEqual({
+      provider: "done",
+      agent: "skipped",
+      firstChat: "pending",
+    });
+    expect("qq" in status.steps).toBe(false);
   });
 
   it("只允许手动跳过可选步骤，不能伪造完成", async () => {
@@ -115,10 +135,10 @@ describe("OnboardingService", () => {
     expect(dismissed.dismissed).toBe(true);
     expect(store.document?.dismissed).toBe(true);
 
-    await service.markStep("qq", "skipped");
+    await service.markStep("agent", "skipped");
     const reset = await service.reset();
     expect(reset.dismissed).toBe(false);
-    expect(reset.steps.qq).toBe("pending");
+    expect(reset.steps.agent).toBe("pending");
     expect(store.document?.dismissed).toBe(false);
   });
 

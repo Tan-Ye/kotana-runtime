@@ -71,7 +71,6 @@ async function writeValidFixture(root, version = "0.1.0") {
   await writeText(root, "tools/web-explorer/src/index.ts", "// entry\n");
   await writeText(root, "tools/desktop-observer/src/index.ts", "// entry\n");
   await writeText(root, "tools/desktop-operator/src/index.ts", "// entry\n");
-  await writeText(root, "surfaces/qq-channel/package.json", '{"name":"qq-channel"}\n');
 }
 
 test("完整一致的最小仓库夹具通过硬校验，并准确报告产物 missing / ready", async () => {

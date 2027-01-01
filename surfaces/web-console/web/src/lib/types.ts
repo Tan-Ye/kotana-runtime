@@ -774,20 +774,19 @@ export interface CapabilitiesView {
   };
 }
 
-/** 首次使用引导的步骤；agent 与 qq 可跳过。 */
-export type OnboardingStepKey = "provider" | "agent" | "qq" | "firstChat";
+/** 首次使用引导的步骤；agent 可跳过。 */
+export type OnboardingStepKey = "provider" | "agent" | "firstChat";
 
 /** 单个引导步骤状态；done 只来自真实检测。 */
 export type OnboardingStepStatus = "pending" | "done" | "skipped";
 
-/** 四个步骤的状态表。 */
+/** 三个步骤的状态表。 */
 export type OnboardingSteps = Record<OnboardingStepKey, OnboardingStepStatus>;
 
 /** 各步骤的真实检测结果。 */
 export interface OnboardingDetected {
   readonly provider: boolean;
   readonly agent: boolean;
-  readonly qq: boolean;
   readonly firstChat: boolean;
 }
 

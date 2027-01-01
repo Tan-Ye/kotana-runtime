@@ -687,7 +687,7 @@ describe("handleMessage", () => {
   it("控制类命令提示回 CLI 执行，不走模型", async () => {
     const { runtime, events } = createFakeRuntime();
 
-    for (const line of ["/qq bind", "/web start", "/exit", "/agents test dsh"]) {
+    for (const line of ["/web start", "/exit", "/agents test dsh"]) {
       const result = await run(line, runtime);
       expect(result.output).toContain("CLI");
     }

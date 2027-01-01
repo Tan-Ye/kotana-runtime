@@ -37,28 +37,6 @@ export interface PetControlStatus {
   readonly port?: number;
 }
 
-/** 控制接口里 QQ 的状态快照。 */
-export interface QqControlStatus {
-  /** 是否已绑定。 */
-  readonly bound: boolean;
-  /** 连接状态。 */
-  readonly state: string;
-  /** 绑定后的 appId。 */
-  readonly appId?: string;
-  /** 绑定人 openid（脱敏前由调用方决定是否返回）。 */
-  readonly allowOpenid?: string;
-  /** 最近一次错误。 */
-  readonly lastError?: string;
-}
-
-/** QQ 扫码绑定的阶段。 */
-export type QqBindStatus =
-  | { readonly state: "idle" }
-  | { readonly state: "waiting" }
-  | { readonly state: "qr"; readonly qrSvg: string }
-  | { readonly state: "connected"; readonly appId?: string }
-  | { readonly state: "failed"; readonly error: string };
-
 /** 控制接口里主界面的状态快照。 */
 export interface WebControlStatus {
   /** 是否运行中。 */
@@ -88,8 +66,6 @@ export interface ControlStatusPayload {
     readonly name: string;
     readonly model?: string;
   };
-  /** QQ 状态。 */
-  readonly qq: QqControlStatus;
   /** 主界面状态。 */
   readonly web: WebControlStatus;
   /** 桌宠状态。 */
@@ -104,12 +80,6 @@ export interface ControlServerHandlers {
   readonly webStart: () => Promise<WebControlStatus>;
   /** 停止主界面。 */
   readonly webStop: () => Promise<WebControlStatus>;
-  /** 读取 QQ 状态。 */
-  readonly qqStatus: () => Promise<QqControlStatus>;
-  /** 开始扫码绑定；重复调用应返回当前阶段。 */
-  readonly startQqBind: () => Promise<QqBindStatus>;
-  /** 读取扫码绑定阶段。 */
-  readonly qqBindStatus: () => Promise<QqBindStatus>;
   /** 读取桌宠状态。 */
   readonly petStatus: () => Promise<PetControlStatus>;
   /** 立即启动桌宠。 */
@@ -364,21 +334,6 @@ async function handleRequest(
 
     if (method === "GET" && path === "/status") {
       ok(response, await handlers.status());
-      return;
-    }
-
-    if (method === "GET" && path === "/qq/status") {
-      ok(response, await handlers.qqStatus());
-      return;
-    }
-
-    if (method === "POST" && path === "/qq/bind") {
-      ok(response, await runWrite(() => handlers.startQqBind()), 202);
-      return;
-    }
-
-    if (method === "GET" && path === "/qq/bind") {
-      ok(response, await handlers.qqBindStatus());
       return;
     }
 

@@ -1,17 +1,13 @@
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
-import QRCode from "qrcode";
 import { DELETE_CONFIRMATION } from "data-backup";
 import { formatSelfCheckReport } from "runtime-doctor";
-import { ChannelRouter } from "../application/channel-router.js";
 import type { DispatchActivityState } from "../application/dispatch-service.js";
-import { QqChannelProcess } from "../adapters/channels/qq-channel-process.js";
 import { WebConsoleProcess } from "../adapters/web-console/web-console-process.js";
 import { createRuntime, type RuntimeComponents } from "../runtime/create-runtime.js";
 import { createWebConsoleService } from "../runtime/web-console-service.js";
 import { attachWebConsoleEvents } from "../runtime/web-console-event-hub.js";
 import {
-  CallbackProactiveChannel,
   PetBubbleChannel,
   SystemNotificationChannel,
   WebInboxChannel,
@@ -30,7 +26,6 @@ import { loadPetAutostart, loadPetStrictExit } from "../runtime/settings.js";
 import { CLI_HELP, parseCliArgs } from "./options.js";
 import { formatAgentInvoke, getErrorMessage } from "./format.js";
 import {
-  createChannelMessageHandler,
   createWebChatHandler,
   handleMessage,
 } from "./message-handler.js";
@@ -63,7 +58,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     return;
   }
   const readline = createInterface({ input, output });
-  let qq!: QqChannelProcess;
   let petRuntime!: PetRuntime;
   let webConsole!: WebConsoleProcess;
   let runtime: RuntimeComponents;
@@ -71,13 +65,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     config,
     ...(options.workDir === undefined ? {} : { stewardWorkDir: options.workDir }),
     proactiveChannels: [
-      new CallbackProactiveChannel({
-        id: "qq",
-        isAvailable: () => qq.status().state === "connected",
-        send: async (text) => {
-          await qq.sendOwner(text);
-        },
-      }),
       new PetBubbleChannel({
         isAvailable: () => petRuntime.running,
         sendBubble: (text) => {
@@ -134,15 +121,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     syncPetWorkState();
   });
   let sessionId: string | undefined;
-  qq = new QqChannelProcess({
-    dataDir: runtime.config.dataDir,
-    log: (level, message) => {
-      if (level !== "info") {
-        output.write(`QQ：${message}\n`);
-      }
-    },
-  });
-  // 主界面接口层：数据统一从当前 Runtime 组件取；对话发送复用与 QQ 相同的消息处理。
+  // 主界面接口层：数据统一从当前 Runtime 组件取；对话发送与 CLI 共用消息处理。
   // 派活结果随响应带回，主界面在对话流里展示任务卡片，并写入派活记录。
   const webMessageHandler = createWebChatHandler(runtime, {
     approvals: runtime.approvalService,
@@ -164,7 +143,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     },
   });
   const detachWebEvents = attachWebConsoleEvents(runtime, webConsole);
-  // 单实例：第二个 Kotana（哪怕来自另一个终端）直接退出，避免重复连接 QQ。
+  // 单实例：第二个 Kotana（哪怕来自另一个终端）直接退出，避免并发写同一数据目录。
   // 放在外部进程启动之前获取，前面的组装失败不会留下锁文件。
   const instanceLock = await acquireInstanceLock({ dataDir: config.dataDir });
   // 初始化个体核心并开始活跃时间计时（异常时释放单实例锁）。
@@ -213,26 +192,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       probe: () => ({ availability: "online" }),
       deliverText: (text) => {
         output.write(`${text}\n`);
-      },
-    }),
-    runtime.expressionRouter.registerChannel({
-      id: "qq",
-      probe: () => {
-        const s = qq.status();
-        if (s.state === "connected") {
-          return { availability: "online" };
-        }
-        if (s.state === "failed") {
-          return {
-            availability: "degraded",
-            degraded: true,
-            ...(s.lastError ? { lastError: s.lastError } : {}),
-          };
-        }
-        return { availability: "offline", detail: s.state };
-      },
-      deliverText: async (text) => {
-        await qq.sendOwner(text);
       },
     }),
     runtime.expressionRouter.registerChannel({
@@ -301,32 +260,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       webMenuBusy = false;
       await syncWebMenu().catch(() => undefined);
     }
-  };
-
-  let qqRouter: ChannelRouter | null = null;
-  // QQ 只是另一个输入窗口：消息处理与 CLI 共用，会话由入站消息自动接入。
-  const handleQqMessage = createChannelMessageHandler(runtime, "qq");
-
-  const qqLog = (level: string, message: string) => {
-    if (level !== "info") {
-      output.write(`QQ：${message}\n`);
-    }
-  };
-
-  /** 建一个新的渠道路由；旧的先停掉，避免两个 router 同时消费入站消息。 */
-  const startQqRouter = async (): Promise<ChannelRouter> => {
-    if (qqRouter !== null) {
-      await qqRouter.stop().catch(() => undefined);
-    }
-
-    qqRouter = new ChannelRouter({
-      channel: qq,
-      handleMessage: handleQqMessage,
-      log: qqLog,
-      approvals: runtime.approvalService,
-    });
-    await qqRouter.start();
-    return qqRouter;
   };
 
   try {
@@ -399,50 +332,11 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
         output.write(`自动派活启动失败：${getErrorMessage(error)}\n`);
       });
 
-    // QQ 外接工具按需常驻：未绑定时也留着进程，供 /qq bind 使用。
-    const qqReady = await qq.ensureReady().catch((error: unknown) => {
-      output.write(`QQ：工具启动失败：${getErrorMessage(error)}\n`);
-      return null;
-    });
-
-    const syncQqAllowlist = async (): Promise<void> => {
-      const openids = await runtime.relationshipService.listAllowedQqOpenids();
-      await qq.setAllowedOpenids(openids).catch(() => undefined);
-    };
-    runtime.relationshipService.registerChannelSender("qq", async (msg) => {
-      await qq.send({
-        channel: "qq",
-        scope: "c2c",
-        targetId: msg.externalId,
-        text: msg.text,
-      });
-    });
-    runtime.relationshipService.setAllowedQqOpenidsListener((openids) => {
-      void qq.setAllowedOpenids(openids).catch(() => undefined);
-    });
-
-    if (qqReady?.bound) {
-      await runtime.relationshipService
-        .ensureOwnerProfile(
-          qqReady.allowOpenid === undefined
-            ? {}
-            : { qqOpenid: qqReady.allowOpenid },
-        )
-        .catch(() => undefined);
-      await syncQqAllowlist();
-      output.write("QQ 已绑定，正在连接（提醒和日报队列会自动推到这个私聊）……\n");
-      await startQqRouter()
-        .then(() => output.write(`QQ 通道已连接：${qq.status().state}\n`))
-        .catch((error: unknown) => {
-          output.write(`QQ：自动连接失败：${getErrorMessage(error)}\n`);
-        });
-    }
-
     if (options.sessionId) {
       // --session 是显式覆盖：会切换全局活动会话，其他入口下一条消息也会跟随。
       const session = await runtime.sessionService.activate(options.sessionId);
       output.write(
-        `已切换全局活动会话：${session.id}（--session 会影响 QQ 与主界面）\n`,
+        `已切换全局活动会话：${session.id}（--session 会影响其他入口与主界面）\n`,
       );
       sessionId = session.id;
     } else {
@@ -452,7 +346,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     }
 
     while (true) {
-      // 每轮重新读取活动会话，跟随 QQ / 主界面等其他入口的切换。
+      // 每轮重新读取活动会话，跟随主界面等其他入口的切换。
       sessionId = (await runtime.sessionService.getActive()).id;
       let line: string;
 
@@ -481,16 +375,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
       if (command === "/agents test" || command.startsWith("/agents test ")) {
         try {
           await handleAgentsTestCommand(command, runtime, readline);
-        } catch (error) {
-          output.write(`错误：${getErrorMessage(error)}\n`);
-        }
-
-        continue;
-      }
-
-      if (command === "/qq" || command.startsWith("/qq ")) {
-        try {
-          qqRouter = await handleQqCommand(command, qq, qqRouter, startQqRouter);
         } catch (error) {
           output.write(`错误：${getErrorMessage(error)}\n`);
         }
@@ -566,12 +450,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     detachPetExpressionSink();
     for (const detach of detachExpressionChannels) detach();
     await petRuntime.stop();
-
-    if (qqRouter !== null) {
-      await qqRouter.stop().catch(() => undefined);
-    }
-
-    await qq.dispose();
 
     // 主界面跟随 Kotana 启停：只关闭自己拉起的实例。
     await webConsole.dispose();
@@ -1045,104 +923,6 @@ async function handleWebCommand(
   }
 
   output.write("用法：/web [start|stop|status]\n");
-}
-
-/**
- * 处理 /qq 子命令。
- *
- * QQ 的连接、凭据、扫码与 outbox 都由外接工具负责；这里只做命令转发和
- * 终端二维码渲染。bind 会阻塞到扫码完成，成功后立刻建 router 接消息。
- */
-async function handleQqCommand(
-  line: string,
-  qq: QqChannelProcess,
-  currentRouter: ChannelRouter | null,
-  startRouter: () => Promise<ChannelRouter>,
-): Promise<ChannelRouter | null> {
-  const subcommand = line.slice("/qq".length).trim() || "status";
-
-  if (subcommand === "status") {
-    const status = await qq.describe();
-
-    if (!status.bound) {
-      output.write("QQ 未绑定。输入 /qq bind 扫码绑定。\n");
-      return currentRouter;
-    }
-
-    output.write(`QQ 已绑定：appId ${status.appId ?? "未知"}`);
-    output.write(
-      status.allowOpenid === undefined
-        ? "（未记录绑定人）\n"
-        : `，白名单 ${maskId(status.allowOpenid)}\n`,
-    );
-    output.write(
-      `连接状态：${status.state}${status.lastError ? `（${status.lastError}）` : ""}\n`,
-    );
-
-    return currentRouter;
-  }
-
-  if (subcommand === "bind") {
-    output.write("正在生成绑定二维码，请用手机 QQ 扫码……\n");
-
-    if (currentRouter !== null) {
-      await currentRouter.stop().catch(() => undefined);
-      currentRouter = null;
-    }
-
-    const status = await qq.bind(async (url) => {
-      output.write(`${await QRCode.toString(url, { type: "terminal", small: true })}\n`);
-    });
-    output.write("已保存 QQ 凭据，正在连接……\n");
-
-    if (status.state === "failed") {
-      throw new Error(status.lastError ?? "QQ 连接失败");
-    }
-
-    const router = await startRouter();
-    output.write(`QQ 私聊通道已连接：${qq.status().state}\n`);
-    return router;
-  }
-
-  if (subcommand === "say" || subcommand.startsWith("say ")) {
-    const text = subcommand.slice("say".length).trim();
-
-    if (!text) {
-      throw new Error("用法：/qq say <要说的话>");
-    }
-
-    await qq.sendOwner(text);
-    output.write("已主动推送一条。\n");
-
-    // 工具发完仍保持连接；补一个 router，后续入站消息和 outbox 才有人消费。
-    if (currentRouter === null) {
-      currentRouter = await startRouter();
-    }
-
-    return currentRouter;
-  }
-
-  if (subcommand === "off") {
-    if (currentRouter !== null) {
-      await currentRouter.stop().catch(() => undefined);
-    }
-
-    const deleted = await qq.off();
-    output.write(deleted ? "已解绑 QQ 并停止通道。\n" : "QQ 本来就没有绑定。\n");
-
-    return null;
-  }
-
-  throw new Error("用法：/qq [status|bind|say <文本>|off]");
-}
-
-/** 只显示 ID 的头尾，避免把完整 openid 打到屏幕和日志里。 */
-function maskId(value: string): string {
-  if (value.length <= 8) {
-    return `${value.slice(0, 2)}***`;
-  }
-
-  return `${value.slice(0, 4)}***${value.slice(-4)}`;
 }
 
 /** 判断 readline 是否因输入流结束而关闭。 */

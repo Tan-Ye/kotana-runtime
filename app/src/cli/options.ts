@@ -117,7 +117,7 @@ export const RUN_HELP = `Kotana 无头常驻模式
   kotana run --work-dir <path>
 
 说明：
-  不进入交互提示，启动控制接口与可选的 QQ、主界面和桌宠后常驻运行。
+  不进入交互提示，启动控制接口与可选的主界面和桌宠后常驻运行。
   --headless / --mode headless 会跳过桌宠；desktop 模式下桌宠启动失败或异常退出时，主程序仍会继续运行。
   控制接口信息写入数据目录下的 control.json；退出由信号或控制接口触发。
 `;
@@ -191,10 +191,6 @@ export const CLI_HELP = `Kotana 本地 CLI
   /stop                               急停：停止所有运行或排队的派活，并暂停接受新派活
   /resume                             显式恢复：重新接受新任务
   /control                            查看急停状态
-  /qq status           查看 QQ 绑定与连接状态
-  /qq bind             扫码绑定 QQ 机器人并启动私聊通道
-  /qq say <文本>        主动给绑定人推一条 QQ 消息
-  /qq off              解绑 QQ 并停止通道
   /web [start|stop|status]
                        启动、停止或查看主界面；退出 CLI 时自动关闭
   /backup [路径]       导出会话、记忆、个体档案、预算、生活空间、成长、关系、环境、多模态、审批、工单、用量与设置；凭据整体排除

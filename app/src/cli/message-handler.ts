@@ -146,8 +146,8 @@ export interface HandleMessageOptions {
   readonly onTextDelta?: (delta: string) => void;
 }
 
-/** 只保留在 CLI 执行的控制类命令；QQ 里给出提示而不是交给模型。 */
-const CLI_ONLY_COMMANDS = ["/qq", "/web", "/exit", "/quit", "/proactive"] as const;
+/** 只保留在 CLI 执行的控制类命令；外部渠道里给出提示而不是交给模型。 */
+const CLI_ONLY_COMMANDS = ["/web", "/exit", "/quit", "/proactive"] as const;
 
 /**
  * 处理一条用户输入，返回下一条输入使用的会话 ID。
@@ -3953,10 +3953,6 @@ function isCliOnlyCommand(line: string): boolean {
 function cliOnlyHint(line: string): string {
   if (line === "/exit" || line === "/quit") {
     return "退出请在 Kotana CLI 里执行 /exit。\n";
-  }
-
-  if (line === "/qq" || line.startsWith("/qq ")) {
-    return "QQ 绑定与连接状态请在 Kotana CLI 里用 /qq 管理。\n";
   }
 
   return "主界面请在 Kotana CLI 里用 /web 管理。\n";

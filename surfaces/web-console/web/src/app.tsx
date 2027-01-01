@@ -614,7 +614,7 @@ export function App({
   }
 
   async function skipOnboardingStep(
-    step: "agent" | "qq",
+    step: "agent",
     status: "pending" | "skipped",
   ): Promise<void> {
     try {

@@ -12,14 +12,14 @@ Kotana 是一个本地优先、模型解耦、持续存在、可自主生活与�
 
 ## 仓库结构
 
-> 仓库顶层已按分层蓝图归口（代码、工作区配置与构建脚本引用路径已同步适配）：`app/`（核心运行时与 CLI）、`launcher/`（Windows 启动器）、`packages/`（6 个 Workspace 领域库）、`tools/`（9 个独立工具）、`surfaces/`（`web-console`、`qq-channel`、`kotana-pet`）、`docs/`、`dist-portable/`、`.kotana-dev/`；`.git`/`.vscode`/`node_modules`/`.pnpm-store` 保持最上层不动。
+> 仓库顶层已按分层蓝图归口（代码、工作区配置与构建脚本引用路径已同步适配）：`app/`（核心运行时与 CLI）、`launcher/`（Windows 启动器）、`packages/`（6 个 Workspace 领域库）、`tools/`（11 个独立工具）、`surfaces/`（`web-console`、`kotana-pet`；官方机器人通道 `qq-channel` 已于 2027-01-01 移除）、`docs/`、`dist-portable/`、`.kotana-dev/`；`.git`/`.vscode`/`node_modules`/`.pnpm-store` 保持最上层不动。
 
 ```text
 app/                   Kotana Runtime 核心（骨架拼接、CLI 共享消息处理、SDK、主界面接口层）
 launcher/              轻量 Rust 启动器（纯 Win32 托盘、本机控制 API、便携包）
 packages/              Workspace 领域库（persistent-memory、companion-presence、usage-metering、watch-dispatch、data-backup、runtime-doctor）
 tools/                 被 Kotana 调用的独立工具（agent-scanner、behavior-collector、butler、dialog-evaluator、host-actions、retrieval-evaluator、software-scanner、task-analyzer、web-explorer）
-surfaces/              对外表达出口（web-console、qq-channel、kotana-pet）
+surfaces/              对外表达出口（web-console、kotana-pet）
 docs/                  工具 API 暴露规范
 ```
 

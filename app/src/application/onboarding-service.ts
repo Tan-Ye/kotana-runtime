@@ -20,8 +20,6 @@ export interface OnboardingServiceOptions {
   readonly providerConfigured: () => boolean | Promise<boolean>;
   /** 是否已经成功完成过一轮聊天。 */
   readonly firstChatDone: () => boolean | Promise<boolean>;
-  /** QQ 是否已绑定。 */
-  readonly qqBound: () => boolean | Promise<boolean>;
   /**
    * 是否已安装可真实调用的 agent。
    *
@@ -46,7 +44,6 @@ export class OnboardingService {
   private readonly store: OnboardingStateStore;
   private readonly providerConfigured: OnboardingServiceOptions["providerConfigured"];
   private readonly firstChatDone: OnboardingServiceOptions["firstChatDone"];
-  private readonly qqBound: OnboardingServiceOptions["qqBound"];
   private readonly agentAvailable: NonNullable<
     OnboardingServiceOptions["agentAvailable"]
   >;
@@ -56,7 +53,6 @@ export class OnboardingService {
     this.store = options.store;
     this.providerConfigured = options.providerConfigured;
     this.firstChatDone = options.firstChatDone;
-    this.qqBound = options.qqBound;
     this.agentAvailable = options.agentAvailable ?? (() => false);
     this.now = options.now ?? (() => new Date().toISOString());
   }
@@ -99,7 +95,7 @@ export class OnboardingService {
   /**
    * 手动标记可选步骤。
    *
-   * 只允许把 agent / qq 标记为 skipped 或 pending；provider 与 firstChat
+   * 只允许把 agent 标记为 skipped 或 pending；provider 与 firstChat
    * 由真实检测决定，不能手动伪造完成。
    */
   async markStep(
@@ -161,16 +157,15 @@ export class OnboardingService {
     return { document: createOnboardingState(this.now()), started: false };
   }
 
-  /** 并行读取四项真实检测；任何一项失败都按未完成处理，不阻断其它步骤。 */
+  /** 并行读取三项真实检测；任何一项失败都按未完成处理，不阻断其它步骤。 */
   private async detect(): Promise<OnboardingDetected> {
-    const [provider, agent, qq, firstChat] = await Promise.all([
+    const [provider, agent, firstChat] = await Promise.all([
       safeDetect(this.providerConfigured),
       safeDetect(this.agentAvailable),
-      safeDetect(this.qqBound),
       safeDetect(this.firstChatDone),
     ]);
 
-    return { provider, agent, qq, firstChat };
+    return { provider, agent, firstChat };
   }
 
   /** 更新时间戳并按步骤顺序整理，避免把检测结果写进文件。 */
@@ -200,12 +195,11 @@ function applyDetection(
   return normalizeSteps(next);
 }
 
-/** 只保留四个已知步骤，顺序固定。 */
+/** 只保留三个已知步骤，顺序固定（兼容忽略旧文件中的 qq 字段）。 */
 function normalizeSteps(steps: OnboardingSteps): OnboardingSteps {
   return {
     provider: steps.provider,
     agent: steps.agent,
-    qq: steps.qq,
     firstChat: steps.firstChat,
   };
 }

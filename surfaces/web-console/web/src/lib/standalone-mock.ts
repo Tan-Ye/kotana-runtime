@@ -665,13 +665,11 @@ export function createStandaloneMockResponder(
     steps: {
       provider: "done",
       agent: "done",
-      qq: "done",
       firstChat: "done",
     },
     detected: {
       provider: true,
       agent: true,
-      qq: true,
       firstChat: true,
     },
     dismissed: true,
@@ -4707,8 +4705,6 @@ export function createStandaloneMockResponder(
         provider: provider.provider,
         model: provider.model,
         webRunning: true,
-        qqBound: true,
-        qqState: "connected",
         petRunning: false,
       },
       settings: {
@@ -4757,9 +4753,6 @@ export function createStandaloneMockResponder(
         path === "/autostart")
     ) {
       return launcherStatus();
-    }
-    if (path === "/qq/status" || path === "/qq/bind") {
-      return { state: "connected", appId: "standalone-preview" };
     }
     if (path.startsWith("/collector/")) {
       if (path === "/collector/stop") collector = { ...collector, running: false };

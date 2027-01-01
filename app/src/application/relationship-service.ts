@@ -7,7 +7,7 @@
  * 3. 管理主动联系许可、停聊尊重（即时识别并全链路暂停主动推送）、免打扰与日频次上限；
  * 4. 对外发送前强制执行伦理守则（禁冒充人类、禁情感操纵、按周期披露 AI 身份）；
  * 5. 为 PromptAssembler、RuntimeService（隔离记忆/会话）、ProactiveService 与 LifeEngine 提供统一门禁；
- * 6. 维护 QQ 允许多白名单列表，变更时通知宿主同步至 `qq-channel`。
+ * 6. 维护 QQ 允许多白名单列表，变更时通知宿主同步至已接入渠道。
  */
 import type { Memory } from "persistent-memory";
 import { readExperienceMetadata } from "../domain/experience.js";

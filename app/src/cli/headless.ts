@@ -1,9 +1,6 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import QRCode from "qrcode";
-import { ChannelRouter } from "../application/channel-router.js";
 import type { DispatchActivityState } from "../application/dispatch-service.js";
-import { QqChannelProcess } from "../adapters/channels/qq-channel-process.js";
 import {
   WebConsoleProcess,
   type WebConsoleStatus,
@@ -12,7 +9,6 @@ import { createRuntime, type RuntimeComponents } from "../runtime/create-runtime
 import { createWebConsoleService } from "../runtime/web-console-service.js";
 import { attachWebConsoleEvents } from "../runtime/web-console-event-hub.js";
 import {
-  CallbackProactiveChannel,
   PetBubbleChannel,
   SystemNotificationChannel,
   WebInboxChannel,
@@ -23,8 +19,6 @@ import {
   startControlServer,
   type ControlStatusPayload,
   type PetControlStatus,
-  type QqBindStatus,
-  type QqControlStatus,
   type RunningControlServer,
   type WebControlStatus,
 } from "../runtime/control-server.js";
@@ -38,10 +32,7 @@ import {
 } from "../runtime/pet-runtime.js";
 import { loadPetAutostart, loadPetStrictExit } from "../runtime/settings.js";
 import { formatSelfCheckReport } from "runtime-doctor";
-import {
-  createChannelMessageHandler,
-  createWebChatHandler,
-} from "./message-handler.js";
+import { createWebChatHandler } from "./message-handler.js";
 import { parseCliArgs, RUN_HELP } from "./options.js";
 
 /** 无头模式日志级别。 */
@@ -72,7 +63,6 @@ export async function runHeadless(
   const config = loadRuntimeConfig({
     ...(options.mode === undefined ? {} : { mode: options.mode }),
   });
-  let qq: QqChannelProcess | undefined;
   let petRuntime: PetRuntime | undefined;
   let webConsole: WebConsoleProcess | undefined;
   let runtime: RuntimeComponents;
@@ -80,16 +70,6 @@ export async function runHeadless(
     config,
     ...(options.workDir === undefined ? {} : { stewardWorkDir: options.workDir }),
     proactiveChannels: [
-      new CallbackProactiveChannel({
-        id: "qq",
-        isAvailable: () => qq?.status().state === "connected",
-        send: async (text) => {
-          if (qq === undefined) {
-            throw new Error("QQ 通道尚未初始化");
-          }
-          await qq.sendOwner(text);
-        },
-      }),
       new PetBubbleChannel({
         isAvailable: () => petRuntime?.running ?? false,
         sendBubble: (text) => {
@@ -178,10 +158,6 @@ export async function runHeadless(
     throw error;
   }
   let control: RunningControlServer | undefined;
-  // 用持有对象保存路由，避免 TypeScript 对闭包内赋值的控制流收窄误判。
-  const qqState: { router: ChannelRouter | null } = { router: null };
-  // QQ 只是另一个输入窗口：消息处理与 CLI 共用，会话由入站消息自动接入。
-  const handleQqMessage = createChannelMessageHandler(runtime, "qq");
 
   let resolveStop: ((code: number) => void) | undefined;
   const stopPromise = new Promise<number>((resolvePromise) => {
@@ -239,58 +215,7 @@ export async function runHeadless(
     }
   };
 
-  /** 建一个新的渠道路由；旧的先停掉，避免两个 router 同时消费入站消息。 */
-  const startQqRouter = async (): Promise<ChannelRouter> => {
-    if (qq === undefined) {
-      throw new Error("QQ 工具尚未初始化");
-    }
-
-    if (qqState.router !== null) {
-      await qqState.router.stop().catch(() => undefined);
-    }
-
-    const router = new ChannelRouter({
-      channel: qq,
-      handleMessage: handleQqMessage,
-      log: (level, message) => {
-        if (level !== "info") {
-          log(level, `QQ：${message}`);
-        }
-      },
-      approvals: runtime.approvalService,
-    });
-    await router.start();
-    qqState.router = router;
-    return router;
-  };
-
   const startedAt = new Date().toISOString();
-  let bindStatus: QqBindStatus = { state: "idle" };
-  let bindInFlight = false;
-
-  /** 读取 QQ 状态；工具不可用时返回失败状态而不是抛错。 */
-  const describeQq = async (): Promise<QqControlStatus> => {
-    if (qq === undefined) {
-      return { bound: false, state: "idle" };
-    }
-
-    try {
-      const status = await qq.describe();
-      return {
-        bound: status.bound,
-        state: status.state,
-        ...(status.appId === undefined ? {} : { appId: status.appId }),
-        ...(status.allowOpenid === undefined
-          ? {}
-          : { allowOpenid: status.allowOpenid }),
-        ...(status.lastError === undefined
-          ? {}
-          : { lastError: status.lastError }),
-      };
-    } catch (error) {
-      return { bound: false, state: "failed", lastError: formatError(error) };
-    }
-  };
 
   /** 把主界面状态收敛成控制接口使用的结构。 */
   const normalizeWeb = (status: WebConsoleStatus): WebControlStatus => ({
@@ -347,97 +272,6 @@ export async function runHeadless(
     return readPetStatus();
   };
 
-  /** 启动扫码绑定；二维码以 SVG 形式交给启动器渲染。 */
-  const startQqBind = async (): Promise<QqBindStatus> => {
-    if (bindInFlight) {
-      return bindStatus;
-    }
-
-    if (qq === undefined) {
-      return { state: "failed", error: "QQ 工具尚未初始化" };
-    }
-
-    const current = await describeQq();
-    if (current.bound) {
-      bindStatus = {
-        state: "connected",
-        ...(current.appId === undefined ? {} : { appId: current.appId }),
-      };
-      return bindStatus;
-    }
-
-    bindInFlight = true;
-    bindStatus = { state: "waiting" };
-
-    void (async () => {
-      try {
-        if (qqState.router !== null) {
-          await qqState.router.stop().catch(() => undefined);
-          qqState.router = null;
-        }
-
-        const result = await qq.bind(async (url) => {
-          const qrSvg = await QRCode.toString(url, { type: "svg", margin: 1 });
-          bindStatus = { state: "qr", qrSvg };
-        });
-
-        if (result.state === "failed") {
-          throw new Error(result.lastError ?? "QQ 连接失败");
-        }
-
-        qqState.router = await startQqRouter();
-        await runtime.relationshipService
-          .ensureOwnerProfile(
-            result.allowOpenid === undefined
-              ? {}
-              : { qqOpenid: result.allowOpenid },
-          )
-          .catch(() => undefined);
-        const openids = await runtime.relationshipService.listAllowedQqOpenids();
-        await qq.setAllowedOpenids(openids).catch(() => undefined);
-        runtime.relationshipService.registerChannelSender("qq", async (msg) => {
-          if (qq === undefined) throw new Error("QQ 通道尚未初始化");
-          await qq.send({
-            channel: "qq",
-            scope: "c2c",
-            targetId: msg.externalId,
-            text: msg.text,
-          });
-        });
-        runtime.relationshipService.setAllowedQqOpenidsListener((openids) => {
-          void qq?.setAllowedOpenids(openids).catch(() => undefined);
-        });
-        bindStatus = {
-          state: "connected",
-          ...(result.appId === undefined ? {} : { appId: result.appId }),
-        };
-        log("info", "QQ 扫码绑定完成，私聊通道已连接。");
-      } catch (error) {
-        bindStatus = { state: "failed", error: formatError(error) };
-        log("warn", `QQ 扫码绑定失败：${formatError(error)}`);
-      } finally {
-        bindInFlight = false;
-      }
-    })();
-
-    return bindStatus;
-  };
-
-  /** 读取绑定阶段；空闲时顺手探测一次是否已绑定。 */
-  const readQqBindStatus = async (): Promise<QqBindStatus> => {
-    if (bindStatus.state === "idle") {
-      const current = await describeQq();
-      if (current.bound) {
-        bindStatus = {
-          state: "connected",
-          ...(current.appId === undefined ? {} : { appId: current.appId }),
-        };
-      }
-    }
-
-    return bindStatus;
-  };
-
   /** 组装 `GET /status` 的返回体。 */
   const buildStatus = async (): Promise<ControlStatusPayload> => {
     const web =
@@ -457,7 +291,6 @@ export async function runHeadless(
           ? {}
           : { model: runtime.providerConfig.model }),
       },
-      qq: await describeQq(),
       web,
       pet: readPetStatus(),
     };
@@ -486,15 +319,7 @@ export async function runHeadless(
         });
       },
     });
-    qq = new QqChannelProcess({
-      dataDir: config.dataDir,
-      log: (level, message) => {
-        if (level !== "info") {
-          log(level, `QQ：${message}`);
-        }
-      },
-    });
-    // 主界面接口层：数据统一从当前 Runtime 组件取；对话发送复用与 QQ 相同的消息处理。
+    // 主界面接口层：数据统一从当前 Runtime 组件取；对话发送与 CLI 共用消息处理。
     // 派活结果随响应带回，主界面在对话流里展示任务卡片，并写入派活记录。
     const webMessageHandler = createWebChatHandler(runtime, {
       approvals: runtime.approvalService,
@@ -521,26 +346,6 @@ export async function runHeadless(
         isAvailable: () => petRuntime?.running ?? false,
         setState: (state, label) => {
           petRuntime?.setState(state, label);
-        },
-      }),
-      runtime.expressionRouter.registerChannel({
-        id: "qq",
-        probe: () => {
-          const s = qq?.status();
-          if (!s) return { availability: "offline" };
-          if (s.state === "connected") return { availability: "online" };
-          if (s.state === "failed") {
-            return {
-              availability: "degraded",
-              degraded: true,
-              ...(s.lastError ? { lastError: s.lastError } : {}),
-            };
-          }
-          return { availability: "offline", detail: s.state };
-        },
-        deliverText: async (text) => {
-          if (qq === undefined) throw new Error("QQ 通道尚未初始化");
-          await qq.sendOwner(text);
         },
       }),
       runtime.expressionRouter.registerChannel({
@@ -609,42 +414,6 @@ export async function runHeadless(
       log("info", petPlan.reason ?? "本次不启动桌宠。");
     }
 
-    // QQ 工具按需常驻：未绑定时也留着进程，等控制接口发起绑定。
-    const qqReady = await qq.ensureReady().catch((error: unknown) => {
-      log("warn", `QQ 工具启动失败：${formatError(error)}`);
-      return null;
-    });
-
-    if (qqReady?.bound) {
-      await runtime.relationshipService
-        .ensureOwnerProfile(
-          qqReady.allowOpenid === undefined
-            ? {}
-            : { qqOpenid: qqReady.allowOpenid },
-        )
-        .catch(() => undefined);
-      const openids = await runtime.relationshipService.listAllowedQqOpenids();
-      await qq.setAllowedOpenids(openids).catch(() => undefined);
-      runtime.relationshipService.registerChannelSender("qq", async (msg) => {
-        if (qq === undefined) throw new Error("QQ 通道尚未初始化");
-        await qq.send({
-          channel: "qq",
-          scope: "c2c",
-          targetId: msg.externalId,
-          text: msg.text,
-        });
-      });
-      runtime.relationshipService.setAllowedQqOpenidsListener((openids) => {
-        void qq?.setAllowedOpenids(openids).catch(() => undefined);
-      });
-      log("info", "QQ 已绑定，正在连接（提醒和日报队列会自动推到这个私聊）……");
-      await startQqRouter()
-        .then(() => log("info", `QQ 通道已连接：${qq?.status().state ?? "unknown"}`))
-        .catch((error: unknown) => {
-          log("warn", `QQ 自动连接失败：${formatError(error)}`);
-        });
-    }
-
     if (runtime.embeddingConfigError) {
       log("warn", `语义检索未启用：${runtime.embeddingConfigError}（退回主题词排序）`);
     }
@@ -689,9 +458,6 @@ export async function runHeadless(
           await webConsole.stop();
           return normalizeWeb(await webConsole.status());
         },
-        qqStatus: describeQq,
-        startQqBind,
-        qqBindStatus: readQqBindStatus,
         petStatus: async () => readPetStatus(),
         petStart: enablePet,
         petStop: disablePet,
@@ -750,12 +516,6 @@ export async function runHeadless(
     detachPetApprovalState?.();
     detachPetMenuListener?.();
     await petRuntime?.stop().catch(() => undefined);
-
-    if (qqState.router !== null) {
-      await qqState.router.stop().catch(() => undefined);
-    }
-
-    await qq?.dispose().catch(() => undefined);
     await webConsole?.dispose().catch(() => undefined);
     // 退出前收敛所有等待中的审批，避免调用方永久挂起。
     await runtime.approvalService.dispose().catch(() => undefined);

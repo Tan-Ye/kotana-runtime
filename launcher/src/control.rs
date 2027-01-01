@@ -42,9 +42,6 @@ pub struct RuntimeStatus {
     /// Provider 信息。
     #[serde(default)]
     pub provider: Option<RuntimeProvider>,
-    /// QQ 状态。
-    #[serde(default)]
-    pub qq: Option<RuntimeQq>,
     /// 主界面状态。
     #[serde(default)]
     pub web: Option<RuntimeWeb>,
@@ -73,18 +70,6 @@ pub struct RuntimeProvider {
     pub model: Option<String>,
 }
 
-/// QQ 状态。
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeQq {
-    /// 是否已绑定。
-    #[serde(default)]
-    pub bound: bool,
-    /// 连接状态。
-    #[serde(default)]
-    pub state: String,
-}
-
 /// 主界面状态。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,19 +80,6 @@ pub struct RuntimeWeb {
 }
 
 impl RuntimeStatus {
-    /// QQ 是否已绑定。
-    pub fn qq_bound(&self) -> bool {
-        self.qq.as_ref().map(|qq| qq.bound).unwrap_or(false)
-    }
-
-    /// QQ 连接状态文本。
-    pub fn qq_state(&self) -> &str {
-        self.qq
-            .as_ref()
-            .map(|qq| qq.state.as_str())
-            .unwrap_or("idle")
-    }
-
     /// 主界面是否运行中。
     pub fn web_running(&self) -> bool {
         self.web.as_ref().map(|web| web.running).unwrap_or(false)
@@ -222,16 +194,6 @@ impl ControlClient {
     /// 启动主界面。
     pub fn web_start(&self) -> Result<(), String> {
         self.request("POST", "/web/start").map(|_| ())
-    }
-
-    /// 发起 QQ 扫码绑定。
-    pub fn qq_bind(&self) -> Result<Value, String> {
-        self.request("POST", "/qq/bind")
-    }
-
-    /// 读取 QQ 扫码绑定阶段，原样返回 Runtime 的数据。
-    pub fn qq_bind_status(&self) -> Result<Value, String> {
-        self.request("GET", "/qq/bind")
     }
 
     /// 立即启动桌宠。

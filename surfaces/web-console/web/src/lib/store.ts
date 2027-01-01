@@ -1390,7 +1390,7 @@ export class KotanaStore {
 
   /** 跳过或恢复一个可选步骤。 */
   async markOnboardingStep(
-    step: "agent" | "qq",
+    step: "agent",
     status: "pending" | "skipped",
   ): Promise<OnboardingStatusView> {
     const onboarding = await this.bridge.markOnboardingStep(step, status);

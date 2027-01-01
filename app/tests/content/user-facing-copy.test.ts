@@ -75,11 +75,6 @@ const STATIC_FILES = [
   "packages/companion-presence/src/adapters/delivery/web-inbox-channel.ts",
   "packages/runtime-doctor/src/application/self-check-service.ts",
   "packages/runtime-doctor/src/domain/diagnostics.ts",
-  "surfaces/qq-channel/src/server.js",
-  "surfaces/qq-channel/src/main.js",
-  "surfaces/qq-channel/src/index.js",
-  "surfaces/qq-channel/src/qqbot-channel.js",
-  "surfaces/qq-channel/src/outbox.js",
 ];
 
 const SCAN_DIRECTORIES = ["surfaces/web-console/web/src"];
