@@ -31,6 +31,7 @@ tools/desktop-operator/native/target/
 
 # 便携包输出
 dist-portable/
+dist-portable-*/
 # 本地设计探索产物（三方向演示与截图），不入库
 surfaces/web-console/web/design-demos/
 ui-dist/

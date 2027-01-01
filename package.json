@@ -1,6 +1,6 @@
 {
   "name": "kotana-workspace",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Kotana 主程序、持久化记忆库与行为工具的 monorepo。",
   "packageManager": "pnpm@12.21.0",

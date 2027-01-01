@@ -1,6 +1,6 @@
 {
   "name": "web-console",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Kotana 主界面：分级权限本地控制台（Tauri 壳 + React 页面）",
   "private": true,
   "type": "module",

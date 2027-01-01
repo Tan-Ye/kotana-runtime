@@ -443,7 +443,7 @@ mod tests {
         create_dir_all(root.join("app").join("dist").join("cli")).unwrap();
         write(
             root.join("app").join("package.json"),
-            r#"{"version":"0.1.0"}"#,
+            format!(r#"{{"version":"{}"}}"#, env!("CARGO_PKG_VERSION")),
         )
         .unwrap();
         write(root.join("node.exe"), b"node").unwrap();
@@ -470,7 +470,7 @@ mod tests {
         PortableManifest {
             schema_version: 1,
             product: PRODUCT.to_string(),
-            version: "0.1.0".to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
             platform: PLATFORM.to_string(),
             created_at: "2026-12-06T00:00:00Z".to_string(),
             files,
