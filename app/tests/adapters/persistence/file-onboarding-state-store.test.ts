@@ -30,7 +30,6 @@ describe("FileOnboardingStateStore", () => {
       steps: {
         provider: "done" as const,
         agent: "skipped" as const,
-        qq: "pending" as const,
         firstChat: "pending" as const,
       },
       dismissed: false,
@@ -44,6 +43,32 @@ describe("FileOnboardingStateStore", () => {
 
     const raw = await readFile(join(dataDir, "onboarding.json"), "utf8");
     expect(raw).toContain('"agent": "skipped"');
+  });
+
+  it("兼容读取磁盘上包含旧 qq 字段的 onboarding.json", async () => {
+    const dataDir = await makeDataDir();
+    const store = new FileOnboardingStateStore({ dataDir });
+    await writeFile(
+      join(dataDir, "onboarding.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        steps: {
+          provider: "done",
+          agent: "skipped",
+          qq: "skipped",
+          firstChat: "pending",
+        },
+        dismissed: false,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      }),
+      "utf8",
+    );
+
+    const loaded = await store.read();
+    expect(loaded).not.toBeNull();
+    expect(loaded?.steps.provider).toBe("done");
+    expect(loaded?.steps.agent).toBe("skipped");
+    expect(loaded?.steps.firstChat).toBe("pending");
   });
 
   it("文件不存在时返回 null", async () => {

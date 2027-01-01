@@ -788,7 +788,7 @@ function RuntimeActionsCard({
             <div className="min-w-0 flex-1">
               <p className="font-semibold text-desk-red">确认退出 Kotana？</p>
               <p className="mt-1 text-[11.5px] leading-5 text-desk-ink-2">
-                退出会停止 Kotana 主程序、QQ 通道、桌宠与当前主界面。
+                退出会停止 Kotana 主程序、桌宠与当前主界面。
               </p>
               <div className="mt-2.5 flex flex-wrap gap-2">
                 <button
@@ -913,7 +913,7 @@ function PetCard({
         <p className="text-[12px] leading-5 text-desk-ink-2">
           <b className="font-semibold text-desk-ink">定位：</b>
           桌宠是 Kotana 的桌面入口和状态指示，不是另一个助手，也不持有会话。
-          对话与任务始终在 Kotana 主程序里，主界面只是查看窗口；关闭桌宠不会中断任务、QQ 或主程序。
+          对话与任务始终在 Kotana 主程序里，主界面只是查看窗口；关闭桌宠不会中断任务或主程序。
         </p>
         <p className="text-[11.5px] leading-5 text-desk-muted">
           「本次运行」只影响当前 Kotana 进程里的这个入口；「随 Kotana 启动」决定下次启动是否自动拉起。

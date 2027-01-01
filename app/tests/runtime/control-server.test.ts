@@ -1,4 +1,4 @@
-﻿import { existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,7 +31,6 @@ function createStatus(): ControlStatusPayload {
     pid: process.pid,
     startedAt: "2026-12-02T00:00:00.000Z",
     provider: { name: "fake", model: "test-model" },
-
     web: { running: false, exePath: "C:/Kotana/kotana-web-console.exe" },
     pet: { enabled: true, running: true, port: 1 },
   };
@@ -81,10 +80,7 @@ describe("本机控制接口", () => {
         running: false,
         exePath: "C:/Kotana/kotana-web-console.exe",
       }),
-
-
-
-      petStatus: async () => ({ enabled: true, running: true, port: 1 }),
+petStatus: async () => ({ enabled: true, running: true, port: 1 }),
       petStart: async () => ({ enabled: true, running: true, port: 1 }),
       petStop: async () => ({ enabled: true, running: false }),
       collectorStatus: async () => createCollectorStatus(),
@@ -133,9 +129,7 @@ describe("本机控制接口", () => {
         ok: true,
         data: { running: true, pid: process.pid },
       });
-
-
-      const webStart = await fetch(`${base}/web/start`, {
+const webStart = await fetch(`${base}/web/start`, {
         method: "POST",
         headers,
       });
@@ -204,10 +198,7 @@ describe("本机控制接口", () => {
       status: async () => createStatus(),
       webStart: async () => createStatus().web,
       webStop: async () => createStatus().web,
-
-
-
-      petStatus: async () => createStatus().pet,
+petStatus: async () => createStatus().pet,
       petStart: async () => createStatus().pet,
       petStop: async () => ({ enabled: true, running: false }),
       collectorStatus: async () => createCollectorStatus(),
@@ -259,10 +250,7 @@ describe("本机控制接口", () => {
       status: async () => createStatus(),
       webStart: async () => createStatus().web,
       webStop: async () => createStatus().web,
-
-
-
-      petStatus: async () => createStatus().pet,
+petStatus: async () => createStatus().pet,
       petStart: async () => createStatus().pet,
       petStop: async () => ({ enabled: true, running: false }),
       collectorStatus: async () => createCollectorStatus(),
@@ -330,10 +318,7 @@ describe("本机控制接口", () => {
         status: async () => createStatus(),
         webStart: async () => createStatus().web,
         webStop: async () => createStatus().web,
-  
-  
-  
-        petStatus: async () => createStatus().pet,
+petStatus: async () => createStatus().pet,
         petStart: async () => createStatus().pet,
         petStop: async () => ({ enabled: true, running: false }),
         collectorStatus: async () => createCollectorStatus(),
