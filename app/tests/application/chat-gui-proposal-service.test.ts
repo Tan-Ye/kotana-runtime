@@ -310,6 +310,51 @@ describe("Module 5 application: ChatGuiProposalService & non-blocking queue", ()
     expect(grants[0]?.health).toBe("binding_mismatch");
   });
 
+  it("does not trip circuit_open on repeated WINDOW_NOT_FOREGROUND reverify blocks", async () => {
+    const h = await createHarness();
+    await h.operatorService.updateSettings({
+      enabled: true,
+      allowChatProposals: true,
+      maxConsecutiveFailures: 3,
+      maxActionsPerMinute: 10,
+    });
+
+    (h.port.preflight as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makePreflight({
+        operable: false,
+        isForeground: false,
+        occluded: true,
+        blockers: ["WINDOW_NOT_FOREGROUND", "TARGET_OCCLUDED"],
+      }),
+    );
+
+    for (let i = 0; i < 3; i += 1) {
+      const queued = await h.operatorService.queueChatProposal({
+        grantId: h.grant.id,
+        action: {
+          kind: "click",
+          point: { unit: "normalized", x: 0.5, y: 0.8 },
+          intentSummary: `点击输入框 ${i + 1}`,
+        },
+        origin: "web",
+        taskText: "点击输入框",
+      });
+      expect(queued.status).toBe("queued");
+      if (queued.status !== "queued") return;
+
+      await h.approvalService.respond(queued.approvalRequest.id, true, { origin: "web" });
+      const receipt = await queued.whenSettled;
+      expect(receipt.status).toBe("blocked_reverify_failed");
+      expect(receipt.errorCode).toBe("WINDOW_NOT_FOREGROUND");
+    }
+
+    expect(h.port.click).not.toHaveBeenCalled();
+    const grants = await h.operatorService.listGrants();
+    expect(grants[0]?.enabled).toBe(true);
+    expect(grants[0]?.health).toBe("active");
+    expect(grants[0]?.consecutiveFailures).toBe(0);
+  });
+
   it("records approval_rejected and never invokes port when owner rejects proposal", async () => {
     const h = await createHarness();
     await h.operatorService.updateSettings({ enabled: true, allowChatProposals: true });

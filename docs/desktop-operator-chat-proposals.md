@@ -1,7 +1,7 @@
 # 日常对话受控 GUI 操作提案（Module 5）
 
 > 定位：在模块 4A（`tools/desktop-operator/`）、模块 4B（`app/` 宿主安全接线与 `/gui`）、模块 4C（Web「受控操作」页签与便携包）之上，开放主人本机日常对话中的受控 **T1/T2** GUI 操作提案闭环。
-> **状态**：已完成离线全链路实现与自动化测试（未触碰真实桌面窗口）。
+> **状态**：已完成离线全链路自动化测试，并于 2027-01-01 完成真实在线模型（`deepseek-flash`）+ Medium Integrity 宿主机端到端联调（仅操作测试小号 `ds`，私号零触碰，零消息发出）。
 
 ---
 
@@ -46,18 +46,51 @@
 
 ---
 
-## 4. 已知限制
+## 4. 实机端到端联调记录（2027-01-01）
 
-- 尚未进行真实在线 LLM + 宿主机 Medium Integrity 窗口端到端对话联调；模块 5 全部验收均基于离线测试替身（mock `DesktopOperatorPort` 与假模型响应）。
-- 若 `allowActivate=false`（默认），用户批准对话提案时目标窗口必须已在前台且无遮挡，否则锁内二次复验会诚实拦截为 `blocked_reverify_failed`（`WINDOW_NOT_FOREGROUND` / `TARGET_OCCLUDED`）。
+- **环境与隔离**：未修改任何仓库或宿主机 ACL；将 release helper 复制到 Medium Integrity 临时目录 `%LOCALAPPDATA%\Temp\kotana-m5-e2e\bin\` 并经环境变量显式注入，联调结束后已彻底删除临时目录与全部截图。
+- **在线模型与构建**：`.env` 配置为 `deepseek-flash`（`https://api.deepseek.com`）；联调前发现 `app/dist/` 仍为模块 4C 旧产物（`app/tsconfig.json` 配置了 `noEmit: true`），已通过 `tsc -p app/tsconfig.build.json` 零错误重建。
+- **目标窗口**：只读枚举确认私号 `pid=47572` 处于隐藏/最小化状态且全程零触碰；全部写操作仅针对测试小号 `ds`（`hwnd=0x1BC2126C`、`pid=45304`、`processStartTime=134431788520097157`、`1200×800`、`scaleFactor=1.25`），安全输入区 `{ x: 0.33, y: 0.74, width: 0.64, height: 0.15 }`，测试点 `(0.55, 0.80)`，`allowActivate: false`。
+
+### Phase 1 — 在线模型与非前台安全全链路（9/9 通过，零 `SendInput` 执行）
+
+| 用例 | 结果 | 关键证据 |
+| --- | --- | --- |
+| 1A：T1 `click` 非阻塞入队（`origin=web`） | 通过 | `2814ms`，真实流式 `propose_gui_action` 入队 `approval-mybx6zu2-b89c50fc`（`gui.click`），会话严格配对落盘 `assistant(toolCalls)` + `role: "tool"` |
+| 1B：同会话次轮续聊 | 通过 | `3319ms`，HTTP 200 正常文本回复，验证配对历史在真实 DeepSeek API 下**零 HTTP 400** |
+| 1C：非前台 1A 锁内二次复验拦截 | 通过 | 预检检出 `WINDOW_NOT_FOREGROUND` / `TARGET_OCCLUDED`，批准后回执 `blocked_reverify_failed / WINDOW_NOT_FOREGROUND` |
+| 1D：T2 `type_text` 提案 + 拒绝（`origin=cli`） | 通过 | `2850ms`，入队 `gui.type_text`（13 字），拒绝后回执 `approval_rejected` |
+| 1E：审批等待期关 `allowChatProposals` | 通过 | `2492ms`，入队 `gui.hotkey`（`ctrl+a`），关开关后批准被锁内复验拦截为 `blocked_disabled / CHAT_PROPOSALS_DISABLED` |
+| 1F：负向门禁（只读 / `origin=qq` / T3 回车发送 / T4 删除清空） | 通过 | 4/4 工具未挂载、`pendingCount=0`、零消息发送 |
+| 落盘完整性 | 通过 | `receipts.jsonl` 3 条、`audit.jsonl` 11 条、`chatProposalsQueued=3`、`completed=0`、`usage-2027-01-01.jsonl` 可读 |
+
+### Phase 2 — 前台真实执行与截图核对（4/4 通过，独立会话）
+
+| 用例 | 结果 | 关键证据 |
+| --- | --- | --- |
+| 2A：T1 `click` 输入框 `(0.55, 0.80)` | 通过 | `2545ms` 入队 → 批准 → `completed`（`tier=T1`, `approvalStatus=approved`, `frameChanged=true`, `210ms`） |
+| 2B：T2 `type_text` `Kotana模块5对话提案实机联调123` | 通过 | `3098ms` 入队 → 批准 → `completed`（`tier=T2`, `frameChanged=true`, `205ms`）；`after-type.png` 目视核对 **20/20 字完全一致、零丢字、零消息发出** |
+| 2C：T2 `hotkey` `ctrl+a` | 通过 | `2741ms` 入队 → 批准 → `completed`（`tier=T2`, `frameChanged=true`, `198ms`） |
+| 2D：T2 `hotkey` `backspace` | 通过 | `2532ms` 入队 → 批准 → `completed`（`tier=T2`, `frameChanged=true`, `181ms`）；`after-clear.png` 目视核对**输入框已完全清空、零消息发出**（`dHash` 从 `c08e8e6c86706064` 恢复至 `c0848e6c86706064`） |
+| 落盘完整性 | 通过 | `receipts.jsonl` 4 条、`audit.jsonl` 17 条、`chatProposalsQueued=4`、`completed=4`、`usage-2027-01-01.jsonl` 可读 |
+
+> **细微观察**：在 Phase 1 负向门禁测试中因未指定独立 `sessionId` 复用了默认伴侣会话，模型看到了此前 1A/1D/1E 的历史记录，并在 `1F.t3_submit` 口头提及「只能先提交一个按回车的提案」，但实际工具未挂载且 `pendingCount=0`（安全门禁 100% 生效）。此外，执行 `app/dist/` 产物前需确保使用 `tsc -p app/tsconfig.build.json`（而非 `noEmit: true` 的 `app/tsconfig.json`）构建。
+
+---
+
+## 5. 已知限制
+
+- 若 `allowActivate=false`（默认），用户批准对话提案时目标窗口必须已在前台且无遮挡，否则锁内二次复验会诚实拦截为 `blocked_reverify_failed`（`WINDOW_NOT_FOREGROUND` / `TARGET_OCCLUDED`）；其中 `WINDOW_NOT_FOREGROUND` 会正常写回执与审计，但不会误触发连续失败熔断（其余遮挡/越界/失配仍按原规则计数或永久禁用）。
+- 提示词含「删除」「清空」等风控词时会被主动拦截（合法退格编辑建议用「退格」「退掉」等中性词）。
 - 如需让对话支持多步任务编排或受控 T3 提案，需另开独立会话重新评审风险边界。
 
 ---
 
-## 5. 验证命令
+## 6. 验证命令
 
 ```powershell
 node app/node_modules/typescript/bin/tsc -p app/tsconfig.json --noEmit
+node app/node_modules/typescript/bin/tsc -p app/tsconfig.build.json
 node app/node_modules/vitest/vitest.mjs run --root app --exclude ".kotana-dev/**"
 node surfaces/web-console/node_modules/typescript/bin/tsc -p surfaces/web-console/web/tsconfig.json --noEmit
 node surfaces/web-console/node_modules/vite/bin/vite.js build --config surfaces/web-console/web/vite.config.ts

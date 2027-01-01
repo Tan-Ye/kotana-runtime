@@ -1177,12 +1177,20 @@ export class DesktopOperatorService {
                 });
               }
 
-              await this.recordGrantFailure(
-                latestGrant.id,
-                latestSettings.maxConsecutiveFailures,
-                reverifyError.code,
-                reverifyError.message,
-              );
+              // 1A 默认 require_foreground 下，用户在主界面点「批准」时目标窗口自然不在前台；
+              // 仍照常写 blocked_reverify_failed 回执与审计并零注入拦截，但不累计连续失败熔断，
+              // 避免因切窗口审批而误触 circuit_open（遮挡/越界/失配等仍按原规则计数或永久禁用）。
+              if (
+                reverifyError.code !==
+                DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_NOT_FOREGROUND
+              ) {
+                await this.recordGrantFailure(
+                  latestGrant.id,
+                  latestSettings.maxConsecutiveFailures,
+                  reverifyError.code,
+                  reverifyError.message,
+                );
+              }
               return this.recordReceipt({
                 id: receiptId,
                 grant: latestGrant,
