@@ -1244,3 +1244,19 @@ export function formatGuiRegionsText(
     })
     .join("\n");
 }
+
+/**
+ * 解析 QQ 窗口私聊主人会话标题白名单文本。
+ * 仅按换行符切分，严禁按逗号切分，完整保留昵称中的英文/中文逗号（例如「夜,太朦胧」）。
+ */
+export function parseQqWinPeerTitles(raw: string): readonly string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[\r\n]+/u)) {
+    const trimmed = part.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}

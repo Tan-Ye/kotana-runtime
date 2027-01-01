@@ -32,6 +32,7 @@ import {
   parseGuiPointInput,
   parseGuiRegionsInput,
   parseNormalizedCropInput,
+  parseQqWinPeerTitles,
   parseStrictIntegerInput,
   resolveMemoryExperience,
   validateDesktopSettingsPatch,
@@ -370,4 +371,12 @@ test("validateGuiSettingsPatch、parseGuiRegionsInput 与 parseGuiPointInput 校
     ok: true,
     regions: mixed,
   });
+});
+
+test("parseQqWinPeerTitles 仅按换行切分并完整保留昵称内英文/中文逗号", () => {
+  assert.deepEqual(
+    parseQqWinPeerTitles("  夜,太朦胧  \r\n测试，昵称\n\n夜,太朦胧\n   "),
+    ["夜,太朦胧", "测试，昵称"],
+  );
+  assert.deepEqual(parseQqWinPeerTitles("   \n  "), []);
 });

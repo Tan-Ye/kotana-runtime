@@ -960,40 +960,38 @@ export function prepareSafeQqOutboundSegments(
   }
 
   const segments: string[] = [];
-  let rest = flattened;
+  let rest = Array.from(flattened);
   while (rest.length > 0 && segments.length < maxSegments) {
     if (rest.length <= maxChars) {
-      segments.push(rest);
-      rest = "";
+      segments.push(rest.join(""));
+      rest = [];
       break;
     }
-    const window = rest.slice(0, maxChars);
+    const windowChars = rest.slice(0, maxChars);
     let cut = -1;
-    for (const sep of ["。", "！", "？", "；", " ", "，", ".", "!", "?"]) {
-      const idx = window.lastIndexOf(sep);
-      if (idx >= Math.floor(maxChars * 0.4)) {
-        cut = idx + sep.length;
+    const seps = new Set(["。", "！", "？", "；", " ", "，", ".", "!", "?"]);
+    const minCut = Math.floor(maxChars * 0.4);
+    for (let i = windowChars.length - 1; i >= minCut; i -= 1) {
+      if (seps.has(windowChars[i]!)) {
+        cut = i + 1;
         break;
       }
     }
     if (cut <= 0) {
       cut = maxChars;
     }
-    const piece = rest.slice(0, cut).trim();
+    const piece = rest.slice(0, cut).join("").trim();
     if (piece) {
       segments.push(piece);
     }
-    rest = rest.slice(cut).trim();
+    rest = Array.from(rest.slice(cut).join("").trim());
   }
 
   if (rest.length > 0 && segments.length > 0) {
     const lastIdx = segments.length - 1;
-    const prev = segments[lastIdx]!;
-    if (prev.length < maxChars) {
-      segments[lastIdx] = `${prev.slice(0, Math.max(1, maxChars - 1))}…`;
-    } else {
-      segments[lastIdx] = `${prev.slice(0, Math.max(1, maxChars - 1))}…`;
-    }
+    const prevChars = Array.from(segments[lastIdx]!);
+    const keep = Math.max(1, maxChars - 1);
+    segments[lastIdx] = `${prevChars.slice(0, keep).join("")}…`;
   }
 
   const finalSegments = segments.filter(

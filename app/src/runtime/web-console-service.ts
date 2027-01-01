@@ -1520,7 +1520,8 @@ export function createWebConsoleService(
         return { cleared: true };
       }
       case "qqwin.poll": {
-        const object = readObject(payload);
+        const object =
+          payload === null || payload === undefined ? {} : readObject(payload);
         const forceVision = readOptionalBooleanField(object, "forceVision");
         return runtime.qqWindowBridgeService.pollOnce(
           forceVision === undefined ? undefined : { forceVision },

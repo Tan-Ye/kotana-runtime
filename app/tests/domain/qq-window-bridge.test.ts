@@ -169,5 +169,19 @@ describe("qq-window-bridge domain", () => {
         expect(seg).not.toMatch(/[\r\n\t\u0007]/u);
       }
     }
+
+    // Unicode 码点安全切分：大量 Emoji 截断后绝不能产生孤立 UTF-16 代理项
+    const emojiRes = prepareSafeQqOutboundSegments("😊".repeat(50), {
+      maxChars: 12,
+      maxSegments: 2,
+    });
+    expect(emojiRes.ok).toBe(true);
+    if (emojiRes.ok) {
+      expect(emojiRes.segments.length).toBe(2);
+      for (const seg of emojiRes.segments) {
+        expect(Array.from(seg).length).toBeLessThanOrEqual(12);
+        expect(seg).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u);
+      }
+    }
   });
 });

@@ -171,11 +171,13 @@ interface DeliveryOutcome {
   readonly status:
     | "sent"
     | "queued"
+    | "frame_changed"
     | "binding_mismatch"
     | "blocked_paused"
     | "blocked_circuit_open"
     | "failed";
   readonly activated: boolean;
+  readonly sentSegmentsCount: number;
   readonly focusRestored?: boolean;
   readonly errorCode?: string;
   readonly reason?: string;
@@ -381,6 +383,7 @@ export class QqWindowBridgeService {
     await rm(this.cacheDir, { recursive: true, force: true }).catch(
       () => undefined,
     );
+    await this.syncPollingTimer(await this.getSettings()).catch(() => undefined);
 
     await this.appendAudit(
       "binding.set",
@@ -456,6 +459,19 @@ export class QqWindowBridgeService {
       ? stripLastFailureReason(baseNext)
       : baseNext;
     await this.store.saveBinding(next);
+    if (!next.enabled) {
+      this.stopPolling();
+      if (this.pendingReply !== null) {
+        this.pendingReply = null;
+        await this.appendAudit(
+          "queue.cleared",
+          "当前窗口绑定已停用，已清空待发队列。",
+          next.id,
+        );
+      }
+    } else {
+      await this.syncPollingTimer(await this.getSettings()).catch(() => undefined);
+    }
     await this.appendAudit(
       "binding.updated",
       `更新 QQ 窗口绑定：${next.label}（enabled=${next.enabled}, 白名单=[${next.allowedPeerTitles.join(", ")}]${resettingCircuit ? ", 已解除熔断" : ""}）`,
@@ -988,19 +1004,8 @@ export class QqWindowBridgeService {
         });
       }
 
-      // 立即落盘指纹，避免生成回复期间或重启后重复响应同一条左气泡
-      const stateWithFingerprint: QqWindowBridgeRuntimeState = {
-        ...baseState,
-        seenFingerprints: appendBoundedUnique(
-          baseState.seenFingerprints,
-          [extracted.fingerprint],
-          MAX_SEEN_INBOUND_FINGERPRINTS,
-        ),
-        updatedAt: this.now(),
-      };
-      await this.store.saveState(stateWithFingerprint);
-
       // 11. 复用主界面当前活动会话 + isolateUntrustedInput + 围栏生成纯文本回复
+      // 注意：此时暂不提前写入 seenFingerprints，避免生成失败/急停/TOCTOU 放弃吞消息。
       const activeSession = await this.sessionService.getActive();
       const fencedInput = buildFencedQqInboundPrompt(
         extracted.peerTitle,
@@ -1042,6 +1047,7 @@ export class QqWindowBridgeService {
       });
       if (!prepared.ok) {
         this.counters.blockedBySafety += 1;
+        await this.recordInboundFingerprint(extracted.fingerprint);
         await this.appendAudit(
           "reply.blocked",
           `出站安全门禁拦截（${prepared.code}）：${prepared.reason}`,
@@ -1089,9 +1095,9 @@ export class QqWindowBridgeService {
     signal?: AbortSignal,
   ): Promise<QqWindowExchangeRecord> {
     const pending = this.pendingReply!;
-    const nowMs = Date.parse(this.now());
+    const nowMsVal = Date.parse(this.now());
     const expMs = Date.parse(pending.expiresAt);
-    if (Number.isFinite(nowMs) && Number.isFinite(expMs) && nowMs >= expMs) {
+    if (Number.isFinite(nowMsVal) && Number.isFinite(expMs) && nowMsVal >= expMs) {
       this.pendingReply = null;
       await this.appendAudit(
         "queue.expired",
@@ -1112,104 +1118,7 @@ export class QqWindowBridgeService {
       });
     }
 
-    // 排队发送前零 API 复核聊天区帧指纹，防排队期间切换至群聊或新消息导致 TOCTOU 误发
-    let verifyCapture;
-    try {
-      verifyCapture = await this.cognitionGateway.runLocal("L1", () =>
-        this.observerPort.capture(binding.target, {
-          crop: binding.chatCrop,
-          coordinateSpace: binding.coordinateSpace,
-          includeBase64: false,
-          ...(signal === undefined ? {} : { signal }),
-        }),
-      );
-    } catch (error) {
-      const code = isDesktopObserverPortError(error)
-        ? error.code
-        : DESKTOP_OBSERVER_PORT_ERROR_CODES.CAPTURE_FAILED;
-      const message = sanitizeQqBridgePreview(
-        error instanceof Error ? error.message : String(error),
-        200,
-      );
-      if (code === DESKTOP_OBSERVER_PORT_ERROR_CODES.WINDOW_BINDING_MISMATCH) {
-        await this.disarmMismatch(binding.id, message);
-        this.pendingReply = null;
-        return this.recordExchange({
-          bindingId: binding.id,
-          status: "binding_mismatch",
-          peerTitle: pending.peerTitle,
-          inboundFingerprint: pending.inboundFingerprint,
-          inboundPreview: pending.inboundPreview,
-          focusMode: settings.focusMode,
-          usedCloudApi: false,
-          errorCode: code,
-          diagnostic: message,
-          startedMs,
-        });
-      }
-      if (
-        code === DESKTOP_OBSERVER_PORT_ERROR_CODES.WINDOW_MINIMIZED ||
-        code === DESKTOP_OBSERVER_PORT_ERROR_CODES.WINDOW_HIDDEN ||
-        code === DESKTOP_OBSERVER_PORT_ERROR_CODES.WINDOW_CLOAKED
-      ) {
-        this.pendingReply = {
-          ...pending,
-          attempts: pending.attempts + 1,
-          lastWaitReason: message,
-        };
-        return this.recordExchange({
-          bindingId: binding.id,
-          status: "queued_waiting_focus",
-          peerTitle: pending.peerTitle,
-          inboundFingerprint: pending.inboundFingerprint,
-          inboundPreview: pending.inboundPreview,
-          focusMode: settings.focusMode,
-          usedCloudApi: false,
-          errorCode: code,
-          diagnostic: `排队核验时窗口暂不可见（${code}），继续等待且绝不还原最小化窗口。`,
-          startedMs,
-        });
-      }
-      this.pendingReply = {
-        ...pending,
-        attempts: pending.attempts + 1,
-        lastWaitReason: message,
-      };
-      return this.recordExchange({
-        bindingId: binding.id,
-        status: "queued_waiting_focus",
-        peerTitle: pending.peerTitle,
-        inboundFingerprint: pending.inboundFingerprint,
-        inboundPreview: pending.inboundPreview,
-        focusMode: settings.focusMode,
-        usedCloudApi: false,
-        errorCode: code,
-        diagnostic: `排队核验截图失败（${code}），暂缓发送。`,
-        startedMs,
-      });
-    }
-
-    if (verifyCapture.fingerprint.sha256 !== pending.expectedFrameSha256) {
-      this.pendingReply = null;
-      await this.appendAudit(
-        "queue.cleared",
-        "排队期间窗口画面已变化，为防切会话误发已放弃旧待发回复，将在下轮重新核验。",
-        binding.id,
-      );
-      return this.recordExchange({
-        bindingId: binding.id,
-        status: "queue_expired",
-        peerTitle: pending.peerTitle,
-        inboundFingerprint: pending.inboundFingerprint,
-        inboundPreview: pending.inboundPreview,
-        focusMode: settings.focusMode,
-        usedCloudApi: false,
-        errorCode: "FRAME_CHANGED_WHILE_QUEUED",
-        diagnostic: "排队期间窗口画面已变化，为防切会话误发已放弃旧待发回复，将在下轮重新核验。",
-        startedMs,
-      });
-    }
-
+    // 帧指纹 TOCTOU 复核已统一收口至 deliverReply 全局写锁内部执行，避免重复截图
     return this.deliverOrQueuePending(pending, binding, settings, false, startedMs, signal);
   }
 
@@ -1224,6 +1133,14 @@ export class QqWindowBridgeService {
     const outcome = await this.deliverReply(pending, binding, settings, signal);
     const outboundPreview = sanitizeQqBridgePreview(pending.segments.join(" "));
 
+    if (outcome.sentSegmentsCount > 0) {
+      // 只要已真实发出 >=1 段，立即落盘指纹与已发文本防重发与防回声
+      await this.recordInboundFingerprint(pending.inboundFingerprint);
+      await this.recordOutboundSent(
+        pending.segments.slice(0, outcome.sentSegmentsCount),
+      );
+    }
+
     if (outcome.status === "sent") {
       this.pendingReply = null;
       this.counters.repliesSent += 1;
@@ -1233,8 +1150,7 @@ export class QqWindowBridgeService {
         consecutiveFailures: 0,
         lastRepliedAt: this.now(),
       }, true);
-      await this.recordOutboundSent(pending.segments);
-      await this.refreshBaselineFrameQuietly(binding, signal);
+      await this.refreshBaselineFrameQuietly(binding, settings, signal);
       await this.appendAudit(
         "reply.sent",
         `已自动回复「${pending.peerTitle}」（${pending.segments.length} 段，focusMode=${settings.focusMode}, activated=${outcome.activated}, restored=${String(outcome.focusRestored ?? "n/a")}）：${outboundPreview.slice(0, 80)}`,
@@ -1254,6 +1170,27 @@ export class QqWindowBridgeService {
           ? {}
           : { focusRestored: outcome.focusRestored }),
         usedCloudApi,
+        startedMs,
+      });
+    }
+
+    if (outcome.status === "frame_changed") {
+      this.pendingReply = null;
+      await this.appendAudit(
+        "queue.cleared",
+        "发送前窗口画面已变化，为防切会话误发已放弃旧待发回复，将在下轮重新核验。",
+        binding.id,
+      );
+      return this.recordExchange({
+        bindingId: binding.id,
+        status: "queue_expired",
+        peerTitle: pending.peerTitle,
+        inboundFingerprint: pending.inboundFingerprint,
+        inboundPreview: pending.inboundPreview,
+        focusMode: settings.focusMode,
+        usedCloudApi,
+        errorCode: "FRAME_CHANGED_WHILE_QUEUED",
+        diagnostic: outcome.reason ?? "发送前窗口画面已变化，已放弃旧待发回复，将在下轮重新核验。",
         startedMs,
       });
     }
@@ -1322,7 +1259,7 @@ export class QqWindowBridgeService {
     this.pendingReply = null;
     await this.appendAudit(
       "reply.failed",
-      `自动发送失败（${outcome.errorCode ?? "FAILED"}）：${outcome.reason ?? ""}`,
+      `自动发送失败（${outcome.errorCode ?? "FAILED"}，已发 ${outcome.sentSegmentsCount}/${pending.segments.length} 段）：${outcome.reason ?? ""}`,
       binding.id,
     );
     return this.recordExchange({
@@ -1348,7 +1285,7 @@ export class QqWindowBridgeService {
     });
   }
 
-  /** 在全局 GUI 写锁内执行「预检 -> 点击输入区 -> 逐段输入并回车 -> finally 切回原前台」。 */
+  /** 在全局 GUI 写锁内执行「TOCTOU 帧核验 -> 预检 -> 点击输入区 -> 逐段输入并回车 -> finally 切回原前台」。 */
   private async deliverReply(
     pending: QqWindowPendingReply,
     initialBinding: QqWindowBinding,
@@ -1360,6 +1297,7 @@ export class QqWindowBridgeService {
         return {
           status: "blocked_paused",
           activated: false,
+          sentSegmentsCount: 0,
           errorCode: "PAUSED",
           reason: PAUSED_MESSAGE,
         };
@@ -1371,6 +1309,7 @@ export class QqWindowBridgeService {
         return {
           status: "failed",
           activated: false,
+          sentSegmentsCount: 0,
           errorCode: "BRIDGE_DISABLED",
           reason: "发送前复验发现 QQ 窗口私聊或绑定已关闭。",
         };
@@ -1379,6 +1318,7 @@ export class QqWindowBridgeService {
         return {
           status: "binding_mismatch",
           activated: false,
+          sentSegmentsCount: 0,
           errorCode: "WINDOW_BINDING_MISMATCH",
           reason: "窗口三元组已失配。",
         };
@@ -1387,6 +1327,7 @@ export class QqWindowBridgeService {
         return {
           status: "blocked_circuit_open",
           activated: false,
+          sentSegmentsCount: 0,
           errorCode: "CIRCUIT_OPEN",
           reason: "绑定已处于熔断状态。",
         };
@@ -1396,6 +1337,54 @@ export class QqWindowBridgeService {
       const allowActivate =
         initialSettings.focusMode === "temporary_activate_restore" &&
         latestSettings.focusMode === "temporary_activate_restore";
+
+      // 锁内零 API TOCTOU 画面核验（覆盖首次立即发送与排队恢复发送全路径）
+      let verifyCapture;
+      try {
+        verifyCapture = await this.cognitionGateway.runLocal("L1", () =>
+          this.observerPort.capture(latestBinding.target, {
+            crop: latestBinding.chatCrop,
+            coordinateSpace: latestBinding.coordinateSpace,
+            includeBase64: false,
+            ...(signal === undefined ? {} : { signal }),
+          }),
+        );
+      } catch (error) {
+        const code = isDesktopObserverPortError(error)
+          ? error.code
+          : DESKTOP_OBSERVER_PORT_ERROR_CODES.CAPTURE_FAILED;
+        const message = sanitizeQqBridgePreview(
+          error instanceof Error ? error.message : String(error),
+          200,
+        );
+        if (code === DESKTOP_OBSERVER_PORT_ERROR_CODES.WINDOW_BINDING_MISMATCH) {
+          await this.disarmMismatch(latestBinding.id, message);
+          return {
+            status: "binding_mismatch",
+            activated: false,
+            sentSegmentsCount: 0,
+            errorCode: code,
+            reason: message,
+          };
+        }
+        return {
+          status: "queued",
+          activated: false,
+          sentSegmentsCount: 0,
+          errorCode: code,
+          reason: `发送前核验截图未就绪（${code}），暂缓发送且绝不还原最小化窗口。`,
+        };
+      }
+
+      if (verifyCapture.fingerprint.sha256 !== pending.expectedFrameSha256) {
+        return {
+          status: "frame_changed",
+          activated: false,
+          sentSegmentsCount: 0,
+          errorCode: "FRAME_CHANGED_WHILE_QUEUED",
+          reason: "发送前窗口画面已变化，为防切会话误发已放弃旧待发回复，将在下轮重新核验。",
+        };
+      }
 
       let preflight;
       try {
@@ -1418,6 +1407,7 @@ export class QqWindowBridgeService {
           return {
             status: "binding_mismatch",
             activated: false,
+            sentSegmentsCount: 0,
             errorCode: code,
             reason: message,
           };
@@ -1425,6 +1415,7 @@ export class QqWindowBridgeService {
         return {
           status: "queued",
           activated: false,
+          sentSegmentsCount: 0,
           errorCode: code,
           reason: `发送前预检未就绪：${message}`,
         };
@@ -1442,6 +1433,7 @@ export class QqWindowBridgeService {
         return {
           status: "queued",
           activated: false,
+          sentSegmentsCount: 0,
           errorCode: hardUnavailableBlockers[0]!,
           reason: `窗口当前不可操作（${hardUnavailableBlockers.join(",")}），已排队等待且绝不还原最小化窗口。`,
         };
@@ -1451,12 +1443,14 @@ export class QqWindowBridgeService {
         return {
           status: "queued",
           activated: false,
+          sentSegmentsCount: 0,
           errorCode: preflight.blockers[0] ?? "WINDOW_NOT_FOREGROUND",
           reason: `1A 排队策略不抢焦点（blockers=${preflight.blockers.join(",")}）。`,
         };
       }
 
       let activated = false;
+      let sentSegmentsCount = 0;
       let previousForegroundHwnd: string | undefined;
       let focusRestored: boolean | undefined;
       let status: DeliveryOutcome["status"] = "sent";
@@ -1466,7 +1460,7 @@ export class QqWindowBridgeService {
       try {
         for (let i = 0; i < pending.segments.length; i += 1) {
           if (this.executionControl?.isPaused() || signal?.aborted) {
-            status = "blocked_paused";
+            status = sentSegmentsCount > 0 ? "failed" : "blocked_paused";
             errorCode = "PAUSED";
             reason = PAUSED_MESSAGE;
             break;
@@ -1507,6 +1501,7 @@ export class QqWindowBridgeService {
             focusPolicy: "require_foreground",
             ...(signal === undefined ? {} : { signal }),
           });
+          sentSegmentsCount += 1;
         }
       } catch (error) {
         const code = isDesktopOperatorPortError(error)
@@ -1523,13 +1518,14 @@ export class QqWindowBridgeService {
           await this.disarmMismatch(latestBinding.id, message);
           status = "binding_mismatch";
         } else if (
-          // 焦点竞争类错误优雅退回排队，不误触发连续失败熔断
-          code === DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_NOT_FOREGROUND ||
-          code === DESKTOP_OPERATOR_PORT_ERROR_CODES.ACTIVATION_FAILED ||
-          code === DESKTOP_OPERATOR_PORT_ERROR_CODES.TARGET_OCCLUDED ||
-          code === DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_MINIMIZED ||
-          code === DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_HIDDEN ||
-          code === DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_CLOAKED
+          // 仅当尚未发出任何段时，焦点竞争类错误才可优雅退回排队防重发；已发出 >=1 段严禁重发第 1 段
+          sentSegmentsCount === 0 &&
+          (code === DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_NOT_FOREGROUND ||
+            code === DESKTOP_OPERATOR_PORT_ERROR_CODES.ACTIVATION_FAILED ||
+            code === DESKTOP_OPERATOR_PORT_ERROR_CODES.TARGET_OCCLUDED ||
+            code === DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_MINIMIZED ||
+            code === DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_HIDDEN ||
+            code === DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_CLOAKED)
         ) {
           status = "queued";
         } else {
@@ -1558,6 +1554,7 @@ export class QqWindowBridgeService {
       return {
         status,
         activated,
+        sentSegmentsCount,
         ...(focusRestored === undefined ? {} : { focusRestored }),
         ...(errorCode === undefined ? {} : { errorCode }),
         ...(reason === undefined ? {} : { reason }),
@@ -1626,9 +1623,10 @@ export class QqWindowBridgeService {
     });
   }
 
-  /** 发送成功后尝试静默刷新基线帧，减少下一轮因自己发出气泡触发多余视觉调用。 */
+  /** 发送成功后尝试静默刷新基线帧与 OCR 指纹，减少下一轮因自己发出气泡触发多余视觉调用。 */
   private async refreshBaselineFrameQuietly(
     binding: QqWindowBinding,
+    settings: QqWindowBridgeSettings,
     signal?: AbortSignal,
   ): Promise<void> {
     try {
@@ -1646,16 +1644,52 @@ export class QqWindowBridgeService {
       );
       if (!cap.fingerprint.isLikelyBlank) {
         await this.promoteFrame(currentPath, previousPath);
+        let ocrTextSha256: string | undefined;
+        if (settings.ocrPreScreenEnabled) {
+          try {
+            const ocrRes = await this.cognitionGateway.runLocal("L1", () =>
+              this.observerPort.ocrImage(previousPath, {
+                language: settings.ocrLanguage,
+                scaleFactor: settings.ocrScaleFactor,
+                ...(signal === undefined ? {} : { signal }),
+              }),
+            );
+            ocrTextSha256 = ocrRes.textSha256;
+          } catch {
+            // OCR 刷新失败不影响基线帧更新
+          }
+        }
         const state = await this.getState();
         await this.store.saveState({
           ...state,
           lastFrameSha256: cap.fingerprint.sha256,
+          ...(ocrTextSha256 === undefined
+            ? {}
+            : { lastOcrTextSha256: ocrTextSha256 }),
           updatedAt: this.now(),
         });
       }
     } catch {
       // 刷新失败不影响已发出的成功状态
     }
+  }
+
+  private async recordInboundFingerprint(fingerprint: string): Promise<void> {
+    const state = await this.getState();
+    await this.store.saveState({
+      ...state,
+      seenFingerprints: appendBoundedUnique(
+        state.seenFingerprints,
+        [fingerprint],
+        MAX_SEEN_INBOUND_FINGERPRINTS,
+      ),
+      updatedAt: this.now(),
+    });
+  }
+
+  private nowMs(): number {
+    const parsed = Date.parse(this.now());
+    return Number.isFinite(parsed) ? parsed : Date.now();
   }
 
   private async recordOutboundSent(segments: readonly string[]): Promise<void> {
@@ -1753,19 +1787,19 @@ export class QqWindowBridgeService {
   }
 
   private isRateLimited(maxPerMinute: number): boolean {
-    const nowMs = Date.now();
+    const currentMs = this.nowMs();
     this.replyTimestamps = this.replyTimestamps.filter(
-      (ts) => nowMs - ts < RATE_LIMIT_WINDOW_MS,
+      (ts) => currentMs - ts < RATE_LIMIT_WINDOW_MS,
     );
     return this.replyTimestamps.length >= maxPerMinute;
   }
 
   private recordReplyTimestamp(): void {
-    const nowMs = Date.now();
+    const currentMs = this.nowMs();
     this.replyTimestamps = this.replyTimestamps.filter(
-      (ts) => nowMs - ts < RATE_LIMIT_WINDOW_MS,
+      (ts) => currentMs - ts < RATE_LIMIT_WINDOW_MS,
     );
-    this.replyTimestamps.push(nowMs);
+    this.replyTimestamps.push(currentMs);
   }
 
   private async promoteFrame(srcPath: string, dstPath: string): Promise<void> {

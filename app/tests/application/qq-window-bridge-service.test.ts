@@ -310,6 +310,7 @@ describe("QqWindowBridgeService (Module 2A)", () => {
 
   it("完整闭环：首帧播种不回复旧消息 -> 新左气泡自动围栏隔离生成并发送 -> 去重不重发", async () => {
     const ctx = await setup({
+      captureShas: ["sha-base", "sha-msg", "sha-msg", "sha-after", "sha-dup"],
       visionReplies: [
         makeVisionJson("夜,太朦胧", [{ side: "left", text: "旧消息", timeHint: "11:50" }]),
         makeVisionJson("夜,太朦胧", [
@@ -371,7 +372,7 @@ describe("QqWindowBridgeService (Module 2A)", () => {
   it("A2 默认 1A 排队不抢焦点；非前台先入队，帧一致且就绪后自动发出", async () => {
     let isOperable = false;
     const ctx = await setup({
-      captureShas: ["sha-1", "sha-2", "sha-2", "sha-3"],
+      captureShas: ["sha-1", "sha-2", "sha-2", "sha-2", "sha-3"],
       visionReplies: [
         makeVisionJson("夜,太朦胧", []),
         makeVisionJson("夜,太朦胧", [{ side: "left", text: "你好", timeHint: "12:02" }]),
@@ -429,7 +430,7 @@ describe("QqWindowBridgeService (Module 2A)", () => {
   it("排队发送前 TOCTOU 复验：若窗口画面 sha256 已变化则放弃旧待发回复且零键鼠注入", async () => {
     let isOperable = false;
     const ctx = await setup({
-      captureShas: ["sha-base", "sha-msg", "sha-switched-group"],
+      captureShas: ["sha-base", "sha-msg", "sha-msg", "sha-switched-group"],
       visionReplies: [
         makeVisionJson("夜,太朦胧", []),
         makeVisionJson("夜,太朦胧", [{ side: "left", text: "你好", timeHint: "12:02" }]),
@@ -490,7 +491,7 @@ describe("QqWindowBridgeService (Module 2A)", () => {
     const ctx = await setup({
       operable: false,
       blockers: ["WINDOW_NOT_FOREGROUND"],
-      captureShas: ["sha-1", "sha-2", "sha-2"],
+      captureShas: ["sha-1", "sha-2", "sha-2", "sha-2"],
       visionReplies: [
         makeVisionJson("夜,太朦胧", []),
         makeVisionJson("夜,太朦胧", [{ side: "left", text: "焦点锁测试", timeHint: "12:04" }]),
@@ -559,6 +560,7 @@ describe("QqWindowBridgeService (Module 2A)", () => {
 
   it("重启后持久化保留已处理指纹与近期出站文本，防重与防回声生效", async () => {
     const ctx = await setup({
+      captureShas: ["sha-base", "sha-msg", "sha-msg", "sha-after", "sha-next"],
       runtimeReply: "这是持久化防回声回复内容",
       visionReplies: [
         makeVisionJson("夜,太朦胧", []),
@@ -663,6 +665,7 @@ describe("QqWindowBridgeService (Module 2A)", () => {
     const ctx = await setup({
       operable: false,
       blockers: ["WINDOW_NOT_FOREGROUND"],
+      captureShas: ["sha-base", "sha-msg", "sha-msg", "sha-after"],
       visionReplies: [
         makeVisionJson("夜,太朦胧", []),
         makeVisionJson("夜,太朦胧", [{ side: "left", text: "切回测试", timeHint: "12:03" }]),
@@ -728,6 +731,7 @@ describe("QqWindowBridgeService (Module 2A)", () => {
 
   it("顶部会话标题未精确匹配白名单时不生成也不发送回复；非焦点实质错误累计熔断", async () => {
     const ctx = await setup({
+      captureShas: ["sha-base", "sha-group", "sha-msg", "sha-msg", "sha-after"],
       visionReplies: [
         makeVisionJson("夜,太朦胧", []),
         makeVisionJson("工作群", [{ side: "left", text: "群里消息" }]),
@@ -758,5 +762,143 @@ describe("QqWindowBridgeService (Module 2A)", () => {
     expect(open.status).toBe("blocked_circuit_open");
     const snap = await ctx.service.getSnapshot();
     expect(snap.binding?.health).toBe("circuit_open");
+  });
+
+  it("首次生成期间画面变化时锁内 TOCTOU 拒绝发送且不污染指纹", async () => {
+    const ctx = await setup({
+      captureShas: ["sha-base", "sha-msg", "sha-changed-during-llm", "sha-msg", "sha-msg"],
+      visionReplies: [
+        makeVisionJson("夜,太朦胧", []),
+        makeVisionJson("夜,太朦胧", [{ side: "left", text: "待重试消息", timeHint: "12:20" }]),
+        makeVisionJson("夜,太朦胧", [{ side: "left", text: "待重试消息", timeHint: "12:20" }]),
+      ],
+    });
+    await ctx.service.bindWindow({
+      target: TARGET,
+      allowedPeerTitles: ["夜,太朦胧"],
+      confirm: true,
+    });
+    await ctx.service.updateSettings({ enabled: true });
+    await ctx.service.pollOnce();
+
+    const aborted = await ctx.service.pollOnce();
+    expect(aborted.status).toBe("queue_expired");
+    expect(aborted.errorCode).toBe("FRAME_CHANGED_WHILE_QUEUED");
+    expect(ctx.operatorPort.click).not.toHaveBeenCalled();
+    expect((await ctx.service.getState()).seenFingerprints.length).toBe(0);
+
+    const retried = await ctx.service.pollOnce({ forceVision: true });
+    expect(retried.status).toBe("replied");
+    expect(ctx.operatorPort.click).toHaveBeenCalledTimes(1);
+  });
+
+  it("模型生成临时失败不污染指纹，下一轮可正常重试", async () => {
+    const ctx = await setup({
+      captureShas: ["sha-base", "sha-msg", "sha-msg", "sha-msg", "sha-after"],
+      visionReplies: [
+        makeVisionJson("夜,太朦胧", []),
+        makeVisionJson("夜,太朦胧", [{ side: "left", text: "临时失败测试", timeHint: "12:21" }]),
+        makeVisionJson("夜,太朦胧", [{ side: "left", text: "临时失败测试", timeHint: "12:21" }]),
+      ],
+    });
+    ctx.runtimeRunMock.mockRejectedValueOnce(new Error("网络波动"));
+    await ctx.service.bindWindow({
+      target: TARGET,
+      allowedPeerTitles: ["夜,太朦胧"],
+      confirm: true,
+    });
+    await ctx.service.updateSettings({ enabled: true });
+    await ctx.service.pollOnce();
+
+    const failed = await ctx.service.pollOnce();
+    expect(failed.status).toBe("failed");
+    expect(failed.errorCode).toBe("CHAT_GENERATION_FAILED");
+    expect((await ctx.service.getState()).seenFingerprints.length).toBe(0);
+
+    const ok = await ctx.service.pollOnce({ forceVision: true });
+    expect(ok.status).toBe("replied");
+  });
+
+  it("多段回复中第 1 段已发出而第 2 段失焦时严禁退回队列重发第 1 段，并记录防回声", async () => {
+    let clickCount = 0;
+    const ctx = await setup({
+      captureShas: ["sha-base", "sha-msg", "sha-msg"],
+      runtimeReply: "第一段回复句子。第二段回复句子。第三段回复句子。第四段回复句子。第五段回复句子。第六段回复句子。第七段回复句子。",
+      visionReplies: [
+        makeVisionJson("夜,太朦胧", []),
+        makeVisionJson("夜,太朦胧", [{ side: "left", text: "长回复测试", timeHint: "12:22" }]),
+      ],
+      operatorPort: {
+        click: vi.fn(async (_t, opts) => {
+          clickCount += 1;
+          if (clickCount === 2) {
+            throw new DesktopOperatorPortError(
+              DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_NOT_FOREGROUND,
+              "第 2 段前失焦",
+            );
+          }
+          return {
+            schemaVersion: 1 as const,
+            executedAt: "2027-01-01T00:00:00.000Z",
+            action: "click" as const,
+            target: TARGET,
+            activated: opts.focusPolicy === "allow_activate",
+            screenPoint: { x: 760, y: 740 },
+            localPoint: { x: 660, y: 640 },
+            button: "left" as const,
+            clickCount: 1 as const,
+            eventsInjected: 3,
+            postVerified: true as const,
+            durationMs: 10,
+          };
+        }),
+      },
+    });
+    await ctx.service.bindWindow({
+      target: TARGET,
+      allowedPeerTitles: ["夜,太朦胧"],
+      confirm: true,
+    });
+    await ctx.service.updateSettings({
+      enabled: true,
+      maxReplyChars: 40,
+      maxSegments: 3,
+    });
+    await ctx.service.pollOnce();
+
+    const res = await ctx.service.pollOnce();
+    expect(res.status).toBe("failed");
+    expect(res.errorCode).toBe("WINDOW_NOT_FOREGROUND");
+    const snap = await ctx.service.getSnapshot();
+    expect(snap.pendingReply).toBeNull();
+    expect(snap.state.seenFingerprints.length).toBe(1);
+    expect(snap.state.recentOutboundTexts.length).toBe(1);
+  });
+
+  it("updateBinding({ enabled: false }) 清空待发队列并停止轮询", async () => {
+    const ctx = await setup({
+      operable: false,
+      blockers: ["WINDOW_NOT_FOREGROUND"],
+      captureShas: ["sha-base", "sha-msg", "sha-msg"],
+      visionReplies: [
+        makeVisionJson("夜,太朦胧", []),
+        makeVisionJson("夜,太朦胧", [{ side: "left", text: "停用清队列", timeHint: "12:23" }]),
+      ],
+    });
+    await ctx.service.bindWindow({
+      target: TARGET,
+      allowedPeerTitles: ["夜,太朦胧"],
+      confirm: true,
+    });
+    await ctx.service.updateSettings({ enabled: true, pollingEnabled: true });
+    await ctx.service.pollOnce();
+    const q = await ctx.service.pollOnce();
+    expect(q.status).toBe("queued_waiting_focus");
+    expect((await ctx.service.getSnapshot()).pendingReply).not.toBeNull();
+
+    await ctx.service.updateBinding({ enabled: false });
+    const after = await ctx.service.getSnapshot();
+    expect(after.pendingReply).toBeNull();
+    expect(after.pollingActive).toBe(false);
   });
 });

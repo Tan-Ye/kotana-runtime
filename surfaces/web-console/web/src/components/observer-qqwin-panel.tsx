@@ -15,6 +15,10 @@ import {
   StatusChip,
 } from "@/components/desk-ui";
 import { formatShortDateTime } from "@/lib/format";
+import {
+  parseQqWinPeerTitles,
+  parseStrictIntegerInput,
+} from "@/lib/observer-helpers";
 import type {
   BindQqWindowViewInput,
   DesktopListWindowsResultView,
@@ -123,18 +127,6 @@ function exchangeTone(
   return "neutral";
 }
 
-function parsePeerTitles(raw: string): readonly string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const part of raw.split(/[\r\n,，]+/u)) {
-    const trimmed = part.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push(trimmed);
-  }
-  return out;
-}
-
 /** 开发者生命观测中心第 11 页签：普通 QQ 测试小号窗口受控私聊面板。 */
 export function QqWinObserverTab({
   busy,
@@ -211,10 +203,10 @@ export function QqWinObserverTab({
   const handleSaveSettings = async () => {
     setError(null);
     setNotice(null);
-    const interval = Number.parseInt(pollIntervalDraft.trim(), 10);
-    const maxPerMin = Number.parseInt(maxPerMinDraft.trim(), 10);
-    const maxChars = Number.parseInt(maxCharsDraft.trim(), 10);
-    const maxSegments = Number.parseInt(maxSegmentsDraft.trim(), 10);
+    const interval = parseStrictIntegerInput(pollIntervalDraft);
+    const maxPerMin = parseStrictIntegerInput(maxPerMinDraft);
+    const maxChars = parseStrictIntegerInput(maxCharsDraft);
+    const maxSegments = parseStrictIntegerInput(maxSegmentsDraft);
     if (!Number.isInteger(interval) || interval < 2000 || interval > 300000) {
       setError("轮询间隔必须是 2000 到 300000 之间的整数（毫秒）。");
       return;
@@ -287,7 +279,7 @@ export function QqWinObserverTab({
       setError("请先扫描并点选一个测试小号 QQ 窗口。");
       return;
     }
-    const allowedPeerTitles = parsePeerTitles(peersDraft);
+    const allowedPeerTitles = parseQqWinPeerTitles(peersDraft);
     if (allowedPeerTitles.length === 0) {
       setError("请至少填写一个允许自动私聊的主人会话顶部标题。");
       return;
@@ -350,6 +342,30 @@ export function QqWinObserverTab({
       setConfirmClear(false);
       await loadSnapshot();
       setNotice("已解绑 QQ 窗口并清空待发队列与缓存帧。");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveBindingConfig = async () => {
+    setError(null);
+    setNotice(null);
+    const allowedPeerTitles = parseQqWinPeerTitles(peersDraft);
+    if (allowedPeerTitles.length === 0) {
+      setError("请至少填写一个允许自动私聊的主人会话顶部标题。");
+      return;
+    }
+    setBusy(true);
+    try {
+      await actions.updateQqWinBinding({
+        label: labelDraft.trim() || "QQ 测试小号",
+        allowedPeerTitles,
+        submitKey: submitKeyDraft,
+      });
+      await loadSnapshot();
+      setNotice("已保存当前窗口绑定的标签、白名单与提交按键。");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -625,6 +641,15 @@ export function QqWinObserverTab({
                     {binding.enabled ? "停用" : "启用"}
                   </button>
                 ) : null}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleSaveBindingConfig()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-desk-teal/40 bg-desk-teal-soft/40 px-3 text-[12px] text-desk-teal hover:opacity-90 disabled:opacity-50"
+                >
+                  <Save className="size-3.5" aria-hidden="true" />
+                  更新白名单/提交键
+                </button>
               </div>
             </div>
 
@@ -754,7 +779,7 @@ export function QqWinObserverTab({
         </div>
 
         <label className="mt-3 block space-y-1 text-[12px] text-desk-ink-2">
-          <span>允许自动私聊的主人会话顶部标题白名单（每行或逗号分隔，严格精确匹配）</span>
+          <span>允许自动私聊的主人会话顶部标题白名单（每行一个精确标题，保留昵称内逗号等标点，严格精确匹配）</span>
           <textarea
             rows={2}
             value={peersDraft}
