@@ -10,6 +10,8 @@
  */
 import type {
   ApprovalRequest,
+  BookshelfItemView,
+  BookshelfListView,
   BudgetConfigView,
   BudgetCategory,
   CapabilitiesView,
@@ -1314,6 +1316,35 @@ export function createStandaloneMockResponder(
 
   const lifeCheckpoint: LifeCheckpointView | null = null;
 
+  const mockBookshelf: BookshelfItemView[] = [
+    {
+      relativePath: "Books/cosmos-notes.md",
+      title: "宇宙与时间札记",
+      author: "示例作者",
+      format: "md",
+      size: 18_420,
+      modifiedAt: iso(-86_400_000),
+      charOffset: 6_200,
+      totalChars: 12_400,
+      progressPercent: 50,
+      currentChapter: "第二章 时间的尺度",
+      chapterIndex: 2,
+      totalChapters: 4,
+      chunksRead: 3,
+      completed: false,
+      priority: true,
+      paused: false,
+      lastReadAt: iso(-7_200_000),
+      lastNotePath: "Notes/read-cosmos-notes-2026-12-29.md",
+      dossierPath: "Notes/book-dossier-cosmos-notes.md",
+      quotesPath: "Collection/quotes-cosmos-notes.md",
+      runningSummary: "从夜空与钟表出发讨论人类如何感知时间，目前读到相对尺度与记忆的关系。",
+      charactersCount: 2,
+      themesCount: 3,
+      quotesCount: 2,
+    },
+  ];
+
   let mockHomeFiles: {
     relativePath: string;
     subdir: HomeSubdirectory;
@@ -2531,6 +2562,133 @@ export function createStandaloneMockResponder(
           ...(matched.reason ? { reason: matched.reason } : {}),
         };
         return result;
+      }
+      case "life.books.list": {
+        const list: BookshelfListView = {
+          booksDir: "C:\\Users\\example\\.kotana-dev\\home\\Books",
+          books: [...mockBookshelf],
+        };
+        return list;
+      }
+      case "life.books.import": {
+        const sourcePath = typeof args["sourcePath"] === "string" ? args["sourcePath"].trim() : "";
+        const fileNameRaw = typeof args["fileName"] === "string" ? args["fileName"].trim() : "";
+        const contentBase64 = typeof args["contentBase64"] === "string" ? args["contentBase64"].trim() : "";
+        const rawName = sourcePath
+          ? sourcePath.replace(/^["']|["']$/gu, "").split(/[\\/]/u).pop() ?? ""
+          : fileNameRaw;
+        if (!rawName || (!sourcePath && !contentBase64)) {
+          throw new Error("请提供本地文件路径或选择电子书文件");
+        }
+        const lower = rawName.toLowerCase();
+        if (!lower.endsWith(".epub") && !lower.endsWith(".txt") && !lower.endsWith(".md") && !lower.endsWith(".markdown")) {
+          throw new Error("仅支持导入 .epub、.txt、.md 或 .markdown 电子书");
+        }
+        const format = lower.endsWith(".epub") ? "epub" : lower.endsWith(".txt") ? "txt" : "md";
+        const stem = rawName.replace(/\.[^.]+$/u, "");
+        const item: BookshelfItemView = {
+          relativePath: `Books/${rawName}`,
+          title: stem,
+          format,
+          size: 42_000,
+          modifiedAt: iso(),
+          charOffset: 0,
+          totalChars: 0,
+          progressPercent: 0,
+          currentChapter: null,
+          chunksRead: 0,
+          completed: false,
+          priority: false,
+          paused: false,
+          charactersCount: 0,
+          themesCount: 0,
+          quotesCount: 0,
+        };
+        mockBookshelf.unshift(item);
+        return item;
+      }
+      case "life.books.update": {
+        const relativePath = String(args["relativePath"] ?? "").trim();
+        const idx = mockBookshelf.findIndex((b) => b.relativePath === relativePath);
+        if (idx < 0) {
+          throw new Error(`书架中未找到该书籍：${relativePath}`);
+        }
+        const priority = typeof args["priority"] === "boolean" ? args["priority"] : undefined;
+        const paused = typeof args["paused"] === "boolean" ? args["paused"] : undefined;
+        const resetProgress = args["resetProgress"] === true;
+        if (priority === true) {
+          for (let i = 0; i < mockBookshelf.length; i += 1) {
+            if (i !== idx && mockBookshelf[i]!.priority) {
+              mockBookshelf[i] = { ...mockBookshelf[i]!, priority: false };
+            }
+          }
+        }
+        const prev = mockBookshelf[idx]!;
+        const next: BookshelfItemView = {
+          ...prev,
+          ...(priority !== undefined ? { priority, ...(priority ? { paused: false } : {}) } : {}),
+          ...(paused !== undefined ? { paused, ...(paused ? { priority: false } : {}) } : {}),
+          ...(resetProgress
+            ? {
+                charOffset: 0,
+                progressPercent: 0,
+                currentChapter: null,
+                chunksRead: 0,
+                completed: false,
+                charactersCount: 0,
+                themesCount: 0,
+                quotesCount: 0,
+                runningSummary: undefined,
+              }
+            : {}),
+        };
+        mockBookshelf[idx] = next;
+        return next;
+      }
+      case "life.books.readNow": {
+        const relativePath = typeof args["relativePath"] === "string" ? args["relativePath"].trim() : "";
+        const idx = relativePath
+          ? mockBookshelf.findIndex((b) => b.relativePath === relativePath)
+          : mockBookshelf.findIndex((b) => !b.completed && !b.paused);
+        if (idx < 0) {
+          return {
+            state: lifeState,
+            shared: false,
+            skippedReason: "书架里的书都已读完或暂缓",
+          };
+        }
+        const prev = mockBookshelf[idx]!;
+        const nextOffset = Math.min(prev.totalChars || 10_000, prev.charOffset + 2_500);
+        const total = prev.totalChars || 10_000;
+        const completed = nextOffset >= total;
+        const nextPercent = completed ? 100 : Math.min(99, Math.round((nextOffset / total) * 100));
+        mockBookshelf[idx] = {
+          ...prev,
+          charOffset: nextOffset,
+          totalChars: total,
+          progressPercent: nextPercent,
+          chunksRead: prev.chunksRead + 1,
+          completed,
+          lastReadAt: iso(),
+          quotesCount: prev.quotesCount + 1,
+        };
+        const activity: LifeActivityRecordView = {
+          schemaVersion: 1,
+          id: `life-read-${Date.now()}`,
+          kind: "read_book",
+          status: "completed",
+          startedAt: iso(-30_000),
+          endedAt: iso(),
+          summary: `阅读《${prev.title}》（${nextPercent}%），已更新文学档案与原文摘录`,
+          reason: `手动触发阅读《${prev.title}》`,
+          usedApi: true,
+          cognitionLevel: "L3",
+          outputFiles: [prev.dossierPath ?? "Notes/book-dossier-mock.md"],
+          evidenceIds: [`home:${prev.relativePath}`],
+          memoryIds: [],
+        };
+        lifeActivities.push(activity);
+        return { state: lifeState, activity, shared: false };
       }
       case "life.settings.update": {
         const patch = args as UpdateLifeSettingsInput;

@@ -2,6 +2,10 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import type {
   ApprovalRequest,
+  BookshelfItemView,
+  BookshelfListView,
+  ImportBookInputView,
+  UpdateBookStateInputView,
   ApprovalRespondResult,
   ArchiveWithSummaryResultView,
   BackupInspectionView,
@@ -257,6 +261,14 @@ export interface RuntimeBridge {
   listHomeSpace(subdir?: HomeSubdirectory): Promise<readonly HomeFileEntryView[]>;
   /** 只读预览个人空间单个文本文件。 */
   readHomeFile(relativePath: string, maxChars?: number): Promise<HomeFileReadResultView>;
+  /** 读取融合进度与文学档案的书架列表。 */
+  listBookshelf(): Promise<BookshelfListView>;
+  /** 导入本地电子书到个人书架。 */
+  importBook(input: ImportBookInputView): Promise<BookshelfItemView>;
+  /** 更新书架书籍状态（优先/暂缓/重置）。 */
+  updateBookState(input: UpdateBookStateInputView): Promise<BookshelfItemView>;
+  /** 立即阅读指定书籍或当前优先书籍一节。 */
+  readBookNow(relativePath?: string): Promise<LifeTickResultView>;
   /** 更新生命引擎设置。 */
   updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView>;
   /** 触发一次 L0/L1 演进或自主调度。 */
@@ -596,6 +608,10 @@ export function createRuntimeBridge(customInvoke?: TauriInvoke): RuntimeBridge {
     listHomeSpace: (subdir) => transport.listHomeSpace(subdir),
     readHomeFile: (relativePath, maxChars) =>
       transport.readHomeFile(relativePath, maxChars),
+    listBookshelf: () => transport.listBookshelf(),
+    importBook: (input) => transport.importBook(input),
+    updateBookState: (input) => transport.updateBookState(input),
+    readBookNow: (relativePath) => transport.readBookNow(relativePath),
     updateLifeSettings: (patch) => transport.updateLifeSettings(patch),
     tickLife: (allowActivity) => transport.tickLife(allowActivity),
     getWebStatus: () => transport.getWebStatus(),

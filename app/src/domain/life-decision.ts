@@ -23,6 +23,7 @@ export interface UnreadBookCandidate {
   readonly relativePath: string;
   readonly title: string;
   readonly started: boolean;
+  readonly priority?: boolean;
 }
 
 /** 自主网页与订阅探索目标。 */
@@ -173,13 +174,19 @@ export function evaluateActivityDecision(
   } else if (isInCooldown("read_book", completedRecent, nowMs)) {
     excluded.push({ kind: "read_book", reason: "阅读活动仍在冷却期内" });
   } else {
-    const startedBook = context.unreadBooks.find((book) => book.started);
-    const freshBook = context.unreadBooks.find((book) => !book.started);
+    const priorityBook = context.unreadBooks.find((book) => book.priority === true);
+    const startedBook =
+      priorityBook ?? context.unreadBooks.find((book) => book.started);
+    const freshBook = context.unreadBooks.find(
+      (book) => !book.started && book.relativePath !== startedBook?.relativePath,
+    );
     if (startedBook !== undefined) {
       candidates.push({
         kind: "read_book",
         targetId: startedBook.relativePath,
-        targetLabel: startedBook.title,
+        targetLabel: startedBook.priority
+          ? `优先在读《${startedBook.title}》`
+          : startedBook.title,
         estimatedEnergyCost: 0.08,
         estimatedTimeMinutes: 10,
         requiresApi: true,
@@ -401,15 +408,24 @@ function scoreCandidate(
   let environmentFit = 0;
 
   switch (candidate.kind) {
-    case "read_book":
+    case "read_book": {
+      const isPriority =
+        candidate.targetId !== undefined &&
+        context.unreadBooks.some(
+          (book) =>
+            book.relativePath === candidate.targetId && book.priority === true,
+        );
       needSatisfaction = state.needs.curiosity * 0.55 + state.needs.novelty * 0.25;
       interestMatch = personality
         ? (personality.curiosity + personality.openness) * 0.14
         : 0.14;
-      goalProgress = candidate.explorationBand === "exploit" ? 0.16 : 0.08;
+      goalProgress =
+        (candidate.explorationBand === "exploit" ? 0.16 : 0.08) +
+        (isPriority ? 0.18 : 0);
       novelty = candidate.explorationBand === "explore" ? 0.18 : 0.06;
       environmentFit = state.energy >= 0.45 ? 0.08 : -0.14;
       break;
+    }
     case "read_web":
       needSatisfaction = state.needs.curiosity * 0.52 + state.needs.novelty * 0.32;
       interestMatch = personality

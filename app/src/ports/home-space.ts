@@ -20,6 +20,8 @@ export interface HomeFileEntry {
 export interface HomeBookEntry {
   readonly relativePath: string;
   readonly title: string;
+  readonly author?: string;
+  readonly format?: "txt" | "md" | "epub";
   readonly size: number;
   readonly modifiedAt: string;
 }
@@ -28,12 +30,16 @@ export interface HomeBookEntry {
 export interface BookChunkResult {
   readonly relativePath: string;
   readonly title: string;
+  readonly author?: string;
+  readonly format?: "txt" | "md" | "epub";
   readonly text: string;
   readonly startOffset: number;
   readonly nextOffset: number;
   readonly totalChars: number;
   readonly completed: boolean;
   readonly chapterHint: string | null;
+  readonly chapterIndex?: number;
+  readonly totalChapters?: number;
 }
 
 /** 写入个人空间笔记/日记/作品的结果。 */
@@ -59,11 +65,19 @@ export interface HomeSpace {
   ): Promise<BookChunkResult>;
   /** 只读 `<dataDir>/home/` 内的文本文件。 */
   readTextFile(relativePath: string, maxChars?: number): Promise<string>;
-  /** 写入或追加个人空间文件（非追加模式下遇同名自动递增版本后缀，不覆写旧作品）。 */
+  /** 写入或追加个人空间文件（默认不覆写自动递增；显式 `overwrite: true` 时原子覆写同一路径）。 */
   writeNoteFile(input: {
     readonly subdir: WritableHomeSubdirectory;
     readonly fileName: string;
     readonly content: string;
     readonly append?: boolean;
+    readonly overwrite?: boolean;
   }): Promise<WriteHomeFileResult>;
+  /** 可选：将校验后的电子书安全保存至 `Books/` 目录。 */
+  saveBookFile?(input: {
+    readonly fileName: string;
+    readonly data: Buffer;
+  }): Promise<HomeBookEntry>;
+  /** 可选：返回 `Books/` 目录的绝对路径，便于用户手动放入书籍。 */
+  getBooksDirectoryPath?(): string;
 }

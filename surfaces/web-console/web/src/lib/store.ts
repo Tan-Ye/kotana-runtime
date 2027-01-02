@@ -2,6 +2,10 @@ import { useSyncExternalStore } from "react";
 import type {
   ActionableError,
   ApprovalRequest,
+  BookshelfItemView,
+  BookshelfListView,
+  ImportBookInputView,
+  UpdateBookStateInputView,
   ArchiveWithSummaryResultView,
   ExperiencePrivacy,
   EnvironmentSettingsView,
@@ -877,6 +881,22 @@ export class KotanaStore {
 
   readHomeFile(relativePath: string, maxChars?: number): Promise<HomeFileReadResultView> {
     return this.bridge.readHomeFile(relativePath, maxChars);
+  }
+
+  listBookshelf(): Promise<BookshelfListView> {
+    return this.bridge.listBookshelf();
+  }
+
+  importBook(input: ImportBookInputView): Promise<BookshelfItemView> {
+    return this.bridge.importBook(input);
+  }
+
+  updateBookState(input: UpdateBookStateInputView): Promise<BookshelfItemView> {
+    return this.bridge.updateBookState(input);
+  }
+
+  readBookNow(relativePath?: string): Promise<LifeTickResultView> {
+    return this.bridge.readBookNow(relativePath);
   }
 
   updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView> {

@@ -9,10 +9,22 @@
  * 5. 安全停机检查点落盘与离线不累积负面情绪保护；
  * 6. 复用 proactiveDelivery 遵守免打扰/冷却/日上限进行主动轻分享。
  */
-import { extname } from "node:path";
+import { lstat, readFile, realpath } from "node:fs/promises";
+import { basename, extname, isAbsolute, resolve } from "node:path";
 import type { ProactiveDeliveryService } from "companion-presence";
 import type { MemoryService } from "persistent-memory";
+import {
+  MAX_BOOK_FILE_BYTES,
+  resolveBookFormat,
+} from "../adapters/persistence/book-parser.js";
+import {
+  computeReadingPercent,
+  type BookFormat,
+  type BookReadingDossier,
+  type BookshelfItemView,
+} from "../domain/book-reading.js";
 import { createDomainId } from "../domain/identity.js";
+import { assessHardBlockAction } from "../domain/risk-policy.js";
 import {
   LIFE_SCHEMA_VERSION,
   applyActivityOutcomeToState,
@@ -158,6 +170,44 @@ const PREVIEWABLE_HOME_EXTENSIONS = new Set([
 const DEFAULT_HOME_READ_MAX_CHARS = 16_000;
 const MIN_HOME_READ_MAX_CHARS = 1_000;
 const MAX_HOME_READ_MAX_CHARS = 64_000;
+
+/** 通过 IPC base64 直传导入电子书的体积上限（150 KB，严守主界面单行 256 KB 限制）。 */
+const MAX_INLINE_BOOK_UPLOAD_BYTES = 150 * 1024;
+
+/** 系统敏感目录前缀（本地导入硬拦截）。 */
+const SENSITIVE_PATH_PATTERNS = [
+  /^[a-z]:\\windows(?:\\|$)/iu,
+  /^[a-z]:\\program files(?: \(x86\))?(?:\\|$)/iu,
+  /^[a-z]:\\programdata(?:\\|$)/iu,
+  /^[a-z]:\\system volume information(?:\\|$)/iu,
+  /^[a-z]:\\recovery(?:\\|$)/iu,
+  /^\/(?:etc|usr|bin|sbin|sys|proc|boot|System|Library)(?:\/|$)/u,
+];
+
+/** 凭据/密钥文件名硬拦截。 */
+const CREDENTIAL_FILE_PATTERN =
+  /(?:^\.env(?:\.|$)|\.key$|\.pem$|\.pfx$|\.p12$|\.kdbx$|^id_rsa|^id_ed25519|credentials)/iu;
+
+/** 书架列表响应。 */
+export interface BookshelfListResult {
+  readonly booksDir: string;
+  readonly books: readonly BookshelfItemView[];
+}
+
+/** 导入本地书籍输入（二选一：本地路径或 ≤ 150 KB 的 base64）。 */
+export interface ImportBookInput {
+  readonly sourcePath?: string;
+  readonly fileName?: string;
+  readonly contentBase64?: string;
+}
+
+/** 更新书架书籍状态输入。 */
+export interface UpdateBookStateInput {
+  readonly relativePath: string;
+  readonly priority?: boolean;
+  readonly paused?: boolean;
+  readonly resetProgress?: boolean;
+}
 
 /** Life Engine 应用服务。 */
 export class LifeEngineService {
@@ -416,10 +466,11 @@ export class LifeEngineService {
     }
 
     // 第 2 阶段：无副作用预检预算/权限，并执行纯本地 L1 效用决策。
-    const [goals, progressList, books, recentActivities, memories] =
+    const [goals, progressList, dossiers, books, recentActivities, memories] =
       await Promise.all([
         this.lifeStore.loadGoals(),
         this.lifeStore.loadReadingProgress(),
+        this.loadDossiersSafe(),
         this.homeSpace.listBooks(),
         this.lifeStore.listActivities({ limit: 30 }),
         this.memoryService.list({ status: "active" }),
@@ -433,12 +484,19 @@ export class LifeEngineService {
 
     const progressMap = new Map(progressList.map((entry) => [entry.relativePath, entry]));
     const unreadBooks = books
-      .filter((book) => !progressMap.get(book.relativePath)?.completed)
-      .map((book) => ({
-        relativePath: book.relativePath,
-        title: book.title,
-        started: (progressMap.get(book.relativePath)?.charOffset ?? 0) > 0,
-      }));
+      .filter((book) => {
+        const p = progressMap.get(book.relativePath);
+        return !p?.completed && !p?.paused;
+      })
+      .map((book) => {
+        const p = progressMap.get(book.relativePath);
+        return {
+          relativePath: book.relativePath,
+          title: book.title,
+          started: (p?.charOffset ?? 0) > 0,
+          ...(p?.priority ? { priority: true } : {}),
+        };
+      });
     const dayKey = formatLocalDayKey(phase1.nowIso);
     const hasDiaryToday = recentActivities.some(
       (item) =>
@@ -602,6 +660,7 @@ export class LifeEngineService {
           reason: decision.reason,
           bookPath: chosen.targetId!,
           progressList,
+          dossiers,
           goals,
           signal: controller.signal,
           onCheckpoint: async (bookPath, charOffset) => {
@@ -682,6 +741,9 @@ export class LifeEngineService {
 
       if (executed.updatedProgress !== undefined) {
         await this.lifeStore.saveReadingProgress(executed.updatedProgress);
+      }
+      if (executed.updatedDossiers !== undefined) {
+        await this.saveDossiersSafe(executed.updatedDossiers);
       }
       if (executed.updatedGoals !== undefined) {
         await this.lifeStore.saveGoals(executed.updatedGoals);
@@ -864,6 +926,447 @@ export class LifeEngineService {
     return this.lifeStore.loadReadingProgress();
   }
 
+  /** 读取融合书目、进度与文学档案的完整书架列表。 */
+  async listBookshelf(): Promise<BookshelfListResult> {
+    await this.homeSpace.ensureLayout();
+    const [books, progressList, dossiers] = await Promise.all([
+      this.homeSpace.listBooks(),
+      this.lifeStore.loadReadingProgress(),
+      this.loadDossiersSafe(),
+    ]);
+    const progressMap = new Map(progressList.map((entry) => [entry.relativePath, entry]));
+    const dossierMap = new Map(dossiers.map((entry) => [entry.relativePath, entry]));
+
+    const items: BookshelfItemView[] = books.map((book) =>
+      buildBookshelfItemView(
+        book,
+        progressMap.get(book.relativePath),
+        dossierMap.get(book.relativePath),
+      ),
+    );
+    items.sort(compareBookshelfItems);
+
+    return {
+      booksDir: this.homeSpace.getBooksDirectoryPath?.() ?? "home/Books",
+      books: items,
+    };
+  }
+
+  /** 安全导入本地电子书（支持本机路径 ≤ 30 MB 或 base64 轻量上传 ≤ 150 KB）。 */
+  async importBook(input: ImportBookInput): Promise<BookshelfItemView> {
+    if (!this.homeSpace.saveBookFile) {
+      throw new Error("当前个人空间适配器不支持导入电子书");
+    }
+
+    const sourcePathRaw = input.sourcePath?.trim();
+    const contentBase64 = input.contentBase64?.trim();
+    const hasPath = Boolean(sourcePathRaw);
+    const hasBase64 = Boolean(contentBase64);
+    if (hasPath === hasBase64) {
+      throw new Error("请提供 sourcePath（本地文件路径）或 fileName + contentBase64（小文件直传）之一");
+    }
+
+    let fileName: string;
+    let data: Buffer;
+
+    if (hasPath && sourcePathRaw) {
+      const cleanedPath = stripSurroundingQuotes(sourcePathRaw);
+      if (!isAbsolute(cleanedPath)) {
+        throw new Error("请输入完整的绝对文件路径，例如 D:\\Books\\novel.epub");
+      }
+      const absPath = resolve(cleanedPath);
+      assertSafeImportSourcePath(absPath);
+
+      const info = await lstat(absPath).catch(() => null);
+      if (!info) {
+        throw new Error(`未找到文件：${absPath}`);
+      }
+      if (info.isSymbolicLink() || !info.isFile()) {
+        throw new Error("只允许导入普通本地文件，不支持目录或符号链接");
+      }
+      const realAbsPath = await realpath(absPath);
+      assertSafeImportSourcePath(realAbsPath);
+      fileName = basename(absPath);
+      const format = resolveBookFormat(extname(fileName));
+      const realFormat = resolveBookFormat(extname(basename(realAbsPath)));
+      if (format === null || realFormat === null) {
+        throw new Error("仅支持导入 .epub、.txt、.md 或 .markdown 电子书");
+      }
+      if (info.size === 0) {
+        throw new Error("文件内容为空，无法导入");
+      }
+      if (info.size > MAX_BOOK_FILE_BYTES) {
+        throw new Error(
+          `电子书文件过大（最大支持 ${Math.round(MAX_BOOK_FILE_BYTES / 1024 / 1024)} MB），请先拆分或压缩后重试`,
+        );
+      }
+      data = await readFile(realAbsPath);
+    } else {
+      const rawName = input.fileName?.trim() ?? "";
+      if (!rawName) {
+        throw new Error("直传电子书时必须提供 fileName");
+      }
+      const format = resolveBookFormat(extname(rawName));
+      if (format === null) {
+        throw new Error("仅支持导入 .epub、.txt、.md 或 .markdown 电子书");
+      }
+      fileName = basename(rawName.replaceAll("\\", "/"));
+      if (CREDENTIAL_FILE_PATTERN.test(fileName)) {
+        throw new Error("已拦截疑似凭据文件，不允许导入书架");
+      }
+      data = Buffer.from(contentBase64!, "base64");
+      if (data.byteLength === 0) {
+        throw new Error("上传的文件内容为空");
+      }
+      if (data.byteLength > MAX_INLINE_BOOK_UPLOAD_BYTES) {
+        throw new Error(
+          "当前界面直传仅支持 150 KB 以内的小文件；大文件请使用「本机路径导入」或直接放进 Books/ 目录后刷新",
+        );
+      }
+    }
+
+    const saved = await this.homeSpace.saveBookFile({ fileName, data });
+    return buildBookshelfItemView(saved, undefined, undefined);
+  }
+
+  /** 更新书籍状态：设为优先在读、暂缓/继续或重置阅读进度与档案。 */
+  async updateBookState(input: UpdateBookStateInput): Promise<BookshelfItemView> {
+    return this.runSerialized(async () => {
+      const relativePath = input.relativePath.trim().replaceAll("\\", "/");
+      if (!relativePath) {
+        throw new Error("relativePath 不能为空");
+      }
+
+      const books = await this.homeSpace.listBooks();
+      const book = books.find((item) => item.relativePath === relativePath);
+      if (!book) {
+        throw new Error(`书架中未找到该书籍：${relativePath}`);
+      }
+
+      const nowIso = this.now();
+      const [progressList, dossiers] = await Promise.all([
+        this.lifeStore.loadReadingProgress(),
+        this.loadDossiersSafe(),
+      ]);
+
+      let nextProgress = [...progressList];
+      let nextDossiers = [...dossiers];
+      const existingIdx = nextProgress.findIndex(
+        (entry) => entry.relativePath === relativePath,
+      );
+      const existing = existingIdx >= 0 ? nextProgress[existingIdx] : undefined;
+
+      if (input.priority === true) {
+        // 设为优先在读时取消其他书的优先标记。
+        nextProgress = nextProgress.map((entry) =>
+          entry.relativePath === relativePath || !entry.priority
+            ? entry
+            : { ...entry, priority: false },
+        );
+      }
+
+      let updatedEntry: ReadingProgressEntry = existing ?? {
+        relativePath: book.relativePath,
+        title: book.title,
+        ...(book.author ? { author: book.author } : {}),
+        ...(book.format ? { format: book.format } : {}),
+        charOffset: 0,
+        totalChars: 0,
+        completed: false,
+        chunksRead: 0,
+        lastReadAt: nowIso,
+        lastExcerptHash: "",
+      };
+
+      if (input.resetProgress === true) {
+        updatedEntry = {
+          relativePath: book.relativePath,
+          title: book.title,
+          ...(book.author ? { author: book.author } : {}),
+          ...(book.format ? { format: book.format } : {}),
+          charOffset: 0,
+          totalChars: existing?.totalChars ?? 0,
+          completed: false,
+          chunksRead: 0,
+          lastReadAt: nowIso,
+          lastExcerptHash: "",
+          currentChapter: null,
+          ...(updatedEntry.priority !== undefined
+            ? { priority: updatedEntry.priority }
+            : {}),
+          ...(updatedEntry.paused !== undefined ? { paused: updatedEntry.paused } : {}),
+        };
+        nextDossiers = nextDossiers.filter(
+          (entry) => entry.relativePath !== relativePath,
+        );
+      }
+
+      if (input.priority !== undefined) {
+        updatedEntry = {
+          ...updatedEntry,
+          priority: input.priority,
+          ...(input.priority ? { paused: false } : {}),
+        };
+      }
+      if (input.paused !== undefined) {
+        updatedEntry = {
+          ...updatedEntry,
+          paused: input.paused,
+          ...(input.paused ? { priority: false } : {}),
+        };
+      }
+
+      const updatedIdx = nextProgress.findIndex(
+        (entry) => entry.relativePath === relativePath,
+      );
+      if (updatedIdx >= 0) {
+        nextProgress[updatedIdx] = updatedEntry;
+      } else {
+        nextProgress.push(updatedEntry);
+      }
+
+      await this.lifeStore.saveReadingProgress(nextProgress);
+      if (input.resetProgress === true) {
+        await this.saveDossiersSafe(nextDossiers);
+      }
+
+      const matchingDossier = nextDossiers.find(
+        (entry) => entry.relativePath === relativePath,
+      );
+      return buildBookshelfItemView(book, updatedEntry, matchingDossier);
+    });
+  }
+
+  /** 立即阅读指定书籍（或当前优先/在读书籍）的一节。 */
+  async readBookNow(
+    input: { readonly relativePath?: string } = {},
+  ): Promise<LifeTickResult> {
+    const controller = new AbortController();
+    const activityId = `life-${createDomainId()}`;
+
+    // 在临界区内原子完成前置校验与槽位占位，防止双击或后台 tick 并发覆写。
+    const slot = await this.runSerialized(async () => {
+      const state = await this.ensureInitializedLocked();
+      const nowIso = this.now();
+      const isPaused = this.paused || (this.executionControl?.isPaused() ?? false);
+      if (isPaused) {
+        return { ok: false as const, state, skippedReason: "系统处于暂停状态" };
+      }
+      if (this.inUserConversation) {
+        return { ok: false as const, state, skippedReason: "正在响应用户对话" };
+      }
+      if (this.activeController !== null) {
+        return { ok: false as const, state, skippedReason: "已有在途自主活动" };
+      }
+      this.activeController = controller;
+      this.activeInterruptReason = null;
+      this.activeActivityMeta = { id: activityId, kind: "read_book" };
+      return { ok: true as const, state, nowIso };
+    });
+
+    if (!slot.ok) {
+      return {
+        state: slot.state,
+        shared: false,
+        skippedReason: slot.skippedReason,
+      };
+    }
+
+    const phase1 = { state: slot.state, nowIso: slot.nowIso };
+    let unregisterRun: (() => void) | undefined;
+
+    try {
+      const [goals, progressList, dossiers, books] = await Promise.all([
+        this.lifeStore.loadGoals(),
+        this.lifeStore.loadReadingProgress(),
+        this.loadDossiersSafe(),
+        this.homeSpace.listBooks(),
+      ]);
+      if (books.length === 0) {
+        return {
+          state: phase1.state,
+          shared: false,
+          skippedReason: "书架还没有书籍，请先导入 .epub、.txt 或 .md",
+        };
+      }
+
+      const progressMap = new Map(progressList.map((entry) => [entry.relativePath, entry]));
+      let targetBook = input.relativePath
+        ? books.find((item) => item.relativePath === input.relativePath!.trim().replaceAll("\\", "/"))
+        : undefined;
+      if (input.relativePath && !targetBook) {
+        throw new Error(`书架中未找到该书籍：${input.relativePath}`);
+      }
+      if (!targetBook) {
+        const unread = books.filter(
+          (item) => !progressMap.get(item.relativePath)?.completed && !progressMap.get(item.relativePath)?.paused,
+        );
+        targetBook =
+          unread.find((item) => progressMap.get(item.relativePath)?.priority) ??
+          unread.find((item) => (progressMap.get(item.relativePath)?.charOffset ?? 0) > 0) ??
+          unread[0];
+      }
+      if (!targetBook) {
+        return {
+          state: phase1.state,
+          shared: false,
+          skippedReason: "书架里的书都已读完或暂缓",
+        };
+      }
+      if (progressMap.get(targetBook.relativePath)?.completed) {
+        return {
+          state: phase1.state,
+          shared: false,
+          skippedReason: `《${targetBook.title}》已经读完，如需重读请先重置进度`,
+        };
+      }
+
+      unregisterRun = this.executionControl?.registerRun?.(controller);
+      if (this.activeActivityMeta !== null) {
+        this.activeActivityMeta.bookPath = targetBook.relativePath;
+      }
+
+      const reason = `手动触发阅读《${targetBook.title}》`;
+      await this.runSerialized(async () => {
+        const current = await this.ensureInitializedLocked();
+        await this.persistState(
+          transitionAttention(current, {
+            focus: "active_autonomous_activity",
+            activityId,
+            activityKind: "read_book",
+            focusDepth: 0.75,
+            interruptible: true,
+            note: reason,
+            nowIso: phase1.nowIso,
+          }),
+        );
+      });
+
+      const activityDeps = {
+        homeSpace: this.homeSpace,
+        cognitionGateway: this.cognitionGateway,
+        experienceService: this.experienceService,
+        memoryService: this.memoryService,
+        getIndividualId: async () =>
+          (await this.individualReader.getSnapshot()).state.identity.individualId,
+        ...(this.webExplorerService === undefined
+          ? {}
+          : { webExplorerService: this.webExplorerService }),
+      };
+
+      let resultRecord: LifeActivityRecord;
+      let createdGoal = false;
+      try {
+        const executed = await executeReadBookActivity(activityDeps, {
+          activityId,
+          startedAt: phase1.nowIso,
+          endedAt: () => this.now(),
+          reason,
+          bookPath: targetBook.relativePath,
+          progressList,
+          dossiers,
+          goals,
+          signal: controller.signal,
+          manual: true,
+          onCheckpoint: async (bookPath, charOffset) => {
+            if (this.activeActivityMeta !== null) {
+              this.activeActivityMeta.bookPath = bookPath;
+              this.activeActivityMeta.charOffset = charOffset;
+            }
+          },
+        });
+        if (executed.updatedProgress !== undefined) {
+          await this.lifeStore.saveReadingProgress(executed.updatedProgress);
+        }
+        if (executed.updatedDossiers !== undefined) {
+          await this.saveDossiersSafe(executed.updatedDossiers);
+        }
+        if (executed.updatedGoals !== undefined) {
+          await this.lifeStore.saveGoals(executed.updatedGoals);
+        }
+        createdGoal = executed.createdGoal !== undefined;
+        resultRecord = executed.record;
+      } catch (error) {
+        const endedAt = this.now();
+        const interrupted = controller.signal.aborted || isAbortError(error);
+        resultRecord = interrupted
+          ? {
+              schemaVersion: LIFE_SCHEMA_VERSION,
+              id: activityId,
+              kind: "read_book",
+              status: "interrupted",
+              startedAt: phase1.nowIso,
+              endedAt,
+              summary: `活动因 ${this.activeInterruptReason ?? "shutdown"} 中断，已保留现场检查点`,
+              reason,
+              usedApi: false,
+              cognitionLevel: "L3",
+              outputFiles: [],
+              evidenceIds: [],
+              memoryIds: [],
+              interruptedBy: this.activeInterruptReason ?? "shutdown",
+            }
+          : {
+              schemaVersion: LIFE_SCHEMA_VERSION,
+              id: activityId,
+              kind: "read_book",
+              status: "failed",
+              startedAt: phase1.nowIso,
+              endedAt,
+              summary: `阅读失败：${error instanceof Error ? error.message : String(error)}`,
+              reason,
+              usedApi: true,
+              cognitionLevel: "L3",
+              outputFiles: [],
+              evidenceIds: [],
+              memoryIds: [],
+              error: error instanceof Error ? error.message : String(error),
+            };
+      }
+
+      await this.lifeStore.appendActivity(resultRecord);
+      if (resultRecord.status === "completed") {
+        await this.lifeStore.clearCheckpoint().catch(() => undefined);
+      }
+
+      const finalState = await this.runSerialized(async () => {
+        const current = await this.ensureInitializedLocked();
+        let next = applyActivityOutcomeToState(current, {
+          kind: "read_book",
+          completed: resultRecord.status === "completed",
+          nowIso: resultRecord.endedAt,
+          createdGoal,
+        });
+        if (next.attention.activityId === activityId) {
+          next = transitionAttention(next, {
+            focus: this.paused
+              ? "emergency_stop"
+              : this.inUserConversation
+                ? "user_conversation"
+                : "idle_background",
+            nowIso: resultRecord.endedAt,
+          });
+        }
+        await this.persistState(next);
+        return next;
+      });
+
+      return {
+        state: finalState,
+        activity: resultRecord,
+        shared: false,
+        ...(resultRecord.status === "skipped"
+          ? { skippedReason: resultRecord.reason }
+          : {}),
+      };
+    } finally {
+      unregisterRun?.();
+      this.activeController = null;
+      this.activeActivityMeta = null;
+      this.activeInterruptReason = null;
+    }
+  }
+
   /** 浏览个人空间 `<dataDir>/home/`。 */
   async listHomeSpace(
     subdir?: HomeSubdirectory,
@@ -1040,9 +1543,11 @@ export class LifeEngineService {
     const sinceIso = new Date(
       Date.parse(nowIso) - PROMPT_ACTIVITY_WINDOW_MS,
     ).toISOString();
-    const [activities, goals] = await Promise.all([
+    const [activities, goals, progressList, dossiers] = await Promise.all([
       this.lifeStore.listActivities({ since: sinceIso, limit: 20 }),
       this.lifeStore.loadGoals(),
+      this.lifeStore.loadReadingProgress(),
+      this.loadDossiersSafe(),
     ]);
 
     const completed = activities
@@ -1063,13 +1568,67 @@ export class LifeEngineService {
         status: goal.status,
       }));
 
+    const dossierMap = new Map(dossiers.map((item) => [item.relativePath, item]));
+    const readingEntries = progressList.filter(
+      (entry) => !entry.relativePath.startsWith("web:") && entry.chunksRead > 0,
+    );
+    const activeBook = [...readingEntries]
+      .filter((entry) => !entry.completed)
+      .sort((a, b) => {
+        if (Boolean(a.priority) !== Boolean(b.priority)) return a.priority ? -1 : 1;
+        return Date.parse(b.lastReadAt) - Date.parse(a.lastReadAt);
+      })[0];
+    const finishedBook = [...readingEntries]
+      .filter((entry) => entry.completed)
+      .sort((a, b) => Date.parse(b.lastReadAt) - Date.parse(a.lastReadAt))[0];
+    const pickedBooks = [activeBook, finishedBook].filter(
+      (item): item is ReadingProgressEntry => item !== undefined,
+    );
+    const readingBooks = pickedBooks.map((entry) => {
+      const dossier = dossierMap.get(entry.relativePath);
+      const lastQuote = dossier?.favoriteQuotes.at(-1);
+      const chars = dossier?.characters
+        .slice(0, 5)
+        .map((c) => `${c.name}（${c.note}）`)
+        .join("；");
+      return {
+        title: entry.title,
+        ...(entry.author ? { author: entry.author } : {}),
+        progressPercent: computeReadingPercent(
+          entry.charOffset,
+          entry.totalChars,
+          entry.completed,
+        ),
+        completed: entry.completed,
+        ...(entry.currentChapter ? { currentChapter: entry.currentChapter } : {}),
+        ...(dossier?.runningSummary
+          ? { runningSummary: dossier.runningSummary.slice(0, 260) }
+          : {}),
+        ...(chars ? { charactersSummary: chars } : {}),
+        ...(lastQuote ? { recentQuote: lastQuote.quote.slice(0, 120) } : {}),
+      };
+    });
+
     return {
       mood: state.mood.current,
       energy: state.energy,
       attentionFocus: state.attention.focus,
       openGoals,
       recentActivities: completed,
+      ...(readingBooks.length > 0 ? { readingBooks } : {}),
     };
+  }
+
+  private async loadDossiersSafe(): Promise<readonly BookReadingDossier[]> {
+    if (!this.lifeStore.loadBookDossiers) return [];
+    return this.lifeStore.loadBookDossiers();
+  }
+
+  private async saveDossiersSafe(
+    dossiers: readonly BookReadingDossier[],
+  ): Promise<void> {
+    if (!this.lifeStore.saveBookDossiers) return;
+    await this.lifeStore.saveBookDossiers(dossiers);
   }
 
   /** 幂等初始化 `<dataDir>/home/`、`settings.json` 与 `state.json`。 */
@@ -1205,4 +1764,106 @@ function computeElapsedMs(previousIso: string, nowIso: string): number {
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
+}
+
+function stripSurroundingQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function assertSafeImportSourcePath(absPath: string): void {
+  const fileName = basename(absPath);
+  if (CREDENTIAL_FILE_PATTERN.test(fileName)) {
+    throw new Error("已拦截疑似凭据或密钥文件，不允许导入书架");
+  }
+  if (SENSITIVE_PATH_PATTERNS.some((pattern) => pattern.test(absPath))) {
+    throw new Error("不允许从系统核心目录导入文件");
+  }
+  const hardBlock = assessHardBlockAction(`读取并导入 ${absPath}`);
+  if (hardBlock !== null) {
+    throw new Error(hardBlock.reason);
+  }
+}
+
+function buildBookshelfItemView(
+  book: {
+    readonly relativePath: string;
+    readonly title: string;
+    readonly author?: string;
+    readonly format?: BookFormat;
+    readonly size: number;
+    readonly modifiedAt: string;
+  },
+  progress: ReadingProgressEntry | undefined,
+  dossier: BookReadingDossier | undefined,
+): BookshelfItemView {
+  const inferredFormat =
+    progress?.format ??
+    book.format ??
+    resolveBookFormat(extname(book.relativePath)) ??
+    "txt";
+  const charOffset = progress?.charOffset ?? 0;
+  const totalChars = progress?.totalChars ?? 0;
+  const completed = progress?.completed ?? false;
+  const author = progress?.author ?? dossier?.author ?? book.author;
+  const reviewWorkPath = progress?.reviewWorkPath ?? dossier?.reviewWorkPath;
+
+  return {
+    relativePath: book.relativePath,
+    title: progress?.title ?? dossier?.title ?? book.title,
+    ...(author ? { author } : {}),
+    format: inferredFormat,
+    size: book.size,
+    modifiedAt: book.modifiedAt,
+    charOffset,
+    totalChars,
+    progressPercent: computeReadingPercent(charOffset, totalChars, completed),
+    currentChapter: progress?.currentChapter ?? dossier?.lastChapter ?? null,
+    ...(progress?.chapterIndex !== undefined
+      ? { chapterIndex: progress.chapterIndex }
+      : {}),
+    ...(progress?.totalChapters !== undefined
+      ? { totalChapters: progress.totalChapters }
+      : {}),
+    chunksRead: progress?.chunksRead ?? dossier?.chunksRead ?? 0,
+    completed,
+    priority: progress?.priority === true,
+    paused: progress?.paused === true,
+    ...(progress?.lastReadAt ? { lastReadAt: progress.lastReadAt } : {}),
+    ...(progress?.lastNotePath ? { lastNotePath: progress.lastNotePath } : {}),
+    ...(progress?.dossierPath ? { dossierPath: progress.dossierPath } : {}),
+    ...(progress?.quotesPath ? { quotesPath: progress.quotesPath } : {}),
+    ...(reviewWorkPath ? { reviewWorkPath } : {}),
+    ...(dossier?.runningSummary ? { runningSummary: dossier.runningSummary } : {}),
+    charactersCount: dossier?.characters.length ?? 0,
+    themesCount: dossier?.themes.length ?? 0,
+    quotesCount: dossier?.favoriteQuotes.length ?? 0,
+  };
+}
+
+function compareBookshelfItems(
+  a: BookshelfItemView,
+  b: BookshelfItemView,
+): number {
+  if (a.priority !== b.priority) return a.priority ? -1 : 1;
+  const rank = (item: BookshelfItemView): number => {
+    if (item.paused) return 3;
+    if (item.completed) return 2;
+    if (item.chunksRead > 0 || item.charOffset > 0) return 0;
+    return 1;
+  };
+  const ra = rank(a);
+  const rb = rank(b);
+  if (ra !== rb) return ra - rb;
+  if (a.lastReadAt && b.lastReadAt && a.lastReadAt !== b.lastReadAt) {
+    return Date.parse(b.lastReadAt) - Date.parse(a.lastReadAt);
+  }
+  return a.title.localeCompare(b.title);
 }

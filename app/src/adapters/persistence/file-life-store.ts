@@ -10,6 +10,10 @@ import {
 import { dirname, resolve } from "node:path";
 import { FileWriteQueue } from "persistent-memory/adapters";
 import {
+  isBookReadingDossier,
+  type BookReadingDossier,
+} from "../../domain/book-reading.js";
+import {
   LIFE_SCHEMA_VERSION,
   LifeDomainError,
   isLifeActivityRecord,
@@ -55,6 +59,7 @@ export class FileLifeStore implements LifeStore {
   private readonly settingsPath: string;
   private readonly goalsPath: string;
   private readonly readingProgressPath: string;
+  private readonly bookDossiersPath: string;
   private readonly checkpointPath: string;
   private readonly activityLogPath: string;
   private readonly writeQueue: FileWriteQueue;
@@ -73,6 +78,7 @@ export class FileLifeStore implements LifeStore {
     this.settingsPath = resolve(this.lifeDir, "settings.json");
     this.goalsPath = resolve(this.lifeDir, "goals.json");
     this.readingProgressPath = resolve(this.lifeDir, "reading-progress.json");
+    this.bookDossiersPath = resolve(this.lifeDir, "book-dossiers.json");
     this.checkpointPath = resolve(this.lifeDir, "checkpoint.json");
     this.activityLogPath = resolve(this.lifeDir, "activity-log.jsonl");
     this.writeQueue = options.writeQueue ?? new FileWriteQueue();
@@ -126,6 +132,26 @@ export class FileLifeStore implements LifeStore {
       "life-reading-progress",
       this.readingProgressPath,
       [...entries],
+    );
+  }
+
+  async loadBookDossiers(): Promise<readonly BookReadingDossier[]> {
+    const data = await this.readEnvelope(
+      "life-book-dossiers",
+      this.bookDossiersPath,
+      (value): value is BookReadingDossier[] =>
+        Array.isArray(value) && value.every((item) => isBookReadingDossier(item)),
+    );
+    return data ?? [];
+  }
+
+  async saveBookDossiers(
+    dossiers: readonly BookReadingDossier[],
+  ): Promise<void> {
+    await this.writeEnvelope(
+      "life-book-dossiers",
+      this.bookDossiersPath,
+      [...dossiers],
     );
   }
 

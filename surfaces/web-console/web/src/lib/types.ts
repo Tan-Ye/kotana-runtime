@@ -1808,6 +1808,59 @@ export interface HomeFileEntryView {
   readonly modifiedAt: string;
 }
 
+/** 书架支持的电子书格式。 */
+export type BookFormatView = "txt" | "md" | "epub";
+
+/** 融合书目、阅读进度与文学档案的书架条目视图。 */
+export interface BookshelfItemView {
+  readonly relativePath: string;
+  readonly title: string;
+  readonly author?: string;
+  readonly format: BookFormatView;
+  readonly size: number;
+  readonly modifiedAt: string;
+  readonly charOffset: number;
+  readonly totalChars: number;
+  readonly progressPercent: number;
+  readonly currentChapter: string | null;
+  readonly chapterIndex?: number;
+  readonly totalChapters?: number;
+  readonly chunksRead: number;
+  readonly completed: boolean;
+  readonly priority: boolean;
+  readonly paused: boolean;
+  readonly lastReadAt?: string;
+  readonly lastNotePath?: string;
+  readonly dossierPath?: string;
+  readonly quotesPath?: string;
+  readonly reviewWorkPath?: string;
+  readonly runningSummary?: string;
+  readonly charactersCount: number;
+  readonly themesCount: number;
+  readonly quotesCount: number;
+}
+
+/** 书架列表接口响应。 */
+export interface BookshelfListView {
+  readonly booksDir: string;
+  readonly books: readonly BookshelfItemView[];
+}
+
+/** 导入本地电子书输入。 */
+export interface ImportBookInputView {
+  readonly sourcePath?: string;
+  readonly fileName?: string;
+  readonly contentBase64?: string;
+}
+
+/** 更新书架书籍状态输入。 */
+export interface UpdateBookStateInputView {
+  readonly relativePath: string;
+  readonly priority?: boolean;
+  readonly paused?: boolean;
+  readonly resetProgress?: boolean;
+}
+
 /** 个人空间单文件只读预览结果。 */
 export interface HomeFileReadResultView {
   readonly relativePath: string;

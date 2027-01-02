@@ -352,7 +352,7 @@ async function dispatchMessage(
   }
 
   if (line === "/life" || line.startsWith("/life ")) {
-    await handleLifeCommand(line, runtime, write);
+    await handleLifeCommand(line, runtime, write, options.origin);
     return sessionId;
   }
 
@@ -1729,6 +1729,7 @@ async function handleLifeCommand(
   line: string,
   runtime: MessageHandlerRuntime,
   write: (text: string) => void,
+  origin?: string,
 ): Promise<void> {
   const engine = runtime.lifeEngine;
   if (!engine) {
@@ -1760,7 +1761,7 @@ async function handleLifeCommand(
         ? [`最近检查点：${checkpoint.reason}（${checkpoint.savedAt}）— ${checkpoint.note}`]
         : []),
       "",
-      "用法：/life [status|activities|goals|home|on|off|tick|web]",
+      "用法：/life [status|activities|goals|home|books|on|off|tick|web]",
     ];
     write(lines.join("\n") + "\n");
     return;
@@ -1856,6 +1857,112 @@ async function handleLifeCommand(
     return;
   }
 
+  if (sub === "books") {
+    const booksRest = rest.slice("books".length).trim();
+    const parts = booksRest ? booksRest.split(/\s+/u) : [];
+    const action = parts[0] ?? "list";
+    const argRest = booksRest.slice(action.length).trim();
+    const shelf = await engine.listBookshelf();
+
+    const findBook = (query: string) => {
+      const normalized = query.trim().replace(/^["']|["']$/gu, "").replaceAll("\\", "/");
+      return shelf.books.find(
+        (b) =>
+          b.relativePath === normalized ||
+          b.title === normalized ||
+          b.relativePath.endsWith(`/${normalized}`) ||
+          b.title.includes(normalized),
+      );
+    };
+
+    if (action === "list") {
+      if (shelf.books.length === 0) {
+        write(
+          `书架还没有书籍。可将 .epub、.txt 或 .md 放入 ${shelf.booksDir}，或运行 /life books import <本地路径>。\n`,
+        );
+        return;
+      }
+      const lines = [`书架目录：${shelf.booksDir}（共 ${shelf.books.length} 本）`];
+      for (const b of shelf.books) {
+        const flags = [
+          b.priority ? "优先" : "",
+          b.paused ? "暂缓" : "",
+          b.completed ? "已读完" : `${b.progressPercent}%`,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        lines.push(
+          `  - 《${b.title}》${b.author ? `（${b.author}）` : ""} [${b.format.toUpperCase()} · ${flags}]${b.currentChapter ? ` · ${b.currentChapter}` : ""}  ${b.relativePath}`,
+        );
+      }
+      lines.push(
+        "用法：/life books [list|import <本地路径>|pin <书名>|pause <书名>|resume <书名>|read [书名]]",
+      );
+      write(`${lines.join("\n")}\n`);
+      return;
+    }
+
+    if (action === "import") {
+      if (origin === "qq") {
+        throw new Error("远程渠道不允许导入本机文件，请在本机命令行或主界面操作。");
+      }
+      if (!argRest) throw new Error("用法：/life books import <本地文件路径>");
+      const imported = await engine.importBook({ sourcePath: argRest });
+      write(
+        `已导入《${imported.title}》${imported.author ? `（${imported.author}）` : ""} [${imported.format.toUpperCase()}] -> ${imported.relativePath}\n`,
+      );
+      return;
+    }
+
+    if (action === "pin") {
+      if (!argRest) throw new Error("用法：/life books pin <书名或路径>");
+      const target = findBook(argRest);
+      if (!target) throw new Error(`书架中未找到：${argRest}`);
+      const updated = await engine.updateBookState({
+        relativePath: target.relativePath,
+        priority: true,
+      });
+      write(`已将《${updated.title}》设为优先在读。\n`);
+      return;
+    }
+
+    if (action === "pause" || action === "resume") {
+      if (!argRest) throw new Error(`用法：/life books ${action} <书名或路径>`);
+      const target = findBook(argRest);
+      if (!target) throw new Error(`书架中未找到：${argRest}`);
+      const updated = await engine.updateBookState({
+        relativePath: target.relativePath,
+        paused: action === "pause",
+      });
+      write(
+        action === "pause"
+          ? `已暂缓阅读《${updated.title}》。\n`
+          : `已恢复阅读《${updated.title}》。\n`,
+      );
+      return;
+    }
+
+    if (action === "read") {
+      const target = argRest ? findBook(argRest) : undefined;
+      if (argRest && !target) throw new Error(`书架中未找到：${argRest}`);
+      const result = await engine.readBookNow(
+        target ? { relativePath: target.relativePath } : {},
+      );
+      if (result.activity) {
+        write(
+          `已完成一节阅读（${result.activity.status}）：${result.activity.summary}\n`,
+        );
+        return;
+      }
+      write(`未执行阅读：${result.skippedReason ?? "当前条件不满足"}\n`);
+      return;
+    }
+
+    throw new Error(
+      "用法：/life books [list|import <本地路径>|pin <书名>|pause <书名>|resume <书名>|read [书名]]",
+    );
+  }
+
   if (sub === "home") {
     const files = await engine.listHomeSpace();
     if (files.length === 0) {
@@ -1894,7 +2001,7 @@ async function handleLifeCommand(
     return;
   }
 
-  throw new Error("用法：/life [status|activities|goals|home|on|off|tick|web]");
+  throw new Error("用法：/life [status|activities|goals|home|books|on|off|tick|web]");
 }
 
 /** /growth：查看成长与反思进度（兴趣、长期目标、作品、实证技能、周期反思）。 */

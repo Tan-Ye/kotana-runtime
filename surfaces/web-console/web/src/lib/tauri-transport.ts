@@ -1,5 +1,9 @@
 import type {
   ApprovalRequest,
+  BookshelfItemView,
+  BookshelfListView,
+  ImportBookInputView,
+  UpdateBookStateInputView,
   ArchiveWithSummaryResultView,
   ExperiencePrivacy,
   EnvironmentSettingsView,
@@ -211,6 +215,10 @@ export interface ReadOnlyRuntimeTransport {
   listLifeGoals(): Promise<readonly LifeGoalView[]>;
   listHomeSpace(subdir?: HomeSubdirectory): Promise<readonly HomeFileEntryView[]>;
   readHomeFile(relativePath: string, maxChars?: number): Promise<HomeFileReadResultView>;
+  listBookshelf(): Promise<BookshelfListView>;
+  importBook(input: ImportBookInputView): Promise<BookshelfItemView>;
+  updateBookState(input: UpdateBookStateInputView): Promise<BookshelfItemView>;
+  readBookNow(relativePath?: string): Promise<LifeTickResultView>;
   updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView>;
   tickLife(allowActivity?: boolean): Promise<LifeTickResultView>;
   getWebStatus(): Promise<WebExplorerStatusView>;
@@ -519,6 +527,22 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
 
   readHomeFile(relativePath: string, maxChars?: number): Promise<HomeFileReadResultView> {
     return this.request("life.home.read", { relativePath, ...(maxChars === undefined ? {} : { maxChars }) });
+  }
+
+  listBookshelf(): Promise<BookshelfListView> {
+    return this.request("life.books.list", null);
+  }
+
+  importBook(input: ImportBookInputView): Promise<BookshelfItemView> {
+    return this.request("life.books.import", input);
+  }
+
+  updateBookState(input: UpdateBookStateInputView): Promise<BookshelfItemView> {
+    return this.request("life.books.update", input);
+  }
+
+  readBookNow(relativePath?: string): Promise<LifeTickResultView> {
+    return this.request("life.books.readNow", relativePath ? { relativePath } : null);
   }
 
   updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView> {

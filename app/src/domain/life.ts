@@ -20,7 +20,7 @@ export const HOME_SUBDIRECTORIES = [
 export type HomeSubdirectory = (typeof HOME_SUBDIRECTORIES)[number];
 
 /** 可写入的个人空间创作目录。 */
-export type WritableHomeSubdirectory = "Notes" | "Diary" | "Works";
+export type WritableHomeSubdirectory = "Notes" | "Diary" | "Works" | "Collection";
 
 /** 7 维并行情绪键名（多情绪共存，不彼此覆写）。 */
 export const EMOTION_KEYS = [
@@ -325,6 +325,8 @@ export interface LifeGoal {
 export interface ReadingProgressEntry {
   readonly relativePath: string;
   readonly title: string;
+  readonly author?: string;
+  readonly format?: "txt" | "md" | "epub";
   readonly charOffset: number;
   readonly totalChars: number;
   readonly completed: boolean;
@@ -332,6 +334,14 @@ export interface ReadingProgressEntry {
   readonly lastReadAt: string;
   readonly lastExcerptHash: string;
   readonly lastNotePath?: string;
+  readonly currentChapter?: string | null;
+  readonly chapterIndex?: number;
+  readonly totalChapters?: number;
+  readonly priority?: boolean;
+  readonly paused?: boolean;
+  readonly dossierPath?: string;
+  readonly quotesPath?: string;
+  readonly reviewWorkPath?: string;
 }
 
 /** 活动执行结果状态。 */
@@ -1162,11 +1172,37 @@ export function isLifeGoal(value: unknown): value is LifeGoal {
   );
 }
 
-/** 校验 ReadingProgressEntry 结构完整性。 */
+/** 校验 ReadingProgressEntry 结构完整性（向后兼容旧版记录）。 */
 export function isReadingProgressEntry(
   value: unknown,
 ): value is ReadingProgressEntry {
   if (!isRecord(value)) return false;
+  const formatOk =
+    value.format === undefined ||
+    value.format === "txt" ||
+    value.format === "md" ||
+    value.format === "epub";
+  const authorOk = value.author === undefined || typeof value.author === "string";
+  const currentChapterOk =
+    value.currentChapter === undefined ||
+    value.currentChapter === null ||
+    typeof value.currentChapter === "string";
+  const chapterIndexOk =
+    value.chapterIndex === undefined ||
+    (typeof value.chapterIndex === "number" && Number.isFinite(value.chapterIndex));
+  const totalChaptersOk =
+    value.totalChapters === undefined ||
+    (typeof value.totalChapters === "number" && Number.isFinite(value.totalChapters));
+  const priorityOk =
+    value.priority === undefined || typeof value.priority === "boolean";
+  const pausedOk = value.paused === undefined || typeof value.paused === "boolean";
+  const dossierPathOk =
+    value.dossierPath === undefined || typeof value.dossierPath === "string";
+  const quotesPathOk =
+    value.quotesPath === undefined || typeof value.quotesPath === "string";
+  const reviewWorkPathOk =
+    value.reviewWorkPath === undefined || typeof value.reviewWorkPath === "string";
+
   return (
     typeof value.relativePath === "string" &&
     typeof value.title === "string" &&
@@ -1177,7 +1213,17 @@ export function isReadingProgressEntry(
     typeof value.completed === "boolean" &&
     typeof value.chunksRead === "number" &&
     typeof value.lastReadAt === "string" &&
-    typeof value.lastExcerptHash === "string"
+    typeof value.lastExcerptHash === "string" &&
+    formatOk &&
+    authorOk &&
+    currentChapterOk &&
+    chapterIndexOk &&
+    totalChaptersOk &&
+    priorityOk &&
+    pausedOk &&
+    dossierPathOk &&
+    quotesPathOk &&
+    reviewWorkPathOk
   );
 }
 

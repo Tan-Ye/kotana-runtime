@@ -692,3 +692,44 @@ test("离线桩完整走通 QQ 窗口私聊 9 个 qqwin.* 接口与 confirm=true
   const cleared = await store.clearQqWinBinding(true);
   assert.deepEqual(cleared, { cleared: true });
 });
+
+test("离线桩支持书架与文学阅读 4 个 life.books.* 接口", async () => {
+  const responder = createStandaloneMockResponder("D:/kotana-test-books");
+  const invoke = createStandaloneMockInvoke(responder);
+  const transport = new TauriReadOnlyTransport({ invoke });
+  const store = new KotanaStore(transport as never);
+
+  const initial = await store.listBookshelf();
+  assert.ok(initial.books.length >= 1);
+  assert.ok(initial.booksDir.includes("Books"));
+
+  await assert.rejects(store.importBook({ sourcePath: "D:\\Books\\bad.exe" }));
+  const imported = await store.importBook({ sourcePath: "D:\\Books\\小王子.epub" });
+  assert.equal(imported.format, "epub");
+  assert.equal(imported.title, "小王子");
+
+  const pinned = await store.updateBookState({
+    relativePath: imported.relativePath,
+    priority: true,
+  });
+  assert.equal(pinned.priority, true);
+
+  const paused = await store.updateBookState({
+    relativePath: imported.relativePath,
+    paused: true,
+  });
+  assert.equal(paused.paused, true);
+  assert.equal(paused.priority, false);
+
+  await store.updateBookState({
+    relativePath: imported.relativePath,
+    paused: false,
+  });
+  const readResult = await store.readBookNow(imported.relativePath);
+  assert.equal(readResult.activity?.kind, "read_book");
+  assert.equal(readResult.activity?.status, "completed");
+
+  const after = await store.listBookshelf();
+  const updated = after.books.find((b) => b.relativePath === imported.relativePath);
+  assert.ok(updated && updated.chunksRead === 1);
+});

@@ -27,6 +27,13 @@ import type {
   HomeSpace,
   WriteHomeFileResult,
 } from "../../ports/home-space.js";
+import {
+  MAX_BOOK_FILE_BYTES,
+  parseBookBuffer,
+  resolveBookFormat,
+  sliceBookChunk,
+  type ParsedBookDocument,
+} from "./book-parser.js";
 
 /** FileHomeSpace 构造选项。 */
 export interface FileHomeSpaceOptions {
@@ -36,13 +43,20 @@ export interface FileHomeSpaceOptions {
   readonly writeQueue?: FileWriteQueue;
 }
 
-/** 支持分块阅读的文本扩展名。 */
-const READABLE_BOOK_EXTENSIONS = new Set([".md", ".txt", ".markdown"]);
+/** 支持的最大 Books/ 子目录扫描深度。 */
+const MAX_BOOKS_SCAN_DEPTH = 3;
+
+interface CachedBookDocument {
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly doc: ParsedBookDocument;
+}
 
 /** 个人空间文件读写适配器（严格沙盒化，防路径穿越与符号链接逃逸）。 */
 export class FileHomeSpace implements HomeSpace {
   private readonly homeRoot: string;
   private readonly writeQueue: FileWriteQueue;
+  private readonly parsedBookCache = new Map<string, CachedBookDocument>();
 
   constructor(options: FileHomeSpaceOptions) {
     const dataDir = options.dataDir.trim();
@@ -54,6 +68,10 @@ export class FileHomeSpace implements HomeSpace {
     }
     this.homeRoot = resolve(dataDir, "home");
     this.writeQueue = options.writeQueue ?? new FileWriteQueue();
+  }
+
+  getBooksDirectoryPath(): string {
+    return join(this.homeRoot, "Books");
   }
 
   async ensureLayout(): Promise<void> {
@@ -75,41 +93,214 @@ export class FileHomeSpace implements HomeSpace {
 
     for (const dir of targetDirs) {
       const dirPath = await this.resolveExistingSafePath(dir);
-      const entries = await readdir(dirPath, { withFileTypes: true }).catch(
-        () => [],
+      await this.collectDirectoryEntries(
+        dirPath,
+        dir,
+        dir,
+        0,
+        dir === "Books" ? MAX_BOOKS_SCAN_DEPTH : 0,
+        results,
       );
-      for (const entry of entries) {
-        if (!entry.isFile()) continue;
-        const rel = `${dir}/${entry.name}`;
-        const abs = await this.resolveExistingSafePath(rel).catch(() => null);
-        if (abs === null) continue;
-        const info = await stat(abs).catch(() => null);
-        if (info === null) continue;
-        results.push({
-          relativePath: rel,
-          subdir: dir,
-          name: entry.name,
-          size: info.size,
-          modifiedAt: info.mtime.toISOString(),
-        });
-      }
     }
 
     return results.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
   }
 
+  private async collectDirectoryEntries(
+    dirAbs: string,
+    dirRel: string,
+    rootSubdir: HomeSubdirectory,
+    depth: number,
+    maxDepth: number,
+    out: HomeFileEntry[],
+  ): Promise<void> {
+    const entries = await readdir(dirAbs, { withFileTypes: true }).catch(
+      () => [],
+    );
+    for (const entry of entries) {
+      const rel = `${dirRel}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (depth >= maxDepth) continue;
+        const subAbs = await this.resolveExistingSafePath(rel).catch(() => null);
+        if (subAbs === null) continue;
+        await this.collectDirectoryEntries(
+          subAbs,
+          rel,
+          rootSubdir,
+          depth + 1,
+          maxDepth,
+          out,
+        );
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const abs = await this.resolveExistingSafePath(rel).catch(() => null);
+      if (abs === null) continue;
+      const info = await stat(abs).catch(() => null);
+      if (info === null) continue;
+      out.push({
+        relativePath: rel,
+        subdir: rootSubdir,
+        name: entry.name,
+        size: info.size,
+        modifiedAt: info.mtime.toISOString(),
+      });
+    }
+  }
+
   async listBooks(): Promise<readonly HomeBookEntry[]> {
-    const files = await this.listDirectory("Books");
-    return files
-      .filter((item) =>
-        READABLE_BOOK_EXTENSIONS.has(extname(item.name).toLowerCase()),
-      )
-      .map((item) => ({
-        relativePath: item.relativePath,
-        title: stripExtension(item.name),
-        size: item.size,
-        modifiedAt: item.modifiedAt,
-      }));
+    await this.ensureLayout();
+    const booksDir = await this.resolveExistingSafePath("Books");
+    const collected: HomeBookEntry[] = [];
+    await this.scanBooksDir(booksDir, "Books", 0, collected);
+    return collected.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  }
+
+  private async scanBooksDir(
+    dirAbs: string,
+    dirRel: string,
+    depth: number,
+    out: HomeBookEntry[],
+  ): Promise<void> {
+    if (depth > MAX_BOOKS_SCAN_DEPTH) return;
+    const entries = await readdir(dirAbs, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const rel = `${dirRel}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (depth >= MAX_BOOKS_SCAN_DEPTH) continue;
+        const subAbs = await this.resolveExistingSafePath(rel).catch(() => null);
+        if (subAbs === null) continue;
+        await this.scanBooksDir(subAbs, rel, depth + 1, out);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const format = resolveBookFormat(extname(entry.name));
+      if (format === null) continue;
+      const abs = await this.resolveExistingSafePath(rel).catch(() => null);
+      if (abs === null) continue;
+      const info = await stat(abs).catch(() => null);
+      if (info === null) continue;
+
+      let title = stripExtension(entry.name);
+      let author: string | undefined;
+      const cached = this.parsedBookCache.get(rel);
+      if (
+        cached &&
+        cached.mtimeMs === info.mtimeMs &&
+        cached.size === info.size
+      ) {
+        title = cached.doc.title;
+        author = cached.doc.author;
+      } else if (format === "epub" && info.size <= MAX_BOOK_FILE_BYTES) {
+        try {
+          const doc = await this.loadParsedBook(rel, abs, info, format);
+          title = doc.title;
+          author = doc.author;
+        } catch {
+          // 损坏的 epub 仍列出条目供用户看见，真正阅读时再报明确错误。
+        }
+      }
+
+      out.push({
+        relativePath: rel,
+        title,
+        ...(author ? { author } : {}),
+        format,
+        size: info.size,
+        modifiedAt: info.mtime.toISOString(),
+      });
+    }
+  }
+
+  private async loadParsedBook(
+    relativePath: string,
+    absPath: string,
+    info: { readonly mtimeMs: number; readonly size: number },
+    format: "txt" | "md" | "epub",
+  ): Promise<ParsedBookDocument> {
+    const cached = this.parsedBookCache.get(relativePath);
+    if (
+      cached &&
+      cached.mtimeMs === info.mtimeMs &&
+      cached.size === info.size
+    ) {
+      return cached.doc;
+    }
+    if (info.size > MAX_BOOK_FILE_BYTES) {
+      throw new LifeDomainError(
+        "INVALID_PATH",
+        `电子书超过大小上限（最大 ${Math.round(MAX_BOOK_FILE_BYTES / 1024 / 1024)} MB）：${relativePath}`,
+      );
+    }
+    const rawBuffer = await readFile(absPath);
+    const doc = parseBookBuffer(rawBuffer, basename(relativePath), format);
+    if (this.parsedBookCache.size >= 8 && !this.parsedBookCache.has(relativePath)) {
+      const oldestKey = this.parsedBookCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.parsedBookCache.delete(oldestKey);
+      }
+    }
+    this.parsedBookCache.set(relativePath, {
+      mtimeMs: info.mtimeMs,
+      size: info.size,
+      doc,
+    });
+    return doc;
+  }
+
+  async saveBookFile(input: {
+    readonly fileName: string;
+    readonly data: Buffer;
+  }): Promise<HomeBookEntry> {
+    await this.ensureLayout();
+    const safeName = sanitizeFileName(input.fileName);
+    const format = resolveBookFormat(extname(safeName));
+    if (format === null) {
+      throw new LifeDomainError(
+        "INVALID_PATH",
+        `不支持的电子书格式：${safeName}（仅支持 .epub、.txt、.md）`,
+      );
+    }
+    if (input.data.byteLength === 0) {
+      throw new LifeDomainError("INVALID_PATH", "电子书文件内容为空");
+    }
+    if (input.data.byteLength > MAX_BOOK_FILE_BYTES) {
+      throw new LifeDomainError(
+        "INVALID_PATH",
+        `电子书超过大小上限（最大 ${Math.round(MAX_BOOK_FILE_BYTES / 1024 / 1024)} MB）`,
+      );
+    }
+
+    // 入库前先做解析校验，避免把损坏或恶意 EPUB 放进书架。
+    const parsed = parseBookBuffer(input.data, safeName, format);
+
+    return this.writeQueue.enqueue(async () => {
+      const booksDir = await this.resolveExistingSafePath("Books");
+      const finalName = await pickVersionedFileName(booksDir, safeName);
+      const rel = `Books/${finalName}`;
+      const abs = await this.resolveTargetSafePath(booksDir, finalName);
+      const tempPath = `${abs}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(tempPath, input.data);
+        await rename(tempPath, abs);
+      } finally {
+        await unlink(tempPath).catch(() => undefined);
+      }
+      const info = await stat(abs);
+      this.parsedBookCache.set(rel, {
+        mtimeMs: info.mtimeMs,
+        size: info.size,
+        doc: parsed,
+      });
+      return {
+        relativePath: rel,
+        title: parsed.title,
+        ...(parsed.author ? { author: parsed.author } : {}),
+        format,
+        size: info.size,
+        modifiedAt: info.mtime.toISOString(),
+      };
+    });
   }
 
   async readBookChunk(
@@ -124,42 +315,36 @@ export class FileHomeSpace implements HomeSpace {
         `只能从 Books/ 目录阅读书籍：${relativePath}`,
       );
     }
-
-    const abs = await this.resolveExistingSafePath(normalized);
-    const fullText = await readFile(abs, "utf8");
-    const totalChars = fullText.length;
-    const safeOffset = Math.max(0, Math.min(totalChars, Math.floor(offsetChars)));
-    const safeLimit = Math.max(100, Math.floor(maxChars));
-
-    if (safeOffset >= totalChars) {
-      return {
-        relativePath: normalized,
-        title: extractBookTitle(normalized, fullText),
-        text: "",
-        startOffset: totalChars,
-        nextOffset: totalChars,
-        totalChars,
-        completed: true,
-        chapterHint: findNearestChapterHint(fullText, totalChars),
-      };
+    const format = resolveBookFormat(extname(normalized));
+    if (format === null) {
+      throw new LifeDomainError(
+        "INVALID_PATH",
+        `不支持的电子书格式：${relativePath}（仅支持 .epub、.txt、.md）`,
+      );
     }
 
-    const rawEnd = Math.min(totalChars, safeOffset + safeLimit);
-    const nextOffset =
-      rawEnd >= totalChars
-        ? totalChars
-        : alignChunkEnd(fullText, safeOffset, rawEnd);
-    const chunkText = fullText.slice(safeOffset, nextOffset);
+    const abs = await this.resolveExistingSafePath(normalized);
+    const info = await stat(abs);
+    const doc = await this.loadParsedBook(normalized, abs, info, format);
+    const sliced = sliceBookChunk(doc, offsetChars, maxChars);
 
     return {
       relativePath: normalized,
-      title: extractBookTitle(normalized, fullText),
-      text: chunkText,
-      startOffset: safeOffset,
-      nextOffset,
-      totalChars,
-      completed: nextOffset >= totalChars,
-      chapterHint: findNearestChapterHint(fullText, nextOffset),
+      title: doc.title,
+      ...(doc.author ? { author: doc.author } : {}),
+      format: doc.format,
+      text: sliced.text,
+      startOffset: sliced.startOffset,
+      nextOffset: sliced.nextOffset,
+      totalChars: sliced.totalChars,
+      completed: sliced.completed,
+      chapterHint: sliced.chapterHint,
+      ...(sliced.chapterIndex !== undefined
+        ? { chapterIndex: sliced.chapterIndex }
+        : {}),
+      ...(sliced.totalChapters !== undefined
+        ? { totalChapters: sliced.totalChapters }
+        : {}),
     };
   }
 
@@ -178,6 +363,7 @@ export class FileHomeSpace implements HomeSpace {
     readonly fileName: string;
     readonly content: string;
     readonly append?: boolean;
+    readonly overwrite?: boolean;
   }): Promise<WriteHomeFileResult> {
     await this.ensureLayout();
     const safeName = sanitizeFileName(input.fileName);
@@ -203,8 +389,11 @@ export class FileHomeSpace implements HomeSpace {
         };
       }
 
-      // 非追加模式：同名文件存在时自动递增版本后缀，保留历史作品不覆盖。
-      const finalName = await pickVersionedFileName(parentAbs, safeName);
+      // 默认非追加模式下同名自动递增版本后缀；显式 overwrite=true 时原子覆写同一路径（用于滚动更新文学档案）。
+      const finalName =
+        input.overwrite === true
+          ? safeName
+          : await pickVersionedFileName(parentAbs, safeName);
       const rel = `${targetSubdir}/${finalName}`;
       const abs = await this.resolveTargetSafePath(parentAbs, finalName);
       const tempPath = `${abs}.${randomUUID()}.tmp`;
@@ -341,46 +530,4 @@ async function exists(path: string): Promise<boolean> {
 function stripExtension(fileName: string): string {
   const ext = extname(fileName);
   return ext ? fileName.slice(0, -ext.length) : fileName;
-}
-
-function extractBookTitle(relativePath: string, text: string): string {
-  const headingMatch = /^#\s+(.+)$/mu.exec(text.slice(0, 500));
-  if (headingMatch?.[1]?.trim()) {
-    return headingMatch[1].trim().slice(0, 80);
-  }
-  return stripExtension(basename(relativePath));
-}
-
-function alignChunkEnd(
-  text: string,
-  startOffset: number,
-  rawEnd: number,
-): number {
-  const minAccept = startOffset + Math.floor((rawEnd - startOffset) * 0.55);
-  const window = text.slice(minAccept, rawEnd);
-  const paragraphBreak = window.lastIndexOf("\n\n");
-  if (paragraphBreak >= 0) {
-    return minAccept + paragraphBreak + 2;
-  }
-  const lineBreak = window.lastIndexOf("\n");
-  if (lineBreak >= 0) {
-    return minAccept + lineBreak + 1;
-  }
-  const sentenceMatch = Math.max(
-    window.lastIndexOf("。"),
-    window.lastIndexOf("！"),
-    window.lastIndexOf("？"),
-    window.lastIndexOf(". "),
-  );
-  if (sentenceMatch >= 0) {
-    return minAccept + sentenceMatch + 1;
-  }
-  return rawEnd;
-}
-
-function findNearestChapterHint(text: string, offset: number): string | null {
-  const head = text.slice(0, offset);
-  const matches = [...head.matchAll(/^(#{1,3}\s+.+|第[一二三四五六七八九十百千0-9]+[章节回].*)$/gmu)];
-  if (matches.length === 0) return null;
-  return matches[matches.length - 1]![1]!.trim().slice(0, 60);
 }

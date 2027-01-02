@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  BookMarked,
   BookOpen,
   Compass,
   FileText,
   FolderOpen,
+  Pause,
+  Play,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
+  Star,
+  Upload,
 } from "lucide-react";
 import {
   EmptyState,
@@ -33,15 +39,20 @@ import {
   isInDndWindow,
 } from "@/lib/observer-helpers";
 import type {
+  BookshelfItemView,
+  BookshelfListView,
   HomeFileEntryView,
   HomeFileReadResultView,
   HomeSubdirectory,
+  ImportBookInputView,
   IndividualSnapshotView,
   InterestItemView,
   LifeActivityRecordView,
   LifeGoalView,
   LifeSnapshotView,
+  LifeTickResultView,
   PersonalWorkView,
+  UpdateBookStateInputView,
 } from "@/lib/types";
 import type { LifeDailyTab } from "@/lib/views";
 
@@ -60,6 +71,12 @@ export interface LifeDailyActions {
     relativePath: string,
     maxChars?: number,
   ) => Promise<HomeFileReadResultView>;
+  readonly listBookshelf: () => Promise<BookshelfListView>;
+  readonly importBook: (input: ImportBookInputView) => Promise<BookshelfItemView>;
+  readonly updateBookState: (
+    input: UpdateBookStateInputView,
+  ) => Promise<BookshelfItemView>;
+  readonly readBookNow: (relativePath?: string) => Promise<LifeTickResultView>;
   readonly listWorks: () => Promise<readonly PersonalWorkView[]>;
   readonly listInterests: () => Promise<readonly InterestItemView[]>;
 }
@@ -95,6 +112,15 @@ export function LifeDailyView({
   const [homeFiles, setHomeFiles] = useState<readonly HomeFileEntryView[]>([]);
   const [works, setWorks] = useState<readonly PersonalWorkView[]>([]);
   const [interests, setInterests] = useState<readonly InterestItemView[]>([]);
+  const [bookshelf, setBookshelf] = useState<BookshelfListView | null>(null);
+
+  // 书架操作状态
+  const [importPath, setImportPath] = useState("");
+  const [booksBusy, setBooksBusy] = useState(false);
+  const [booksNotice, setBooksNotice] = useState<{
+    readonly tone: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
 
   // 个人空间浏览状态
   const [selectedSubdir, setSelectedSubdir] = useState<
@@ -121,6 +147,7 @@ export function LifeDailyView({
           nextFiles,
           nextWorks,
           nextInterests,
+          nextBookshelf,
         ] = await Promise.all([
           actions.getIndividual(),
           actions.getLife(),
@@ -129,6 +156,7 @@ export function LifeDailyView({
           actions.listHomeSpace(),
           actions.listWorks(),
           actions.listInterests(),
+          actions.listBookshelf(),
         ]);
         setIndividual(nextIndividual);
         setLife(nextLife);
@@ -137,6 +165,7 @@ export function LifeDailyView({
         setHomeFiles(nextFiles);
         setWorks(nextWorks);
         setInterests(nextInterests);
+        setBookshelf(nextBookshelf);
       } catch (cause) {
         setError(describeError(cause));
       } finally {
@@ -232,18 +261,123 @@ export function LifeDailyView({
       )
     : false;
 
+  const handleImportPath = useCallback(async () => {
+    const trimmed = importPath.trim();
+    if (!trimmed) {
+      setBooksNotice({ tone: "error", text: "请先输入或粘贴本地电子书文件路径。" });
+      return;
+    }
+    setBooksBusy(true);
+    setBooksNotice(null);
+    try {
+      const imported = await actions.importBook({ sourcePath: trimmed });
+      setImportPath("");
+      setBooksNotice({
+        tone: "ok",
+        text: `已加入书架：《${imported.title}》（${imported.format.toUpperCase()}）`,
+      });
+      await loadAll(true);
+    } catch (cause) {
+      setBooksNotice({ tone: "error", text: describeError(cause) });
+    } finally {
+      setBooksBusy(false);
+    }
+  }, [actions, importPath, loadAll]);
+
+  const handleUploadSmallBook = useCallback(
+    async (file: File | undefined) => {
+      if (!file) return;
+      if (file.size > 150 * 1024) {
+        setBooksNotice({
+          tone: "error",
+          text: "直选上传仅支持 150 KB 以内的小文件；大文件请粘贴本机完整路径导入，或直接放进 Books 目录后刷新。",
+        });
+        return;
+      }
+      setBooksBusy(true);
+      setBooksNotice(null);
+      try {
+        const buffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += 1) {
+          binary += String.fromCharCode(bytes[i]!);
+        }
+        const imported = await actions.importBook({
+          fileName: file.name,
+          contentBase64: btoa(binary),
+        });
+        setBooksNotice({
+          tone: "ok",
+          text: `已加入书架：《${imported.title}》（${imported.format.toUpperCase()}）`,
+        });
+        await loadAll(true);
+      } catch (cause) {
+        setBooksNotice({ tone: "error", text: describeError(cause) });
+      } finally {
+        setBooksBusy(false);
+      }
+    },
+    [actions, loadAll],
+  );
+
+  const handleUpdateBook = useCallback(
+    async (input: UpdateBookStateInputView, successText: string) => {
+      setBooksBusy(true);
+      setBooksNotice(null);
+      try {
+        await actions.updateBookState(input);
+        setBooksNotice({ tone: "ok", text: successText });
+        await loadAll(true);
+      } catch (cause) {
+        setBooksNotice({ tone: "error", text: describeError(cause) });
+      } finally {
+        setBooksBusy(false);
+      }
+    },
+    [actions, loadAll],
+  );
+
+  const handleReadBookNow = useCallback(
+    async (book: BookshelfItemView) => {
+      setBooksBusy(true);
+      setBooksNotice(null);
+      try {
+        const result = await actions.readBookNow(book.relativePath);
+        if (result.activity && result.activity.status === "completed") {
+          setBooksNotice({ tone: "ok", text: result.activity.summary });
+        } else {
+          setBooksNotice({
+            tone: "error",
+            text: result.skippedReason ?? result.activity?.summary ?? "未能完成本次阅读。",
+          });
+        }
+        await loadAll(true);
+      } catch (cause) {
+        setBooksNotice({ tone: "error", text: describeError(cause) });
+      } finally {
+        setBooksBusy(false);
+      }
+    },
+    [actions, loadAll],
+  );
+
   const pageTitle =
-    tab === "home"
-      ? "个人空间"
-      : tab === "works"
-        ? "作品与兴趣"
-        : "近况与分享";
+    tab === "books"
+      ? "书架与阅读"
+      : tab === "home"
+        ? "个人空间"
+        : tab === "works"
+          ? "作品与兴趣"
+          : "近况与分享";
   const pageSummary =
-    tab === "home"
-      ? "只读浏览 Kotana 个人空间里的日记、书籍、笔记、作品与收藏，所有内容均经本机主程序校验后展示。"
-      : tab === "works"
-        ? "这里展示持续推进的个人作品与真实接触演化出的兴趣轨迹，每条记录都可追溯到实际经历。"
-        : "看看最近在做什么、读了什么、正在思考哪些问题，以及今天的主动轻分享情况。";
+    tab === "books"
+      ? "管理下载到本地的 .epub、.txt 和 .md 文学作品，跨章节维护前情档案、人物印象、原文摘录与整书读后感。"
+      : tab === "home"
+        ? "只读浏览 Kotana 个人空间里的日记、书籍、笔记、作品与收藏，所有内容均经本机主程序校验后展示。"
+        : tab === "works"
+          ? "这里展示持续推进的个人作品与真实接触演化出的兴趣轨迹，每条记录都可追溯到实际经历。"
+          : "看看最近在做什么、读了什么、正在思考哪些问题，以及今天的主动轻分享情况。";
 
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -472,6 +606,278 @@ export function LifeDailyView({
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      ) : tab === "books" ? (
+        <div className="space-y-4">
+          {booksNotice ? (
+            <NoticeBanner tone={booksNotice.tone === "ok" ? "info" : "error"}>
+              {booksNotice.text}
+            </NoticeBanner>
+          ) : null}
+
+          <div
+            className="rounded-2xl border border-desk-line bg-desk-surface p-4"
+            style={{ boxShadow: "var(--k-shadow-sm)" }}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-[13.5px] font-semibold text-desk-ink">
+                  放入本地文学作品
+                </h2>
+                <p className="mt-1 text-[12px] leading-5 text-desk-muted">
+                  支持 .epub、.txt（自动识别 UTF-8 与 GB18030 中文编码）和 .md。大文件请粘贴完整本地路径（最大 30 MB），或直接放进下方书架目录后点击右上角刷新。
+                </p>
+                {bookshelf?.booksDir ? (
+                  <p className="mt-1.5 font-mono text-[11px] text-desk-ink-2">
+                    书架目录：{bookshelf.booksDir}
+                  </p>
+                ) : null}
+              </div>
+              <label className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-desk-line-2 bg-desk-surface-2 px-3 text-[12px] font-medium text-desk-ink-2 transition-colors hover:border-desk-teal hover:text-desk-teal">
+                <Upload className="size-3.5" aria-hidden="true" />
+                直选小文件（≤150KB）
+                <input
+                  type="file"
+                  accept=".epub,.txt,.md,.markdown"
+                  disabled={booksBusy}
+                  className="hidden"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    void handleUploadSmallBook(file);
+                  }}
+                />
+              </label>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={importPath}
+                onChange={(event) => setImportPath(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !booksBusy) {
+                    void handleImportPath();
+                  }
+                }}
+                placeholder="例如 D:\Books\小王子.epub"
+                aria-label="本地电子书文件路径"
+                className="h-9 min-w-[260px] flex-1 rounded-xl border border-desk-line bg-desk-surface-2 px-3 font-mono text-[12px] text-desk-ink outline-none placeholder:text-desk-muted focus:border-desk-teal"
+              />
+              <button
+                type="button"
+                disabled={booksBusy}
+                onClick={() => void handleImportPath()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-desk-teal bg-desk-teal px-4 text-[12px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                <BookMarked className="size-3.5" aria-hidden="true" />
+                导入书架
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+            style={{ boxShadow: "var(--k-shadow-sm)" }}
+          >
+            <PanelHead
+              title="我的书架"
+              hint="跨章节维护前情提要、人物印象、原文摘录与读后感"
+              right={<span>{bookshelf?.books.length ?? 0} 本</span>}
+            />
+            {!bookshelf || bookshelf.books.length === 0 ? (
+              <EmptyState
+                title="书架上还没有书"
+                hint="把从网上下载的 .epub、.txt 或 .md 文学作品导入这里，Kotana 会在空闲时按章节细读并记下档案与摘录。"
+              />
+            ) : (
+              <div className="divide-y divide-desk-line">
+                {bookshelf.books.map((book) => (
+                  <article key={book.relativePath} className="p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <BookOpen
+                            className="size-4 shrink-0 text-desk-teal"
+                            aria-hidden="true"
+                          />
+                          <h3 className="text-[14px] font-semibold text-desk-ink">
+                            《{book.title}》
+                          </h3>
+                          {book.author ? (
+                            <span className="text-[12px] text-desk-muted">
+                              {book.author}
+                            </span>
+                          ) : null}
+                          <span className="rounded-md border border-desk-line px-1.5 py-0.5 font-mono text-[10px] uppercase text-desk-muted">
+                            {book.format}
+                          </span>
+                          {book.priority ? (
+                            <span className="rounded-md bg-desk-teal-soft px-2 py-0.5 text-[10.5px] font-medium text-desk-teal">
+                              优先在读
+                            </span>
+                          ) : null}
+                          {book.paused ? (
+                            <span className="rounded-md bg-desk-amber-soft px-2 py-0.5 text-[10.5px] font-medium text-desk-amber">
+                              已暂缓
+                            </span>
+                          ) : null}
+                          {book.completed ? (
+                            <span className="rounded-md bg-desk-surface-2 px-2 py-0.5 text-[10.5px] font-medium text-desk-ink-2">
+                              已读完
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="mt-2 flex flex-wrap items-center gap-3 text-[11.5px] text-desk-muted">
+                          <span className="font-mono">{book.progressPercent}%</span>
+                          <span>已读 {book.chunksRead} 节</span>
+                          {book.currentChapter ? (
+                            <span className="truncate">
+                              当前：{book.currentChapter}
+                              {book.chapterIndex !== undefined && book.totalChapters !== undefined
+                                ? `（${book.chapterIndex}/${book.totalChapters}）`
+                                : ""}
+                            </span>
+                          ) : null}
+                          <span>人物 {book.charactersCount}</span>
+                          <span>主题 {book.themesCount}</span>
+                          <span>摘录 {book.quotesCount}</span>
+                        </div>
+
+                        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-desk-surface-2">
+                          <div
+                            className="h-full rounded-full bg-desk-teal transition-all"
+                            style={{
+                              width: `${book.progressPercent > 0 ? Math.max(2, book.progressPercent) : 0}%`,
+                            }}
+                          />
+                        </div>
+
+                        {book.runningSummary ? (
+                          <p className="mt-2.5 rounded-xl bg-desk-surface-2 px-3 py-2 text-[12px] leading-5 text-desk-ink-2">
+                            前情印象：{book.runningSummary}
+                          </p>
+                        ) : null}
+
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          {book.dossierPath ? (
+                            <button
+                              type="button"
+                              onClick={() => jumpToFile(book.dossierPath!)}
+                              className="inline-flex items-center gap-1 rounded-md border border-desk-line bg-desk-surface-2 px-2 py-0.5 text-[11px] text-desk-teal transition hover:border-desk-teal"
+                            >
+                              <FileText className="size-3" aria-hidden="true" />
+                              文学档案
+                            </button>
+                          ) : null}
+                          {book.quotesPath ? (
+                            <button
+                              type="button"
+                              onClick={() => jumpToFile(book.quotesPath!)}
+                              className="inline-flex items-center gap-1 rounded-md border border-desk-line bg-desk-surface-2 px-2 py-0.5 text-[11px] text-desk-teal transition hover:border-desk-teal"
+                            >
+                              <FileText className="size-3" aria-hidden="true" />
+                              原文摘录
+                            </button>
+                          ) : null}
+                          {book.reviewWorkPath ? (
+                            <button
+                              type="button"
+                              onClick={() => jumpToFile(book.reviewWorkPath!)}
+                              className="inline-flex items-center gap-1 rounded-md border border-desk-line bg-desk-surface-2 px-2 py-0.5 text-[11px] text-desk-teal transition hover:border-desk-teal"
+                            >
+                              <FileText className="size-3" aria-hidden="true" />
+                              整书读后感
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {!book.completed ? (
+                          <button
+                            type="button"
+                            disabled={booksBusy}
+                            onClick={() => void handleReadBookNow(book)}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-desk-teal bg-desk-teal-soft px-2.5 text-[11.5px] font-medium text-desk-teal transition hover:opacity-90 disabled:opacity-50"
+                          >
+                            <BookOpen className="size-3" aria-hidden="true" />
+                            立即读一节
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={booksBusy}
+                            onClick={() =>
+                              void handleUpdateBook(
+                                { relativePath: book.relativePath, resetProgress: true },
+                                `已重置《${book.title}》阅读进度与档案，可重新阅读。`,
+                              )
+                            }
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-desk-line-2 bg-desk-surface-2 px-2.5 text-[11.5px] font-medium text-desk-ink-2 transition hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
+                          >
+                            <RotateCcw className="size-3" aria-hidden="true" />
+                            重新阅读
+                          </button>
+                        )}
+                        {!book.completed ? (
+                          <button
+                            type="button"
+                            disabled={booksBusy}
+                            onClick={() =>
+                              void handleUpdateBook(
+                                {
+                                  relativePath: book.relativePath,
+                                  priority: !book.priority,
+                                },
+                                book.priority
+                                  ? `已取消《${book.title}》的优先标记。`
+                                  : `已将《${book.title}》设为优先在读。`,
+                              )
+                            }
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-desk-line-2 bg-desk-surface px-2.5 text-[11.5px] font-medium text-desk-ink-2 transition hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
+                          >
+                            <Star className="size-3" aria-hidden="true" />
+                            {book.priority ? "取消优先" : "设为优先"}
+                          </button>
+                        ) : null}
+                        {!book.completed ? (
+                          <button
+                            type="button"
+                            disabled={booksBusy}
+                            onClick={() =>
+                              void handleUpdateBook(
+                                {
+                                  relativePath: book.relativePath,
+                                  paused: !book.paused,
+                                },
+                                book.paused
+                                  ? `已恢复阅读《${book.title}》。`
+                                  : `已暂缓阅读《${book.title}》。`,
+                              )
+                            }
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-desk-line-2 bg-desk-surface px-2.5 text-[11.5px] font-medium text-desk-ink-2 transition hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
+                          >
+                            {book.paused ? (
+                              <>
+                                <Play className="size-3" aria-hidden="true" />
+                                继续
+                              </>
+                            ) : (
+                              <>
+                                <Pause className="size-3" aria-hidden="true" />
+                                暂缓
+                              </>
+                            )}
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       ) : tab === "home" ? (

@@ -1603,4 +1603,50 @@ describe("createWebConsoleService", () => {
       expect(tauriSrc).toContain(`"${m}"`);
     }
   });
+
+  it("life.books.* 控制面方法与 Tauri ALLOWED_METHODS 白名单完全对齐", async () => {
+    const dataDir = makeDataDir();
+    const { runtime } = fakeRuntime(dataDir);
+    const listBookshelf = vi.fn(async () => ({ booksDir: "D:/home/Books", books: [] }));
+    const importBook = vi.fn(async (input: unknown) => ({ relativePath: "Books/demo.epub", input }));
+    const updateBookState = vi.fn(async (input: unknown) => ({ relativePath: "Books/demo.epub", input }));
+    const readBookNow = vi.fn(async (input: unknown) => ({ shared: false, input }));
+    (runtime as unknown as Record<string, unknown>).lifeEngine = {
+      listBookshelf,
+      importBook,
+      updateBookState,
+      readBookNow,
+    };
+
+    const service = createWebConsoleService(runtime);
+    expect(await service.handle("life.books.list", null)).toEqual({
+      booksDir: "D:/home/Books",
+      books: [],
+    });
+    await service.handle("life.books.import", { sourcePath: "D:\\Books\\demo.epub" });
+    expect(importBook).toHaveBeenCalledWith({ sourcePath: "D:\\Books\\demo.epub" });
+    await service.handle("life.books.update", {
+      relativePath: "Books/demo.epub",
+      priority: true,
+    });
+    expect(updateBookState).toHaveBeenCalledWith({
+      relativePath: "Books/demo.epub",
+      priority: true,
+    });
+    await service.handle("life.books.readNow", { relativePath: "Books/demo.epub" });
+    expect(readBookNow).toHaveBeenCalledWith({ relativePath: "Books/demo.epub" });
+
+    const tauriSrc = readFileSync(
+      new URL("../../surfaces/web-console/src-tauri/src/lib.rs", import.meta.url),
+      "utf8",
+    );
+    for (const m of [
+      "life.books.list",
+      "life.books.import",
+      "life.books.update",
+      "life.books.readNow",
+    ]) {
+      expect(tauriSrc).toContain(`"${m}"`);
+    }
+  });
 });

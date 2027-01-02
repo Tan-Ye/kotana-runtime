@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -146,5 +146,49 @@ describe("FileHomeSpace", () => {
     await expect(home.readTextFile("Books/escape/secret.md")).rejects.toMatchObject({
       code: "PATH_ESCAPE",
     });
+  });
+
+  it("支持保存电子书、子目录扫描与显式 overwrite 覆写档案", async () => {
+    const dataDir = await makeTempDir();
+    const home = new FileHomeSpace({ dataDir });
+    await home.ensureLayout();
+
+    const saved = await home.saveBookFile({
+      fileName: "short-story.txt",
+      data: Buffer.from("作者：测试作家\n\n第一章 相遇\n风穿过林间，树叶轻响。", "utf8"),
+    });
+    expect(saved.relativePath).toBe("Books/short-story.txt");
+    expect(saved.format).toBe("txt");
+    expect(saved.author).toBe("测试作家");
+
+    const chunk = await home.readBookChunk(saved.relativePath, 0, 500);
+    expect(chunk.completed).toBe(true);
+    expect(chunk.author).toBe("测试作家");
+    expect(chunk.text).toContain("风穿过林间");
+
+    // 覆盖刷新同一路径
+    const d1 = await home.writeNoteFile({
+      subdir: "Notes",
+      fileName: "book-dossier-test.md",
+      content: "旧档案",
+      overwrite: true,
+    });
+    const d2 = await home.writeNoteFile({
+      subdir: "Notes",
+      fileName: "book-dossier-test.md",
+      content: "新档案",
+      overwrite: true,
+    });
+    expect(d1.relativePath).toBe(d2.relativePath);
+    expect(await home.readTextFile(d2.relativePath)).toBe("新档案");
+
+    // P2-2 回归：Books/ 子目录书籍在 listBooks 与 listDirectory("Books") 中均可见且可读
+    await mkdir(join(dataDir, "home", "Books", "sub"), { recursive: true });
+    await writeFile(join(dataDir, "home", "Books", "sub", "nested.txt"), "子目录正文", "utf8");
+    const bookList = await home.listBooks();
+    const dirList = await home.listDirectory("Books");
+    expect(bookList.some((b) => b.relativePath === "Books/sub/nested.txt")).toBe(true);
+    expect(dirList.some((f) => f.relativePath === "Books/sub/nested.txt")).toBe(true);
+    expect(await home.readTextFile("Books/sub/nested.txt")).toBe("子目录正文");
   });
 });

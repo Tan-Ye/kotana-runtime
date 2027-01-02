@@ -225,6 +225,12 @@ export function App({
         store.listHomeSpace(subdir),
       readHomeFile: (relativePath: string, maxChars?: number) =>
         store.readHomeFile(relativePath, maxChars),
+      listBookshelf: () => store.listBookshelf(),
+      importBook: (input: Parameters<typeof store.importBook>[0]) =>
+        store.importBook(input),
+      updateBookState: (input: Parameters<typeof store.updateBookState>[0]) =>
+        store.updateBookState(input),
+      readBookNow: (relativePath?: string) => store.readBookNow(relativePath),
       listWorks: () => store.listGrowthWorks(),
       listInterests: () => store.listGrowthInterests(),
     }),
@@ -699,7 +705,7 @@ export function App({
   const layer = prefs.layer;
   const isDeveloperLayer = layer === "developer";
   const lifeTab: LifeDailyTab =
-    tab === "home" || tab === "works" ? tab : "overview";
+    tab === "books" || tab === "home" || tab === "works" ? tab : "overview";
   const observerTab: ObserverTab =
     tab === "individual" ||
     tab === "experience" ||

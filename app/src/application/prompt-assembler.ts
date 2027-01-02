@@ -123,6 +123,16 @@ export interface LifePromptContext {
     readonly summary: string;
     readonly outputFiles: readonly string[];
   }[];
+  readonly readingBooks?: readonly {
+    readonly title: string;
+    readonly author?: string;
+    readonly progressPercent: number;
+    readonly completed: boolean;
+    readonly currentChapter?: string;
+    readonly runningSummary?: string;
+    readonly charactersSummary?: string;
+    readonly recentQuote?: string;
+  }[];
 }
 
 /** 供 PromptAssembler 渲染持续个体身份与人格的只读上下文。 */
@@ -652,6 +662,26 @@ export class LocalPromptAssembler implements PromptAssembler {
       }
     } else {
       lines.push("- 近 72 小时没有已完成的自主活动记录。");
+    }
+
+    if (context.readingBooks && context.readingBooks.length > 0) {
+      lines.push("- 当前书架与真实阅读记忆（未读章节严禁剧透或假装已读）：");
+      for (const book of context.readingBooks) {
+        const author = book.author ? `（${book.author}）` : "";
+        const status = book.completed
+          ? "已读完"
+          : `在读 ${book.progressPercent}%${book.currentChapter ? ` · ${book.currentChapter}` : ""}`;
+        lines.push(`  · 《${book.title}》${author} — ${status}`);
+        if (book.runningSummary) {
+          lines.push(`    前情印象：${book.runningSummary}`);
+        }
+        if (book.charactersSummary) {
+          lines.push(`    记住的人物：${book.charactersSummary}`);
+        }
+        if (book.recentQuote) {
+          lines.push(`    最近摘录：「${book.recentQuote}」`);
+        }
+      }
     }
 
     return clipSectionToBudget(lines.join("\n"), this.lifeContextTokenBudget);

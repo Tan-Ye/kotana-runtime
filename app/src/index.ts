@@ -217,6 +217,25 @@ export {
   type WritableHomeSubdirectory,
 } from "./domain/life.js";
 export {
+  BOOK_DOSSIER_SCHEMA_VERSION,
+  computeReadingPercent,
+  createEmptyBookDossier,
+  formatBookDossierForPrompt,
+  isBookFormat,
+  isBookReadingDossier,
+  mergeBookDossier,
+  renderBookDossierMarkdown,
+  renderBookQuoteMarkdown,
+  renderBookReviewFallbackMarkdown,
+  slugifyBookTitle,
+  type BookCharacterNote,
+  type BookDossierUpdateInput,
+  type BookFormat,
+  type BookQuoteEntry,
+  type BookReadingDossier,
+  type BookshelfItemView,
+} from "./domain/book-reading.js";
+export {
   evaluateActivityDecision,
   pickExplorationBand,
   type ActivityDecisionResult,

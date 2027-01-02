@@ -399,6 +399,39 @@ export function createWebConsoleService(
             : true;
         return runtime.lifeEngine.tick({ allowActivity });
       }
+      case "life.books.list":
+        return runtime.lifeEngine.listBookshelf();
+      case "life.books.import": {
+        const object = readObject(payload);
+        const sourcePath = readOptionalString(object, "sourcePath");
+        const fileName = readOptionalString(object, "fileName");
+        const contentBase64 = readOptionalString(object, "contentBase64");
+        return runtime.lifeEngine.importBook({
+          ...(sourcePath === undefined ? {} : { sourcePath }),
+          ...(fileName === undefined ? {} : { fileName }),
+          ...(contentBase64 === undefined ? {} : { contentBase64 }),
+        });
+      }
+      case "life.books.update": {
+        const object = readObject(payload);
+        const relativePath = readString(object, "relativePath");
+        return runtime.lifeEngine.updateBookState({
+          relativePath,
+          ...(typeof object.priority === "boolean"
+            ? { priority: object.priority }
+            : {}),
+          ...(typeof object.paused === "boolean" ? { paused: object.paused } : {}),
+          ...(typeof object.resetProgress === "boolean"
+            ? { resetProgress: object.resetProgress }
+            : {}),
+        });
+      }
+      case "life.books.readNow": {
+        const relativePath = readOptionalString(payload, "relativePath");
+        return runtime.lifeEngine.readBookNow(
+          relativePath === undefined ? {} : { relativePath },
+        );
+      }
       case "growth.get":
         return runtime.growthService.getSummary();
       case "growth.interests.list":

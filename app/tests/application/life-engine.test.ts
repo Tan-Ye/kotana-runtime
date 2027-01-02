@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -531,6 +531,246 @@ describe("LifeEngine 用户实时对话打断", () => {
     expect(ok.delivered).toBe(true);
     expect(delivered).toEqual(["绑定窗口有变化"]);
     expect(sentRecords).toEqual(["桌面变化"]);
+
+    await engine.stop();
+  });
+
+  it("深度文学阅读闭环：跨章节记忆档案传递、摘录落盘 Collection、整书读完写 Works 书评、优先/暂缓与敏感路径拦截", async () => {
+    const prompts: string[] = [];
+    const responses = [
+      JSON.stringify({
+        summary: "第一章介绍了老船夫和女孩在江边安静生活。",
+        takeaway: "平静的开篇藏着人物之间的牵挂。",
+        question: "女孩以后会遇到什么转折？",
+        goalTitle: "边城故事走向",
+        updatedRunningSummary: "老船夫在渡口抚养女孩长大。",
+        characters: [{ name: "老船夫", note: "善良朴实" }],
+        themes: ["乡愁", "等待"],
+        openThreads: ["女孩的心事"],
+        quote: "边城的水很清，撑船的老人每天看人来人往。",
+        quoteReflection: "画面感很静。",
+      }),
+      JSON.stringify({
+        summary: "第二章写了端午节河面上的热闹。",
+        takeaway: "节日氛围反衬人物的期待。",
+        question: "",
+        goalTitle: "",
+        updatedRunningSummary: "老船夫抚养女孩长大，端午节河面鼓声阵阵。",
+        characters: [{ name: "女孩", note: "在人群里看龙舟" }],
+        themes: ["等待", "节庆"],
+        openThreads: [],
+        quote: "河面上鼓声阵阵，年轻人们划着龙舟穿过桥洞。",
+        quoteReflection: "热闹里带着青春气息。",
+      }),
+      "读完整本书后，我一直记得渡口那片安静的江水，以及端午节人群里的期待。",
+    ];
+    let respIdx = 0;
+
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-lit-reading-"));
+    tempDirs.push(dataDir);
+    const nowMs = Date.parse("2027-01-02T10:00:00.000Z");
+    let offsetMs = 0;
+    const now = () => new Date(nowMs + offsetMs).toISOString();
+
+    const writeQueue = new FileWriteQueue();
+    const memoryStore = new FileMemoryStore({ dataDir, writeQueue });
+    const memoryService = new MemoryService({ memoryStore, now });
+    const memoryWriter = new MemoryWriter({ memoryService, now });
+    const experienceService = new ExperienceService({
+      memoryService,
+      memoryWriter,
+      now,
+    });
+    const lifeStore = new FileLifeStore({ dataDir, writeQueue });
+    const homeSpace = new FileHomeSpace({ dataDir, writeQueue });
+    await homeSpace.ensureLayout();
+
+    const bookPath = join(dataDir, "sample-novel.txt");
+    const chapter1 = "作者：沈从文\n\n第一章 初见\n边城的水很清，撑船的老人每天看人来人往。" + "江风轻轻吹过渡口，木船缓缓靠岸。".repeat(160);
+    const chapter2 = "\n\n第二章 端午\n河面上鼓声阵阵，年轻人们划着龙舟穿过桥洞。" + "两岸人们欢呼雀跃，阳光照在水面上。".repeat(80);
+    await writeFile(bookPath, chapter1 + chapter2, "utf8");
+
+    const gateway = {
+      name: "fake-lit",
+      runLocal: <T,>(_lvl: "L0" | "L1", fn: () => T) => fn(),
+      evaluateAccess: async () => ({ allowed: true, waterline: "normal" as const }),
+      complete: async (req: { messages: readonly { content: string }[] }) => {
+        prompts.push(req.messages.map((m) => m.content).join("\n"));
+        const content = responses[Math.min(respIdx, responses.length - 1)]!;
+        respIdx += 1;
+        return {
+          content,
+          model: "fake-lit",
+          usage: { inputTokens: 100, outputTokens: 100, totalTokens: 200 },
+        };
+      },
+      getStatus: async () => ({} as never),
+      getBudgetConfig: async () => ({} as never),
+      updateBudgetConfig: async () => ({} as never),
+      getModelRouting: () => ({} as never),
+      updateModelRouting: async () => ({} as never),
+    };
+
+    const engine = new LifeEngineService({
+      lifeStore,
+      homeSpace,
+      cognitionGateway: gateway as never,
+      experienceService,
+      memoryService,
+      individualReader: {
+        getSnapshot: async () =>
+          ({ state: { identity: { individualId: "ind-lit-1" } } }) as never,
+      },
+      now,
+    });
+    await engine.start();
+
+    // 1. 敏感路径硬拦截
+    await expect(
+      engine.importBook({ sourcePath: "C:\\Windows\\System32\\drivers\\etc\\hosts" }),
+    ).rejects.toThrow(/不允许|系统/u);
+    await expect(
+      engine.importBook({ sourcePath: join(dataDir, ".env") }),
+    ).rejects.toThrow(/凭据|未找到/u);
+
+    // 2. 正常导入并设为优先在读
+    const imported = await engine.importBook({ sourcePath: bookPath });
+    expect(imported.format).toBe("txt");
+    expect(imported.author).toBe("沈从文");
+    await engine.updateBookState({ relativePath: imported.relativePath, priority: true });
+
+    // 3. 读第一节 -> 产生档案与摘录
+    const r1 = await engine.readBookNow({ relativePath: imported.relativePath });
+    expect(r1.activity?.status).toBe("completed");
+    expect(r1.activity?.outputFiles.some((f) => f.startsWith("Collection/quotes-"))).toBe(true);
+    expect(r1.activity?.outputFiles.some((f) => f.startsWith("Notes/book-dossier-"))).toBe(true);
+
+    // 4. 读第二节 -> 提示词携带第一节档案（人物老船夫），读完自动写 Works/book-review-*.md
+    offsetMs += 20 * 60_000;
+    const r2 = await engine.readBookNow({ relativePath: imported.relativePath });
+    expect(r2.activity?.status).toBe("completed");
+    expect(prompts[1]).toContain("截至上次的已读记忆档案");
+    expect(prompts[1]).toContain("老船夫");
+    expect(r2.activity?.outputFiles.some((f) => f.startsWith("Works/book-review-"))).toBe(true);
+
+    // 5. 核验书架与 PromptContext 注入
+    const shelf = await engine.listBookshelf();
+    expect(shelf.books).toHaveLength(1);
+    expect(shelf.books[0]?.completed).toBe(true);
+    expect(shelf.books[0]?.charactersCount).toBe(2);
+    expect(shelf.books[0]?.quotesCount).toBe(2);
+    expect(shelf.books[0]?.reviewWorkPath).toBeDefined();
+
+    const promptCtx = await engine.getPromptContext();
+    expect(promptCtx?.readingBooks?.length).toBe(1);
+    expect(promptCtx?.readingBooks?.[0]?.completed).toBe(true);
+    expect(promptCtx?.readingBooks?.[0]?.charactersSummary).toContain("老船夫");
+
+    // 6. 暂缓与重置进度
+    const reset = await engine.updateBookState({
+      relativePath: imported.relativePath,
+      resetProgress: true,
+      paused: true,
+    });
+    expect(reset.completed).toBe(false);
+    expect(reset.paused).toBe(true);
+    expect(reset.chunksRead).toBe(0);
+
+    await engine.stop();
+  });
+
+  it("审查回归：同名不同路径书籍档案互不覆写、并发 readBookNow 仅放行一次、手动阅读走非自主画像", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "kotana-lit-regress-"));
+    tempDirs.push(dataDir);
+    const now = () => "2027-01-02T12:00:00.000Z";
+    const writeQueue = new FileWriteQueue();
+    const memoryStore = new FileMemoryStore({ dataDir, writeQueue });
+    const memoryService = new MemoryService({ memoryStore, now });
+    const memoryWriter = new MemoryWriter({ memoryService, now });
+    const experienceService = new ExperienceService({
+      memoryService,
+      memoryWriter,
+      now,
+    });
+    const lifeStore = new FileLifeStore({ dataDir, writeQueue });
+    const homeSpace = new FileHomeSpace({ dataDir, writeQueue });
+    await homeSpace.ensureLayout();
+    await mkdir(join(dataDir, "home", "Books", "a"), { recursive: true });
+    await mkdir(join(dataDir, "home", "Books", "b"), { recursive: true });
+    await writeFile(join(dataDir, "home", "Books", "a", "story.txt"), "第一本书正文内容。", "utf8");
+    await writeFile(join(dataDir, "home", "Books", "b", "story.txt"), "第二本书正文内容。", "utf8");
+
+    const seenProfiles: { autonomous?: boolean; priority?: string }[] = [];
+    let releaseFirst!: () => void;
+    let firstEntered = false;
+    const gatePromise = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const gateway = {
+      name: "fake-regress",
+      runLocal: <T,>(_lvl: "L0" | "L1", fn: () => T) => fn(),
+      evaluateAccess: async (profile: { autonomous?: boolean; priority?: string }) => {
+        seenProfiles.push(profile);
+        return { allowed: true, waterline: "normal" as const };
+      },
+      complete: async () => {
+        if (!firstEntered) {
+          firstEntered = true;
+          await gatePromise;
+        }
+        return {
+          content: JSON.stringify({
+            summary: "简短感想",
+            takeaway: "一点收获",
+            question: "",
+            goalTitle: "",
+          }),
+          model: "fake-regress",
+          usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
+        };
+      },
+      getStatus: async () => ({} as never),
+      getBudgetConfig: async () => ({} as never),
+      updateBudgetConfig: async () => ({} as never),
+      getModelRouting: () => ({} as never),
+      updateModelRouting: async () => ({} as never),
+    };
+
+    const engine = new LifeEngineService({
+      lifeStore,
+      homeSpace,
+      cognitionGateway: gateway as never,
+      experienceService,
+      memoryService,
+      individualReader: {
+        getSnapshot: async () =>
+          ({ state: { identity: { individualId: "ind-regress" } } }) as never,
+      },
+      now,
+    });
+    await engine.start();
+
+    // 1. 并发双击 readBookNow：第二个必须被原子槽位拦截
+    const p1 = engine.readBookNow({ relativePath: "Books/a/story.txt" });
+    const p2 = engine.readBookNow({ relativePath: "Books/b/story.txt" });
+    const r2Skipped = await p2;
+    expect(r2Skipped.skippedReason).toContain("已有在途自主活动");
+    releaseFirst();
+    const r1 = await p1;
+    expect(r1.activity?.status).toBe("completed");
+    expect(seenProfiles[0]?.autonomous).toBe(false);
+    expect(seenProfiles[0]?.priority).toBe("realtime");
+
+    // 2. 第二本同名不同路径书籍生成独立的 dossier 文件，不覆写第一本
+    const r3 = await engine.readBookNow({ relativePath: "Books/b/story.txt" });
+    expect(r3.activity?.status).toBe("completed");
+    const shelf = await engine.listBookshelf();
+    const bookA = shelf.books.find((b) => b.relativePath === "Books/a/story.txt");
+    const bookB = shelf.books.find((b) => b.relativePath === "Books/b/story.txt");
+    expect(bookA?.dossierPath).toBeDefined();
+    expect(bookB?.dossierPath).toBeDefined();
+    expect(bookA?.dossierPath).not.toBe(bookB?.dossierPath);
 
     await engine.stop();
   });
