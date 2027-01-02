@@ -2,6 +2,7 @@ import type {
   ApprovalRequest,
   BookshelfItemView,
   BookshelfListView,
+  ExploreTopicInputView,
   ImportBookInputView,
   UpdateBookStateInputView,
   ArchiveWithSummaryResultView,
@@ -219,6 +220,7 @@ export interface ReadOnlyRuntimeTransport {
   importBook(input: ImportBookInputView): Promise<BookshelfItemView>;
   updateBookState(input: UpdateBookStateInputView): Promise<BookshelfItemView>;
   readBookNow(relativePath?: string): Promise<LifeTickResultView>;
+  exploreTopicNow(input?: ExploreTopicInputView): Promise<LifeTickResultView>;
   updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView>;
   tickLife(allowActivity?: boolean): Promise<LifeTickResultView>;
   getWebStatus(): Promise<WebExplorerStatusView>;
@@ -543,6 +545,10 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
 
   readBookNow(relativePath?: string): Promise<LifeTickResultView> {
     return this.request("life.books.readNow", relativePath ? { relativePath } : null);
+  }
+
+  exploreTopicNow(input?: ExploreTopicInputView): Promise<LifeTickResultView> {
+    return this.request("life.explore.run", input ?? {});
   }
 
   updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView> {

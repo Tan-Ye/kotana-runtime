@@ -390,6 +390,12 @@ export function createWebConsoleService(
                 ),
               }
             : {}),
+          ...(typeof object.webTopicExploreEnabled === "boolean"
+            ? { webTopicExploreEnabled: object.webTopicExploreEnabled }
+            : {}),
+          ...(typeof object.maxTopicExplorationsPerDay === "number"
+            ? { maxTopicExplorationsPerDay: object.maxTopicExplorationsPerDay }
+            : {}),
         });
       }
       case "life.tick": {
@@ -431,6 +437,18 @@ export function createWebConsoleService(
         return runtime.lifeEngine.readBookNow(
           relativePath === undefined ? {} : { relativePath },
         );
+      }
+      case "life.explore.run": {
+        const topic = readOptionalString(payload, "topic");
+        const question = readOptionalString(payload, "question");
+        const goalId = readOptionalString(payload, "goalId");
+        const seedUrl = readOptionalString(payload, "seedUrl");
+        return runtime.lifeEngine.exploreTopicNow({
+          ...(topic === undefined ? {} : { topic }),
+          ...(question === undefined ? {} : { question }),
+          ...(goalId === undefined ? {} : { goalId }),
+          ...(seedUrl === undefined ? {} : { seedUrl }),
+        });
       }
       case "growth.get":
         return runtime.growthService.getSummary();

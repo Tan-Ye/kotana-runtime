@@ -27,6 +27,7 @@ import { createDomainId } from "../domain/identity.js";
 import { assessHardBlockAction } from "../domain/risk-policy.js";
 import {
   LIFE_SCHEMA_VERSION,
+  DEFAULT_MAX_TOPIC_EXPLORATIONS_PER_DAY_SETTING,
   applyActivityOutcomeToState,
   applyUserConversationFeedback,
   canInterruptAttention,
@@ -55,6 +56,7 @@ import {
   type EnvironmentDecisionHint,
   type WebExploreTarget,
 } from "../domain/life-decision.js";
+import { isSafeHttpUrl } from "../domain/topic-exploration.js";
 import type { CognitionGateway } from "../ports/cognition-gateway.js";
 import type { ExecutionControl } from "../ports/execution-control.js";
 import type { HomeFileEntry, HomeSpace } from "../ports/home-space.js";
@@ -66,6 +68,7 @@ import type { ExperienceService } from "./experience-service.js";
 import type { IndividualService } from "./individual-service.js";
 import {
   LIFE_COGNITION_PROFILES,
+  executeExploreTopicActivity,
   executeOrganizeMemoryActivity,
   executeReadBookActivity,
   executeReadWebActivity,
@@ -117,7 +120,8 @@ export interface LifeEngineServiceOptions {
   readonly webExplorerService?: Pick<
     WebExplorerService,
     "evaluateAccess" | "readFeed" | "readPage"
-  >;
+  > &
+    Partial<Pick<WebExplorerService, "search" | "extractLinks">>;
 }
 
 /** LifeEngine 完整只读状态快照（供 CLI `/life` 与控制面 `life.get` 使用）。 */
@@ -209,6 +213,14 @@ export interface UpdateBookStateInput {
   readonly resetProgress?: boolean;
 }
 
+/** 手动触发自主主题探索的输入。 */
+export interface ExploreTopicNowInput {
+  readonly topic?: string;
+  readonly question?: string;
+  readonly goalId?: string;
+  readonly seedUrl?: string;
+}
+
 /** Life Engine 应用服务。 */
 export class LifeEngineService {
   private readonly lifeStore: LifeStore;
@@ -255,6 +267,8 @@ export class LifeEngineService {
   } | null = null;
   /** 记录每个网页/订阅源目标最近一次尝试时间戳（ms），避免多源时第 1 项饥饿后续目标。 */
   private readonly lastWebTargetAttemptAt = new Map<string, number>();
+  /** 记录每个开放疑问目标最近一次主题探索尝试时间戳（ms），避免单一目标长期独占。 */
+  private readonly lastTopicExploreAttemptAt = new Map<string, number>();
   private cachedSettings: LifeSettings = createDefaultLifeSettings();
 
   constructor(options: LifeEngineServiceOptions) {
@@ -466,15 +480,28 @@ export class LifeEngineService {
     }
 
     // 第 2 阶段：无副作用预检预算/权限，并执行纯本地 L1 效用决策。
-    const [goals, progressList, dossiers, books, recentActivities, memories] =
-      await Promise.all([
-        this.lifeStore.loadGoals(),
-        this.lifeStore.loadReadingProgress(),
-        this.loadDossiersSafe(),
-        this.homeSpace.listBooks(),
-        this.lifeStore.listActivities({ limit: 30 }),
-        this.memoryService.list({ status: "active" }),
-      ]);
+    const localDayStart = new Date(Date.parse(phase1.nowIso));
+    localDayStart.setHours(0, 0, 0, 0);
+    const [
+      goals,
+      progressList,
+      dossiers,
+      books,
+      recentActivities,
+      todayActivities,
+      memories,
+    ] = await Promise.all([
+      this.lifeStore.loadGoals(),
+      this.lifeStore.loadReadingProgress(),
+      this.loadDossiersSafe(),
+      this.homeSpace.listBooks(),
+      this.lifeStore.listActivities({ limit: 30 }),
+      this.lifeStore.listActivities({
+        since: localDayStart.toISOString(),
+        limit: 500,
+      }),
+      this.memoryService.list({ status: "active" }),
+    ]);
 
     const readAccess = phase1.settings.autonomousApiEnabled
       ? await this.cognitionGateway.evaluateAccess(LIFE_COGNITION_PROFILES.read_book)
@@ -498,13 +525,13 @@ export class LifeEngineService {
         };
       });
     const dayKey = formatLocalDayKey(phase1.nowIso);
-    const hasDiaryToday = recentActivities.some(
+    const hasDiaryToday = todayActivities.some(
       (item) =>
         item.kind === "write_diary" &&
         item.status === "completed" &&
         formatLocalDayKey(item.endedAt) === dayKey,
     );
-    const hasActivitiesToday = recentActivities.some(
+    const hasActivitiesToday = todayActivities.some(
       (item) =>
         item.status === "completed" &&
         item.kind !== "rest" &&
@@ -555,6 +582,59 @@ export class LifeEngineService {
           ).allowed
         : false;
 
+    const topicExploreEnabled =
+      phase1.settings.webTopicExploreEnabled === true &&
+      this.webExplorerService !== undefined;
+    const maxTopicPerDay =
+      phase1.settings.maxTopicExplorationsPerDay ??
+      DEFAULT_MAX_TOPIC_EXPLORATIONS_PER_DAY_SETTING;
+    const topicExploresToday = todayActivities.filter(
+      (item) =>
+        item.kind === "explore_topic" &&
+        item.status === "completed" &&
+        formatLocalDayKey(item.endedAt) === dayKey,
+    ).length;
+    const topicExploreDailyRemaining = Math.max(0, maxTopicPerDay - topicExploresToday);
+    const openGoalsList = goals.filter(
+      (goal) => goal.status === "open" || goal.status === "in_progress",
+    );
+    const sortedOpenGoals = [...openGoalsList].sort(
+      (a, b) =>
+        (this.lastTopicExploreAttemptAt.get(a.id) ?? -1) -
+        (this.lastTopicExploreAttemptAt.get(b.id) ?? -1),
+    );
+    const chosenTopicGoal = sortedOpenGoals[0];
+    let topicExploreAllowed = false;
+    if (
+      topicExploreEnabled &&
+      topicExploreDailyRemaining > 0 &&
+      chosenTopicGoal !== undefined &&
+      autonomousApiAllowed
+    ) {
+      const canSearch =
+        this.webExplorerService!.search !== undefined &&
+        (
+          await this.webExplorerService!.evaluateAccess("search", {
+            initiator: "autonomous",
+            purpose: LIFE_COGNITION_PROFILES.explore_topic.purpose,
+            category: "learning",
+          }).catch(() => ({ allowed: false }))
+        ).allowed;
+      const seedCandidates = phase1.settings.webBookmarkUrls ?? [];
+      const canSeedLinks =
+        !canSearch &&
+        this.webExplorerService!.extractLinks !== undefined &&
+        seedCandidates.length > 0 &&
+        (
+          await this.webExplorerService!.evaluateAccess("links", {
+            initiator: "autonomous",
+            purpose: LIFE_COGNITION_PROFILES.explore_topic.purpose,
+            category: "learning",
+          }).catch(() => ({ allowed: false }))
+        ).allowed;
+      topicExploreAllowed = canSearch || canSeedLinks;
+    }
+
     const decision = this.cognitionGateway.runLocal("L1", () =>
       evaluateActivityDecision({
         state: phase1.state,
@@ -565,9 +645,7 @@ export class LifeEngineService {
           ? {}
           : { personality: phase1.personality }),
         recentActivities,
-        openGoals: goals.filter(
-          (goal) => goal.status === "open" || goal.status === "in_progress",
-        ),
+        openGoals: openGoalsList,
         unreadBooks,
         hasOrganizableMemories: hasOrganizableMemories(memories, nowMs),
         hasDiaryToday,
@@ -588,6 +666,22 @@ export class LifeEngineService {
               webTargets,
             }
           : {}),
+        ...(topicExploreEnabled
+          ? {
+              topicExploreEnabled: true,
+              topicExploreAllowed,
+              topicExploreDailyRemaining,
+              ...(chosenTopicGoal === undefined
+                ? {}
+                : {
+                    topicExploreTarget: {
+                      goalId: chosenTopicGoal.id,
+                      title: chosenTopicGoal.title,
+                      question: chosenTopicGoal.question,
+                    },
+                  }),
+            }
+          : {}),
         ...(options.explorationSeed === undefined
           ? {}
           : { explorationSeed: options.explorationSeed }),
@@ -603,24 +697,32 @@ export class LifeEngineService {
       };
     }
 
-    // 第 3 阶段：占用注意力并执行选中的闭环活动（持 AbortController，不持串行队列锁）。
+    // 第 3 阶段：在串行临界区内原子复检暂停/对话/并发槽位后再占位执行（不持锁跑活动）。
     const activityId = `life-${createDomainId()}`;
     const chosen = decision.chosen;
     const controller = new AbortController();
-    const unregisterRun = this.executionControl?.registerRun?.(controller);
-    this.activeController = controller;
-    this.activeInterruptReason = null;
-    this.activeActivityMeta = {
-      id: activityId,
-      kind: chosen.kind,
-      ...(chosen.goalId === undefined ? {} : { goalId: chosen.goalId }),
-      ...(chosen.kind === "read_book" && chosen.targetId !== undefined
-        ? { bookPath: chosen.targetId }
-        : {}),
-    };
-
-    await this.runSerialized(async () => {
+    const slot = await this.runSerialized(async () => {
       const current = await this.ensureInitializedLocked();
+      const pausedNow = this.paused || (this.executionControl?.isPaused() ?? false);
+      if (pausedNow) {
+        return { ok: false as const, state: current, skippedReason: "系统处于暂停状态" };
+      }
+      if (this.inUserConversation) {
+        return { ok: false as const, state: current, skippedReason: "正在响应用户对话" };
+      }
+      if (this.activeController !== null) {
+        return { ok: false as const, state: current, skippedReason: "已有在途自主活动" };
+      }
+      this.activeController = controller;
+      this.activeInterruptReason = null;
+      this.activeActivityMeta = {
+        id: activityId,
+        kind: chosen.kind,
+        ...(chosen.goalId === undefined ? {} : { goalId: chosen.goalId }),
+        ...(chosen.kind === "read_book" && chosen.targetId !== undefined
+          ? { bookPath: chosen.targetId }
+          : {}),
+      };
       await this.persistState(
         transitionAttention(current, {
           focus: "active_autonomous_activity",
@@ -632,7 +734,19 @@ export class LifeEngineService {
           nowIso: phase1.nowIso,
         }),
       );
+      return { ok: true as const };
     });
+
+    if (!slot.ok) {
+      return {
+        state: slot.state,
+        decision,
+        shared: false,
+        skippedReason: slot.skippedReason,
+      };
+    }
+
+    const unregisterRun = this.executionControl?.registerRun?.(controller);
 
     const activityDeps = {
       homeSpace: this.homeSpace,
@@ -700,6 +814,32 @@ export class LifeEngineService {
           onCheckpoint: async (currentArticleUrl) => {
             if (this.activeActivityMeta !== null) {
               this.activeActivityMeta.webTarget = currentArticleUrl;
+            }
+          },
+        });
+      } else if (chosen.kind === "explore_topic") {
+        const goal = goals.find((item) => item.id === chosen.goalId);
+        const topic = goal?.title ?? chosen.targetLabel ?? "自主主题探索";
+        const question = goal?.question ?? "";
+        if (goal !== undefined) {
+          this.lastTopicExploreAttemptAt.set(goal.id, Date.parse(phase1.nowIso));
+        }
+        const seedUrls = phase1.settings.webBookmarkUrls ?? [];
+        executed = await executeExploreTopicActivity(activityDeps, {
+          activityId,
+          startedAt: phase1.nowIso,
+          endedAt: () => this.now(),
+          reason: decision.reason,
+          topic,
+          question,
+          ...(goal === undefined ? {} : { goalId: goal.id }),
+          seedUrls,
+          progressList,
+          goals,
+          signal: controller.signal,
+          onCheckpoint: async (currentTarget) => {
+            if (this.activeActivityMeta !== null) {
+              this.activeActivityMeta.webTarget = currentTarget;
             }
           },
         });
@@ -1367,6 +1507,233 @@ export class LifeEngineService {
     }
   }
 
+  /** 手动立即围绕指定主题或开放疑问目标执行一次自主资料探索。 */
+  async exploreTopicNow(
+    input: ExploreTopicNowInput = {},
+  ): Promise<LifeTickResult> {
+    if (input.seedUrl !== undefined && input.seedUrl.trim() !== "") {
+      if (!isSafeHttpUrl(input.seedUrl)) {
+        throw new Error("seedUrl 必须是无内嵌凭据的 http/https 绝对地址");
+      }
+    }
+    const controller = new AbortController();
+    const activityId = `life-${createDomainId()}`;
+
+    // 在临界区内原子完成前置校验与槽位占位，防止双击或后台 tick 并发覆写。
+    const slot = await this.runSerialized(async () => {
+      const state = await this.ensureInitializedLocked();
+      const nowIso = this.now();
+      const isPaused = this.paused || (this.executionControl?.isPaused() ?? false);
+      if (isPaused) {
+        return { ok: false as const, state, skippedReason: "系统处于暂停状态" };
+      }
+      if (this.inUserConversation) {
+        return { ok: false as const, state, skippedReason: "正在响应用户对话" };
+      }
+      if (this.activeController !== null) {
+        return { ok: false as const, state, skippedReason: "已有在途自主活动" };
+      }
+      this.activeController = controller;
+      this.activeInterruptReason = null;
+      this.activeActivityMeta = {
+        id: activityId,
+        kind: "explore_topic",
+        ...(input.goalId === undefined ? {} : { goalId: input.goalId }),
+      };
+      return { ok: true as const, state, nowIso };
+    });
+
+    if (!slot.ok) {
+      return {
+        state: slot.state,
+        shared: false,
+        skippedReason: slot.skippedReason,
+      };
+    }
+
+    const phase1 = { state: slot.state, nowIso: slot.nowIso };
+    let unregisterRun: (() => void) | undefined;
+
+    try {
+      if (this.webExplorerService === undefined) {
+        return {
+          state: phase1.state,
+          shared: false,
+          skippedReason: "未接入网页探索服务",
+        };
+      }
+
+      const [goals, progressList] = await Promise.all([
+        this.lifeStore.loadGoals(),
+        this.lifeStore.loadReadingProgress(),
+      ]);
+
+      const requestedGoal = input.goalId
+        ? goals.find((item) => item.id === input.goalId!.trim())
+        : undefined;
+      if (input.goalId && !requestedGoal) {
+        throw new Error(`未找到指定的探索目标：${input.goalId}`);
+      }
+      const fallbackGoal =
+        requestedGoal ??
+        (!input.topic?.trim() && !input.question?.trim()
+          ? goals.find((item) => item.status === "open" || item.status === "in_progress")
+          : undefined);
+
+      const topic = input.topic?.trim() || fallbackGoal?.title || "";
+      const question = input.question?.trim() || fallbackGoal?.question || "";
+      if (!topic && !question) {
+        return {
+          state: phase1.state,
+          shared: false,
+          skippedReason: "请指定探索主题或先建立一个待求证疑问目标",
+        };
+      }
+
+      const seedUrls = input.seedUrl?.trim()
+        ? [input.seedUrl.trim(), ...(this.cachedSettings.webBookmarkUrls ?? [])]
+        : (this.cachedSettings.webBookmarkUrls ?? []);
+
+      unregisterRun = this.executionControl?.registerRun?.(controller);
+      const reason = `手动触发主题探索「${topic || question.slice(0, 24)}」`;
+      await this.runSerialized(async () => {
+        const current = await this.ensureInitializedLocked();
+        await this.persistState(
+          transitionAttention(current, {
+            focus: "active_autonomous_activity",
+            activityId,
+            activityKind: "explore_topic",
+            focusDepth: 0.75,
+            interruptible: true,
+            note: reason,
+            nowIso: phase1.nowIso,
+          }),
+        );
+      });
+
+      const activityDeps = {
+        homeSpace: this.homeSpace,
+        cognitionGateway: this.cognitionGateway,
+        experienceService: this.experienceService,
+        memoryService: this.memoryService,
+        getIndividualId: async () =>
+          (await this.individualReader.getSnapshot()).state.identity.individualId,
+        webExplorerService: this.webExplorerService,
+      };
+
+      let resultRecord: LifeActivityRecord;
+      let createdGoal = false;
+      try {
+        const executed = await executeExploreTopicActivity(activityDeps, {
+          activityId,
+          startedAt: phase1.nowIso,
+          endedAt: () => this.now(),
+          reason,
+          topic: topic || question.slice(0, 32),
+          question,
+          ...(fallbackGoal === undefined ? {} : { goalId: fallbackGoal.id }),
+          seedUrls,
+          progressList,
+          goals,
+          signal: controller.signal,
+          manual: true,
+          onCheckpoint: async (currentTarget) => {
+            if (this.activeActivityMeta !== null) {
+              this.activeActivityMeta.webTarget = currentTarget;
+            }
+          },
+        });
+        if (executed.updatedProgress !== undefined) {
+          await this.lifeStore.saveReadingProgress(executed.updatedProgress);
+        }
+        if (executed.updatedGoals !== undefined) {
+          await this.lifeStore.saveGoals(executed.updatedGoals);
+        }
+        createdGoal = executed.createdGoal !== undefined;
+        resultRecord = executed.record;
+      } catch (error) {
+        const endedAt = this.now();
+        const interrupted = controller.signal.aborted || isAbortError(error);
+        resultRecord = interrupted
+          ? {
+              schemaVersion: LIFE_SCHEMA_VERSION,
+              id: activityId,
+              kind: "explore_topic",
+              status: "interrupted",
+              startedAt: phase1.nowIso,
+              endedAt,
+              summary: `活动因 ${this.activeInterruptReason ?? "shutdown"} 中断，已保留现场检查点`,
+              reason,
+              usedApi: false,
+              cognitionLevel: "L3",
+              ...(fallbackGoal === undefined ? {} : { goalId: fallbackGoal.id }),
+              outputFiles: [],
+              evidenceIds: [],
+              memoryIds: [],
+              interruptedBy: this.activeInterruptReason ?? "shutdown",
+            }
+          : {
+              schemaVersion: LIFE_SCHEMA_VERSION,
+              id: activityId,
+              kind: "explore_topic",
+              status: "failed",
+              startedAt: phase1.nowIso,
+              endedAt,
+              summary: `主题探索失败：${error instanceof Error ? error.message : String(error)}`,
+              reason,
+              usedApi: true,
+              cognitionLevel: "L3",
+              ...(fallbackGoal === undefined ? {} : { goalId: fallbackGoal.id }),
+              outputFiles: [],
+              evidenceIds: [],
+              memoryIds: [],
+              error: error instanceof Error ? error.message : String(error),
+            };
+      }
+
+      await this.lifeStore.appendActivity(resultRecord);
+      if (resultRecord.status === "completed") {
+        await this.lifeStore.clearCheckpoint().catch(() => undefined);
+      }
+
+      const finalState = await this.runSerialized(async () => {
+        const current = await this.ensureInitializedLocked();
+        let next = applyActivityOutcomeToState(current, {
+          kind: "explore_topic",
+          completed: resultRecord.status === "completed",
+          nowIso: resultRecord.endedAt,
+          createdGoal,
+        });
+        if (next.attention.activityId === activityId) {
+          next = transitionAttention(next, {
+            focus: this.paused
+              ? "emergency_stop"
+              : this.inUserConversation
+                ? "user_conversation"
+                : "idle_background",
+            nowIso: resultRecord.endedAt,
+          });
+        }
+        await this.persistState(next);
+        return next;
+      });
+
+      return {
+        state: finalState,
+        activity: resultRecord,
+        shared: false,
+        ...(resultRecord.status === "skipped"
+          ? { skippedReason: resultRecord.reason }
+          : {}),
+      };
+    } finally {
+      unregisterRun?.();
+      this.activeController = null;
+      this.activeActivityMeta = null;
+      this.activeInterruptReason = null;
+    }
+  }
+
   /** 浏览个人空间 `<dataDir>/home/`。 */
   async listHomeSpace(
     subdir?: HomeSubdirectory,
@@ -1609,6 +1976,15 @@ export class LifeEngineService {
       };
     });
 
+    const recentExplorations = activities
+      .filter((item) => item.status === "completed" && item.kind === "explore_topic")
+      .slice(-3)
+      .map((item) => ({
+        endedAt: item.endedAt,
+        summary: item.summary,
+        outputFiles: item.outputFiles,
+      }));
+
     return {
       mood: state.mood.current,
       energy: state.energy,
@@ -1616,6 +1992,7 @@ export class LifeEngineService {
       openGoals,
       recentActivities: completed,
       ...(readingBooks.length > 0 ? { readingBooks } : {}),
+      ...(recentExplorations.length > 0 ? { recentExplorations } : {}),
     };
   }
 

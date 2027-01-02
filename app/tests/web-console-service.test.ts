@@ -1649,4 +1649,44 @@ describe("createWebConsoleService", () => {
       expect(tauriSrc).toContain(`"${m}"`);
     }
   });
+
+  it("life.explore.run 与 life.settings.update 自主探索字段与 Tauri ALLOWED_METHODS 白名单对齐", async () => {
+    const dataDir = makeDataDir();
+    const { runtime } = fakeRuntime(dataDir);
+    const exploreTopicNow = vi.fn(async (input: unknown) => ({ shared: false, input }));
+    const updateSettings = vi.fn(async (patch: unknown) => patch);
+    (runtime as unknown as Record<string, unknown>).lifeEngine = {
+      exploreTopicNow,
+      updateSettings,
+    };
+
+    const service = createWebConsoleService(runtime);
+    await service.handle("life.explore.run", {
+      topic: "古代天文历法",
+      question: "为什么需要置闰",
+      goalId: "goal-1",
+      seedUrl: "https://example.org/index",
+    });
+    expect(exploreTopicNow).toHaveBeenCalledWith({
+      topic: "古代天文历法",
+      question: "为什么需要置闰",
+      goalId: "goal-1",
+      seedUrl: "https://example.org/index",
+    });
+
+    await service.handle("life.settings.update", {
+      webTopicExploreEnabled: true,
+      maxTopicExplorationsPerDay: 4,
+    });
+    expect(updateSettings).toHaveBeenCalledWith({
+      webTopicExploreEnabled: true,
+      maxTopicExplorationsPerDay: 4,
+    });
+
+    const tauriSrc = readFileSync(
+      new URL("../../surfaces/web-console/src-tauri/src/lib.rs", import.meta.url),
+      "utf8",
+    );
+    expect(tauriSrc).toContain('"life.explore.run"');
+  });
 });

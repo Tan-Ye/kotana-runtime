@@ -106,6 +106,7 @@ export interface ExpressionStatusSnapshot {
 const ACTIVITY_LABELS: Readonly<Record<LifeActivityKind, string>> = {
   read_book: "专心看书",
   read_web: "浏览网页",
+  explore_topic: "自主查资料",
   write_note: "写点笔记",
   write_diary: "写点日记",
   organize_memory: "整理思绪",

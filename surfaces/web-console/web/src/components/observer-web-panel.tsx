@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  Compass,
   Globe,
   Plus,
   RefreshCw,
@@ -18,8 +19,10 @@ import {
   validateWebExploreUrl,
 } from "@/lib/observer-helpers";
 import type {
+  ExploreTopicInputView,
   LifeSettingsView,
   LifeSnapshotView,
+  LifeTickResultView,
   UpdateLifeSettingsInput,
   UpdateWebExplorerConfigInputView,
   WebExplorerConfigSnapshotView,
@@ -37,6 +40,9 @@ export interface ObserverWebActions {
   readonly updateLifeSettings: (
     patch: UpdateLifeSettingsInput,
   ) => Promise<LifeSettingsView>;
+  readonly exploreTopicNow: (
+    input?: ExploreTopicInputView,
+  ) => Promise<LifeTickResultView>;
 }
 
 /**
@@ -62,6 +68,10 @@ export function WebExploreTab({
 }) {
   const [status, setStatus] = useState<WebExplorerStatusView | null>(null);
   const [webExploreEnabled, setWebExploreEnabled] = useState(false);
+  const [webTopicExploreEnabled, setWebTopicExploreEnabled] = useState(false);
+  const [maxTopicExploreDraft, setMaxTopicExploreDraft] = useState("3");
+  const [exploreTopicDraft, setExploreTopicDraft] = useState("");
+  const [exploreQuestionDraft, setExploreQuestionDraft] = useState("");
   const [feedUrls, setFeedUrls] = useState<readonly string[]>([]);
   const [bookmarkUrls, setBookmarkUrls] = useState<readonly string[]>([]);
   const [feedDraft, setFeedDraft] = useState("");
@@ -70,6 +80,8 @@ export function WebExploreTab({
 
   const applyLifeSettings = useCallback((settings: LifeSettingsView) => {
     setWebExploreEnabled(settings.webExploreEnabled === true);
+    setWebTopicExploreEnabled(settings.webTopicExploreEnabled === true);
+    setMaxTopicExploreDraft(String(settings.maxTopicExplorationsPerDay ?? 3));
     setFeedUrls(settings.webFeedUrls ?? []);
     setBookmarkUrls(settings.webBookmarkUrls ?? []);
   }, []);
@@ -186,12 +198,21 @@ export function WebExploreTab({
       }
     }
 
+    const rawLimit = maxTopicExploreDraft.trim();
+    const parsedLimit = rawLimit === "" ? NaN : Number(rawLimit);
+    if (!Number.isInteger(parsedLimit) || parsedLimit < 0 || parsedLimit > 10) {
+      setError("每日自主探索上限必须是 0–10 之间的整数。");
+      return;
+    }
+
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const saved = await actions.updateLifeSettings({
         webExploreEnabled,
+        webTopicExploreEnabled,
+        maxTopicExplorationsPerDay: parsedLimit,
         webFeedUrls: nextFeeds,
         webBookmarkUrls: nextBookmarks,
       });
@@ -202,6 +223,34 @@ export function WebExploreTab({
       if (refreshedStatus) setStatus(refreshedStatus);
       await onReload?.().catch(() => undefined);
       setNotice("自主网页探索与订阅配置已保存。");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runTopicExploreNow(): Promise<void> {
+    const topic = exploreTopicDraft.trim();
+    const question = exploreQuestionDraft.trim();
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await actions.exploreTopicNow({
+        ...(topic ? { topic } : {}),
+        ...(question ? { question } : {}),
+      });
+      if (result.activity && result.activity.status === "completed") {
+        setExploreTopicDraft("");
+        setExploreQuestionDraft("");
+        setNotice(result.activity.summary);
+      } else {
+        setError(result.skippedReason ?? result.activity?.summary ?? "未能完成本次主题探索。");
+      }
+      const refreshedStatus = await actions.getWebStatus().catch(() => null);
+      if (refreshedStatus) setStatus(refreshedStatus);
+      await onReload?.().catch(() => undefined);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -386,6 +435,51 @@ export function WebExploreTab({
             />
           </label>
 
+          {/* 好奇心自主主题探索 */}
+          <div className="space-y-2 rounded-xl border border-desk-line bg-desk-surface-2 p-3.5">
+            <label className="flex items-center justify-between gap-3">
+              <div>
+                <p className="inline-flex items-center gap-1.5 font-medium text-desk-ink">
+                  <Compass className="size-3.5 text-desk-teal" aria-hidden="true" />
+                  启用好奇心自主主题探索
+                </p>
+                <p className="text-[11px] text-desk-muted">
+                  默认关闭；开启后会围绕待求证疑问自动查资料、阅读 1–2 篇安全网页并沉淀简报至 Collection/。
+                  {status?.searchConfigured
+                    ? ` 当前搜索源：${searchName}。`
+                    : " 当前未配置搜索源，将仅尝试从已添加的待读网页外链追踪。"}
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={webTopicExploreEnabled}
+                onChange={(e) => setWebTopicExploreEnabled(e.target.checked)}
+                className="size-4 accent-desk-teal"
+              />
+            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-desk-line pt-2.5">
+              <span className="text-[11.5px] text-desk-ink-2">
+                每日自主探索上限（0–10 次）
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                step={1}
+                value={maxTopicExploreDraft}
+                onChange={(e) => setMaxTopicExploreDraft(e.target.value)}
+                onBlur={() => {
+                  const trimmed = maxTopicExploreDraft.trim();
+                  const num = trimmed === "" ? NaN : Number(trimmed);
+                  if (Number.isInteger(num) && num >= 0 && num <= 10) {
+                    setMaxTopicExploreDraft(String(num));
+                  }
+                }}
+                className="h-7 w-20 rounded-lg border border-desk-line bg-desk-surface px-2 text-right font-mono text-[12px] text-desk-ink outline-none focus:border-desk-teal"
+              />
+            </div>
+          </div>
+
           {/* RSS / Atom 订阅源 */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -532,6 +626,49 @@ export function WebExploreTab({
             >
               <Save className="size-3.5" aria-hidden="true" />
               保存配置
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 立即探索一个主题 */}
+      <div
+        className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+        style={{ boxShadow: "var(--k-shadow-sm)" }}
+      >
+        <PanelHead
+          title="立即探索一个主题"
+          hint="手动发起一次只读主题查阅；留空时会自动选取一个待求证疑问目标"
+        />
+        <div className="space-y-3 p-4 text-[12px]">
+          <div className="grid gap-2 md:grid-cols-2">
+            <input
+              type="text"
+              value={exploreTopicDraft}
+              onChange={(e) => setExploreTopicDraft(e.target.value)}
+              placeholder="主题关键词（例如：古代天文历法）"
+              className="h-8 rounded-lg border border-desk-line bg-desk-surface-2 px-2.5 text-[12px] text-desk-ink outline-none focus:border-desk-teal"
+            />
+            <input
+              type="text"
+              value={exploreQuestionDraft}
+              onChange={(e) => setExploreQuestionDraft(e.target.value)}
+              placeholder="想求证的具体疑问（可选）"
+              className="h-8 rounded-lg border border-desk-line bg-desk-surface-2 px-2.5 text-[12px] text-desk-ink outline-none focus:border-desk-teal"
+            />
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[11px] text-desk-muted">
+              出站前会检查仅限本地的私密记忆重叠与敏感特征；外部网页正文始终经过安全围栏清洗。
+            </span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void runTopicExploreNow()}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-desk-teal bg-desk-teal-soft px-3.5 text-[12px] font-semibold text-desk-teal transition hover:opacity-90 disabled:opacity-50"
+            >
+              <Compass className="size-3.5" aria-hidden="true" />
+              立即探索
             </button>
           </div>
         </div>

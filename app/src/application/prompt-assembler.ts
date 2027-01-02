@@ -133,6 +133,11 @@ export interface LifePromptContext {
     readonly charactersSummary?: string;
     readonly recentQuote?: string;
   }[];
+  readonly recentExplorations?: readonly {
+    readonly endedAt: string;
+    readonly summary: string;
+    readonly outputFiles: readonly string[];
+  }[];
 }
 
 /** 供 PromptAssembler 渲染持续个体身份与人格的只读上下文。 */
@@ -681,6 +686,15 @@ export class LocalPromptAssembler implements PromptAssembler {
         if (book.recentQuote) {
           lines.push(`    最近摘录：「${book.recentQuote}」`);
         }
+      }
+    }
+
+    if (context.recentExplorations && context.recentExplorations.length > 0) {
+      lines.push("- 近期自主主题探索简报（仅可引用实际查阅过的结论与文件）：");
+      for (const exp of context.recentExplorations.slice(-3)) {
+        const files =
+          exp.outputFiles.length > 0 ? ` [${exp.outputFiles.join(", ")}]` : "";
+        lines.push(`  · ${formatDate(exp.endedAt)} ${exp.summary}${files}`);
       }
     }
 

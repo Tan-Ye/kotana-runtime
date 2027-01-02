@@ -162,6 +162,8 @@ export {
   LIFE_ACTIVITY_KINDS,
   LIFE_ACTIVITY_LABELS,
   LIFE_SCHEMA_VERSION,
+  DEFAULT_MAX_TOPIC_EXPLORATIONS_PER_DAY_SETTING,
+  MAX_TOPIC_EXPLORATIONS_PER_DAY_SETTING,
   LifeDomainError,
   MOOD_KINDS,
   MOOD_LABELS,
@@ -235,6 +237,22 @@ export {
   type BookReadingDossier,
   type BookshelfItemView,
 } from "./domain/book-reading.js";
+export {
+  DEFAULT_MAX_TOPIC_EXPLORATIONS_PER_DAY,
+  MAX_EXPLORE_QUERY_CHARS,
+  MAX_EXPLORE_SOURCES_PER_RUN,
+  MAX_TOPIC_EXPLORATIONS_PER_DAY,
+  deriveFallbackExplorationQuery,
+  isSafeHttpUrl,
+  parseTopicExplorationResponse,
+  pickRelevantLinks,
+  renderTopicExplorationBriefMarkdown,
+  sanitizeExplorationQuery,
+  type TopicExplorationBrief,
+  type TopicExplorationCandidateLink,
+  type TopicExplorationMode,
+  type TopicExplorationSource,
+} from "./domain/topic-exploration.js";
 export {
   evaluateActivityDecision,
   pickExplorationBand,

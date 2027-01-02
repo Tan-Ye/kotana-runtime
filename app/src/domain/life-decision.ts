@@ -104,6 +104,18 @@ export interface DecisionContext {
   readonly webExploreAllowed?: boolean;
   /** 可选：待探索的订阅源与网页目标。 */
   readonly webTargets?: readonly WebExploreTarget[];
+  /** 可选：是否启用好奇心驱动的自主主题探索（默认 false）。 */
+  readonly topicExploreEnabled?: boolean;
+  /** 可选：自主主题探索门禁是否放行（搜索或种子外链）。 */
+  readonly topicExploreAllowed?: boolean;
+  /** 可选：今日剩余自主主题探索次数。 */
+  readonly topicExploreDailyRemaining?: number;
+  /** 可选：待探索的开放目标摘要。 */
+  readonly topicExploreTarget?: {
+    readonly goalId: string;
+    readonly title: string;
+    readonly question: string;
+  };
   /** 确定性探索种子（0~1），便于单元测试复现。 */
   readonly explorationSeed?: number;
 }
@@ -124,6 +136,7 @@ const MIN_UTILITY_THRESHOLD = 0.08;
 const ACTIVITY_COOLDOWN_MS: Readonly<Record<LifeActivityKind, number>> = {
   read_book: 15 * 60_000,
   read_web: 30 * 60_000,
+  explore_topic: 60 * 60_000,
   write_note: 20 * 60_000,
   write_diary: 6 * 3_600_000,
   organize_memory: 2 * 3_600_000,
@@ -158,6 +171,13 @@ export function evaluateActivityDecision(
   const recentWebAttempts = context.recentActivities.filter(
     (item) =>
       item.kind === "read_web" &&
+      (item.status === "completed" ||
+        item.status === "skipped" ||
+        item.status === "failed"),
+  );
+  const recentTopicExploreAttempts = context.recentActivities.filter(
+    (item) =>
+      item.kind === "explore_topic" &&
       (item.status === "completed" ||
         item.status === "skipped" ||
         item.status === "failed"),
@@ -341,6 +361,36 @@ export function evaluateActivityDecision(
     }
   }
 
+  // 1g. 好奇心驱动的自主主题探索（仅在显式开启 topicExploreEnabled 时参与决策）
+  if (context.topicExploreEnabled === true) {
+    const remaining = context.topicExploreDailyRemaining ?? 0;
+    const target = context.topicExploreTarget;
+    if (remaining <= 0) {
+      excluded.push({ kind: "explore_topic", reason: "今日自主主题探索次数已达上限" });
+    } else if (target === undefined) {
+      excluded.push({ kind: "explore_topic", reason: "当前没有待求证的开放疑问目标" });
+    } else if (!context.autonomousApiAllowed || context.topicExploreAllowed === false) {
+      excluded.push({
+        kind: "explore_topic",
+        reason: "预算水位受限或主题探索被门禁拦截",
+      });
+    } else if (isInCooldown("explore_topic", recentTopicExploreAttempts, nowMs)) {
+      excluded.push({ kind: "explore_topic", reason: "自主主题探索仍在冷却期内" });
+    } else {
+      candidates.push({
+        kind: "explore_topic",
+        targetId: target.goalId,
+        targetLabel: `探索：${target.title}`,
+        goalId: target.goalId,
+        estimatedEnergyCost: 0.1,
+        estimatedTimeMinutes: 14,
+        requiresApi: true,
+        apiCostWeight: 0.17,
+        explorationBand: "explore",
+      });
+    }
+  }
+
   if (candidates.length === 0) {
     return {
       chosen: null,
@@ -435,6 +485,18 @@ function scoreCandidate(
       novelty = 0.2;
       environmentFit = state.energy >= 0.45 ? 0.08 : -0.14;
       break;
+    case "explore_topic":
+      needSatisfaction =
+        state.needs.curiosity * 0.58 +
+        state.needs.novelty * 0.28 +
+        state.needs.achievement * 0.14;
+      interestMatch = personality
+        ? (personality.curiosity + personality.openness) * 0.16
+        : 0.16;
+      goalProgress = 0.3;
+      novelty = 0.24;
+      environmentFit = state.energy >= 0.45 ? 0.08 : -0.16;
+      break;
     case "write_note":
       needSatisfaction =
         state.needs.creation * 0.4 +
@@ -487,6 +549,7 @@ function scoreCandidate(
     if (
       candidate.kind === "read_book" ||
       candidate.kind === "read_web" ||
+      candidate.kind === "explore_topic" ||
       candidate.kind === "organize_memory"
     ) {
       environmentFit += 0.05;

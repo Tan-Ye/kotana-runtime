@@ -155,6 +155,7 @@ const WRITE_METHODS: readonly string[] = [
   "life.books.import",
   "life.books.update",
   "life.books.readNow",
+  "life.explore.run",
   "growth.sync",
   "growth.reflection.run",
   "growth.goal.create",

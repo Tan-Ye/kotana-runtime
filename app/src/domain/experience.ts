@@ -374,12 +374,19 @@ export function guardExperienceWrite(
     (id) => id.startsWith("collector:") || id.startsWith("env:"),
   );
   const hasSelfLifeEvidence = evidenceIds.some((id) => id.startsWith("life:"));
-  // 带真实 qqwin: 证据的主动发送记录本身属于 Kotana 已执行的自身动作事实；
-  // 其引用的发送正文可能包含「明天/计划/用户喜欢」等字样，不应降级为 unverified 或归入 owner。
+  // 带真实 qqwin: 证据的主动发送记录或带真实 life: 证据的阅读/探索记录本身属于
+  // Kotana 已执行的自身事实；其引用的正文或研究摘要可能包含「可能/推测/开发者认为」
+  // 等字样，不应误降级为 unverified 或归入 owner（仍保留 local_only 与采集隔离红线）。
   const hasVerifiedQqWinSendEvidence =
     !hasEnvOrCollectorEvidence &&
     source === "action_result" &&
     evidenceIds.some((id) => id.startsWith("qqwin:"));
+  const hasVerifiedLifeReadingEvidence =
+    !hasEnvOrCollectorEvidence &&
+    hasSelfLifeEvidence &&
+    source === "reading";
+  const exemptFromTextDowngrade =
+    hasVerifiedQqWinSendEvidence || hasVerifiedLifeReadingEvidence;
 
   if (
     (input.channelSource === "collector" || hasEnvOrCollectorEvidence) &&
@@ -404,7 +411,7 @@ export function guardExperienceWrite(
 
   if (
     !isBirthRecord &&
-    !hasVerifiedQqWinSendEvidence &&
+    !exemptFromTextDowngrade &&
     subjectType === "self" &&
     OWNER_SUBJECT_PATTERN.test(text)
   ) {
@@ -425,7 +432,7 @@ export function guardExperienceWrite(
     }
   } else if (
     !isBirthRecord &&
-    !hasVerifiedQqWinSendEvidence &&
+    !exemptFromTextDowngrade &&
     subjectType === "self" &&
     IMAGINATION_PATTERN.test(text) &&
     (source === "observed" || source === "action_result" || source === "reading")
@@ -445,7 +452,7 @@ export function guardExperienceWrite(
     }
   } else if (
     !isBirthRecord &&
-    !hasVerifiedQqWinSendEvidence &&
+    !exemptFromTextDowngrade &&
     NON_CONFIRMED_PATTERN.test(text)
   ) {
     if (verification === "confirmed") {

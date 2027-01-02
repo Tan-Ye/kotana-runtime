@@ -178,6 +178,7 @@ export const NEED_HOURLY_GROWTH: Readonly<Record<NeedKey, number>> = {
 export const LIFE_ACTIVITY_KINDS = [
   "read_book",
   "read_web",
+  "explore_topic",
   "write_note",
   "write_diary",
   "organize_memory",
@@ -191,6 +192,7 @@ export type LifeActivityKind = (typeof LIFE_ACTIVITY_KINDS)[number];
 export const LIFE_ACTIVITY_LABELS: Readonly<Record<LifeActivityKind, string>> = {
   read_book: "阅读本地书籍",
   read_web: "网页与订阅阅读",
+  explore_topic: "自主主题探索",
   write_note: "写思考笔记",
   write_diary: "写个人日记",
   organize_memory: "整理记忆",
@@ -414,11 +416,19 @@ export interface LifeSettings {
   readonly webFeedUrls?: readonly string[];
   /** 自主探索待读网页 URL 列表（最多 30 条，仅 http/https 且禁内嵌凭据）。 */
   readonly webBookmarkUrls?: readonly string[];
+  /** 是否开启好奇心驱动的自主主题探索（默认 false，向后兼容旧版 settings.json）。 */
+  readonly webTopicExploreEnabled?: boolean;
+  /** 每个自然日最多自主主题探索次数（默认 3，范围 0–10）。 */
+  readonly maxTopicExplorationsPerDay?: number;
 }
 
 /** 自主探索订阅源与待读网页上限。 */
 export const MAX_WEB_FEED_URLS = 20;
 export const MAX_WEB_BOOKMARK_URLS = 30;
+/** 默认每日自主主题探索次数。 */
+export const DEFAULT_MAX_TOPIC_EXPLORATIONS_PER_DAY_SETTING = 3;
+/** 每日自主主题探索次数硬上限。 */
+export const MAX_TOPIC_EXPLORATIONS_PER_DAY_SETTING = 10;
 
 /** 增量更新 LifeSettings 的输入。 */
 export type UpdateLifeSettingsInput = Partial<
@@ -449,6 +459,8 @@ export function createDefaultLifeSettings(): LifeSettings {
     webExploreEnabled: false,
     webFeedUrls: [],
     webBookmarkUrls: [],
+    webTopicExploreEnabled: false,
+    maxTopicExplorationsPerDay: DEFAULT_MAX_TOPIC_EXPLORATIONS_PER_DAY_SETTING,
   };
 }
 
@@ -459,6 +471,22 @@ export function mergeLifeSettings(
 ): LifeSettings {
   const nextWebExploreEnabled =
     patch.webExploreEnabled ?? current.webExploreEnabled;
+  const nextWebTopicExploreEnabled =
+    patch.webTopicExploreEnabled ?? current.webTopicExploreEnabled;
+  const nextMaxTopicExplorationsPerDay =
+    patch.maxTopicExplorationsPerDay ?? current.maxTopicExplorationsPerDay;
+  if (
+    nextMaxTopicExplorationsPerDay !== undefined &&
+    (typeof nextMaxTopicExplorationsPerDay !== "number" ||
+      !Number.isInteger(nextMaxTopicExplorationsPerDay) ||
+      nextMaxTopicExplorationsPerDay < 0 ||
+      nextMaxTopicExplorationsPerDay > MAX_TOPIC_EXPLORATIONS_PER_DAY_SETTING)
+  ) {
+    throw new LifeDomainError(
+      "INVALID_SETTINGS",
+      `每日自主主题探索上限必须是 0–${MAX_TOPIC_EXPLORATIONS_PER_DAY_SETTING} 之间的整数。`,
+    );
+  }
   const nextWebFeedUrls =
     patch.webFeedUrls !== undefined
       ? normalizeWebUrlList(patch.webFeedUrls)
@@ -491,6 +519,12 @@ export function mergeLifeSettings(
     ...(nextWebBookmarkUrls === undefined
       ? {}
       : { webBookmarkUrls: nextWebBookmarkUrls }),
+    ...(nextWebTopicExploreEnabled === undefined
+      ? {}
+      : { webTopicExploreEnabled: nextWebTopicExploreEnabled }),
+    ...(nextMaxTopicExplorationsPerDay === undefined
+      ? {}
+      : { maxTopicExplorationsPerDay: nextMaxTopicExplorationsPerDay }),
   };
 
   if (!isLifeSettings(next)) {
@@ -732,6 +766,16 @@ export function applyActivityOutcomeToState(
       needDelta.rest = 0.06;
       stimuli.curiosity = effect.createdGoal ? 0.16 : 0.1;
       stimuli.satisfaction = 0.14;
+      break;
+    case "explore_topic":
+      energyDelta = -0.1;
+      needDelta.curiosity = -0.4;
+      needDelta.novelty = -0.3;
+      needDelta.achievement = -0.16;
+      needDelta.autonomy = -0.12;
+      needDelta.rest = 0.08;
+      stimuli.curiosity = effect.createdGoal ? 0.18 : 0.12;
+      stimuli.satisfaction = 0.18;
       break;
     case "write_note":
       energyDelta = -0.09;
@@ -1081,6 +1125,15 @@ export function isLifeSettings(value: unknown): value is LifeSettings {
   const webBookmarksOk =
     value.webBookmarkUrls === undefined ||
     isValidWebUrlList(value.webBookmarkUrls, MAX_WEB_BOOKMARK_URLS);
+  const webTopicExploreEnabledOk =
+    value.webTopicExploreEnabled === undefined ||
+    typeof value.webTopicExploreEnabled === "boolean";
+  const maxTopicExplorationsOk =
+    value.maxTopicExplorationsPerDay === undefined ||
+    (typeof value.maxTopicExplorationsPerDay === "number" &&
+      Number.isInteger(value.maxTopicExplorationsPerDay) &&
+      value.maxTopicExplorationsPerDay >= 0 &&
+      value.maxTopicExplorationsPerDay <= MAX_TOPIC_EXPLORATIONS_PER_DAY_SETTING);
   return (
     value.schemaVersion === LIFE_SCHEMA_VERSION &&
     typeof value.enabled === "boolean" &&
@@ -1099,7 +1152,9 @@ export function isLifeSettings(value: unknown): value is LifeSettings {
     isHour(value.dndEndHour) &&
     webEnabledOk &&
     webFeedsOk &&
-    webBookmarksOk
+    webBookmarksOk &&
+    webTopicExploreEnabledOk &&
+    maxTopicExplorationsOk
   );
 }
 

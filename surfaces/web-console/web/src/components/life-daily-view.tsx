@@ -41,6 +41,7 @@ import {
 import type {
   BookshelfItemView,
   BookshelfListView,
+  ExploreTopicInputView,
   HomeFileEntryView,
   HomeFileReadResultView,
   HomeSubdirectory,
@@ -77,6 +78,9 @@ export interface LifeDailyActions {
     input: UpdateBookStateInputView,
   ) => Promise<BookshelfItemView>;
   readonly readBookNow: (relativePath?: string) => Promise<LifeTickResultView>;
+  readonly exploreTopicNow: (
+    input?: ExploreTopicInputView,
+  ) => Promise<LifeTickResultView>;
   readonly listWorks: () => Promise<readonly PersonalWorkView[]>;
   readonly listInterests: () => Promise<readonly InterestItemView[]>;
 }
@@ -118,6 +122,11 @@ export function LifeDailyView({
   const [importPath, setImportPath] = useState("");
   const [booksBusy, setBooksBusy] = useState(false);
   const [booksNotice, setBooksNotice] = useState<{
+    readonly tone: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+  const [exploringGoalId, setExploringGoalId] = useState<string | null>(null);
+  const [goalNotice, setGoalNotice] = useState<{
     readonly tone: "ok" | "error";
     readonly text: string;
   } | null>(null);
@@ -362,6 +371,34 @@ export function LifeDailyView({
     [actions, loadAll],
   );
 
+  const handleExploreGoal = useCallback(
+    async (goal: LifeGoalView) => {
+      setExploringGoalId(goal.id);
+      setGoalNotice(null);
+      try {
+        const result = await actions.exploreTopicNow({
+          goalId: goal.id,
+          topic: goal.title,
+          question: goal.question,
+        });
+        if (result.activity && result.activity.status === "completed") {
+          setGoalNotice({ tone: "ok", text: result.activity.summary });
+        } else {
+          setGoalNotice({
+            tone: "error",
+            text: result.skippedReason ?? result.activity?.summary ?? "未能完成本次查资料。",
+          });
+        }
+        await loadAll(true);
+      } catch (cause) {
+        setGoalNotice({ tone: "error", text: describeError(cause) });
+      } finally {
+        setExploringGoalId(null);
+      }
+    },
+    [actions, loadAll],
+  );
+
   const pageTitle =
     tab === "books"
       ? "书架与阅读"
@@ -562,6 +599,13 @@ export function LifeDailyView({
                 hint="由阅读或思考产生的疑问"
                 right={<span>{goals.length} 项</span>}
               />
+              {goalNotice ? (
+                <div className="px-4 pt-3">
+                  <NoticeBanner tone={goalNotice.tone === "ok" ? "info" : "error"}>
+                    {goalNotice.text}
+                  </NoticeBanner>
+                </div>
+              ) : null}
               {goals.length === 0 ? (
                 <EmptyState
                   title="目前没有待探索的疑问"
@@ -599,6 +643,19 @@ export function LifeDailyView({
                               {filePath}
                             </button>
                           ))}
+                        </div>
+                      ) : null}
+                      {goal.status === "open" || goal.status === "in_progress" ? (
+                        <div className="mt-2">
+                          <button
+                            type="button"
+                            disabled={exploringGoalId !== null}
+                            onClick={() => void handleExploreGoal(goal)}
+                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-desk-line-2 bg-desk-surface-2 px-2.5 text-[11px] font-medium text-desk-teal transition hover:border-desk-teal disabled:opacity-50"
+                          >
+                            <Compass className="size-3" aria-hidden="true" />
+                            {exploringGoalId === goal.id ? "正在查资料…" : "去查资料"}
+                          </button>
                         </div>
                       ) : null}
                     </article>

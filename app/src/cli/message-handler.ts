@@ -1757,11 +1757,12 @@ async function handleLifeCommand(
       `目标数（待推进）：${snap.activeGoalsCount}；最近活动记录：${snap.recentActivitiesCount} 条`,
       `轻分享：${settings.shareEnabled ? "开启" : "关闭"}（今日 ${state.shareState.sharesToday}/${settings.maxSharesPerDay}，免打扰 ${settings.dndStartHour}:00–${settings.dndEndHour}:00）`,
       `网页探索：${settings.webExploreEnabled ? "开启" : "关闭"}（订阅源 ${(settings.webFeedUrls ?? []).length} 个，待读网页 ${(settings.webBookmarkUrls ?? []).length} 个）`,
+      `自主主题探索：${settings.webTopicExploreEnabled ? "开启" : "关闭"}（每日上限 ${settings.maxTopicExplorationsPerDay ?? 3} 次）`,
       ...(checkpoint
         ? [`最近检查点：${checkpoint.reason}（${checkpoint.savedAt}）— ${checkpoint.note}`]
         : []),
       "",
-      "用法：/life [status|activities|goals|home|books|on|off|tick|web]",
+      "用法：/life [status|activities|goals|home|books|on|off|tick|web|explore]",
     ];
     write(lines.join("\n") + "\n");
     return;
@@ -1824,6 +1825,66 @@ async function handleLifeCommand(
     }
     throw new Error(
       "用法：/life web [list|on|off|add-feed <url>|remove-feed <url>|add-page <url>|remove-page <url>]",
+    );
+  }
+
+  if (sub === "explore") {
+    const exploreRest = rest.slice("explore".length).trim();
+    const parts = exploreRest ? exploreRest.split(/\s+/u) : [];
+    const action = parts[0] ?? "status";
+    const argRest = exploreRest.slice(action.length).trim();
+    const settings = (await engine.getSnapshot()).settings;
+
+    if (action === "status") {
+      write(
+        [
+          `好奇心自主主题探索：${settings.webTopicExploreEnabled ? "开启" : "关闭"}`,
+          `每日上限：${settings.maxTopicExplorationsPerDay ?? 3} 次`,
+          "用法：/life explore [status|on|off|limit <0-10>|now [主题或疑问]]",
+        ].join("\n") + "\n",
+      );
+      return;
+    }
+
+    if (origin === "qq") {
+      throw new Error("远程渠道不允许修改探索设置或触发自主探索，请在本机命令行或主界面操作。");
+    }
+
+    if (action === "on") {
+      await engine.updateSettings({ webTopicExploreEnabled: true });
+      write("已开启好奇心自主主题探索。\n");
+      return;
+    }
+    if (action === "off") {
+      await engine.updateSettings({ webTopicExploreEnabled: false });
+      write("已关闭好奇心自主主题探索。\n");
+      return;
+    }
+    if (action === "limit") {
+      const num = Number(argRest);
+      if (!Number.isInteger(num) || num < 0 || num > 10) {
+        throw new Error("用法：/life explore limit <0-10>");
+      }
+      await engine.updateSettings({ maxTopicExplorationsPerDay: num });
+      write(`已将每日自主主题探索上限设为 ${num} 次。\n`);
+      return;
+    }
+    if (action === "now") {
+      const result = await engine.exploreTopicNow(
+        argRest ? { topic: argRest } : {},
+      );
+      if (result.activity) {
+        write(
+          `已完成自主主题探索（${result.activity.status}）：${result.activity.summary}\n`,
+        );
+        return;
+      }
+      write(`未执行自主主题探索：${result.skippedReason ?? "当前条件不满足"}\n`);
+      return;
+    }
+
+    throw new Error(
+      "用法：/life explore [status|on|off|limit <0-10>|now [主题或疑问]]",
     );
   }
 

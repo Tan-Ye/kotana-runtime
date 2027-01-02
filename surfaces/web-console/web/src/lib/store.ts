@@ -4,6 +4,7 @@ import type {
   ApprovalRequest,
   BookshelfItemView,
   BookshelfListView,
+  ExploreTopicInputView,
   ImportBookInputView,
   UpdateBookStateInputView,
   ArchiveWithSummaryResultView,
@@ -897,6 +898,10 @@ export class KotanaStore {
 
   readBookNow(relativePath?: string): Promise<LifeTickResultView> {
     return this.bridge.readBookNow(relativePath);
+  }
+
+  exploreTopicNow(input?: ExploreTopicInputView): Promise<LifeTickResultView> {
+    return this.bridge.exploreTopicNow(input);
   }
 
   updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView> {

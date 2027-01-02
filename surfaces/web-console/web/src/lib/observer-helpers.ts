@@ -166,6 +166,7 @@ export const ATTENTION_LABELS: Readonly<Record<AttentionFocusKind, string>> = {
 export const LIFE_ACTIVITY_LABELS: Readonly<Record<LifeActivityKind, string>> = {
   read_book: "阅读本地书籍",
   read_web: "网页与订阅阅读",
+  explore_topic: "自主主题探索",
   write_note: "写思考笔记",
   write_diary: "写个人日记",
   organize_memory: "整理记忆",

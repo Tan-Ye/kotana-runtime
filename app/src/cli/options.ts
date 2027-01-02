@@ -161,8 +161,8 @@ export const CLI_HELP = `Kotana 本地 CLI
                        查看后天人格变更与回滚审计历史
   /individual rollback <changeId> [原因]
                        回滚指定人格变更记录
-  /life [status|activities|goals|home|books|on|off|tick|web]
-                       查看与控制内在状态、自主活动、目标、个人空间、书架与网页探索
+  /life [status|activities|goals|home|books|on|off|tick|web|explore]
+                       查看与控制内在状态、自主活动、目标、个人空间、书架、网页阅读与自主主题探索
   /growth [status|interests|goals|works|skills|sync|reflect <daily|weekly|monthly>]
                        查看成长与反思进度（兴趣、跨日目标、作品、技能与周期反思）
   /relations [show|add|consent|stop|boundary|outreach|audit]

@@ -733,3 +733,36 @@ test("离线桩支持书架与文学阅读 4 个 life.books.* 接口", async () 
   const updated = after.books.find((b) => b.relativePath === imported.relativePath);
   assert.ok(updated && updated.chunksRead === 1);
 });
+
+test("离线桩支持自主主题探索配置校验与 life.explore.run", async () => {
+  const responder = createStandaloneMockResponder("D:/kotana-test-explore");
+  const invoke = createStandaloneMockInvoke(responder);
+  const transport = new TauriReadOnlyTransport({ invoke });
+  const store = new KotanaStore(transport as never);
+
+  const initialLife = await store.getLife();
+  assert.equal(initialLife.settings.webTopicExploreEnabled, false);
+  assert.equal(initialLife.settings.maxTopicExplorationsPerDay, 3);
+
+  await assert.rejects(
+    store.updateLifeSettings({ maxTopicExplorationsPerDay: 11 }),
+  );
+  await assert.rejects(
+    store.updateLifeSettings({ maxTopicExplorationsPerDay: -1 }),
+  );
+
+  const updated = await store.updateLifeSettings({
+    webTopicExploreEnabled: true,
+    maxTopicExplorationsPerDay: 5,
+  });
+  assert.equal(updated.webTopicExploreEnabled, true);
+  assert.equal(updated.maxTopicExplorationsPerDay, 5);
+
+  const runRes = await store.exploreTopicNow({
+    topic: "古代天文历法",
+    question: "为什么需要置闰",
+  });
+  assert.equal(runRes.activity?.kind, "explore_topic");
+  assert.equal(runRes.activity?.status, "completed");
+  assert.ok(runRes.activity?.outputFiles[0]?.startsWith("Collection/explore-"));
+});

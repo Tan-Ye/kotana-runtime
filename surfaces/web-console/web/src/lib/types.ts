@@ -1576,7 +1576,14 @@ export type NeedKey =
   | "rest";
 
 /** 首期自主活动类别。 */
-export type LifeActivityKind = "read_book" | "read_web" | "write_note" | "write_diary" | "organize_memory" | "rest";
+export type LifeActivityKind =
+  | "read_book"
+  | "read_web"
+  | "explore_topic"
+  | "write_note"
+  | "write_diary"
+  | "organize_memory"
+  | "rest";
 
 /** 活动结果状态。 */
 export type LifeActivityStatus = "completed" | "interrupted" | "skipped" | "failed";
@@ -1646,6 +1653,8 @@ export interface LifeSettingsView {
   readonly webExploreEnabled?: boolean;
   readonly webFeedUrls?: readonly string[];
   readonly webBookmarkUrls?: readonly string[];
+  readonly webTopicExploreEnabled?: boolean;
+  readonly maxTopicExplorationsPerDay?: number;
 }
 
 /** 更新生活引擎设置输入。 */
@@ -1662,6 +1671,16 @@ export interface UpdateLifeSettingsInput {
   readonly webExploreEnabled?: boolean;
   readonly webFeedUrls?: readonly string[];
   readonly webBookmarkUrls?: readonly string[];
+  readonly webTopicExploreEnabled?: boolean;
+  readonly maxTopicExplorationsPerDay?: number;
+}
+
+/** 手动触发自主主题探索的输入。 */
+export interface ExploreTopicInputView {
+  readonly topic?: string;
+  readonly question?: string;
+  readonly goalId?: string;
+  readonly seedUrl?: string;
 }
 
 /** 安全停机检查点视图。 */

@@ -231,6 +231,8 @@ export function App({
       updateBookState: (input: Parameters<typeof store.updateBookState>[0]) =>
         store.updateBookState(input),
       readBookNow: (relativePath?: string) => store.readBookNow(relativePath),
+      exploreTopicNow: (input?: Parameters<typeof store.exploreTopicNow>[0]) =>
+        store.exploreTopicNow(input),
       listWorks: () => store.listGrowthWorks(),
       listInterests: () => store.listGrowthInterests(),
     }),
@@ -243,6 +245,8 @@ export function App({
       updateLifeSettings: (patch: Parameters<typeof store.updateLifeSettings>[0]) =>
         store.updateLifeSettings(patch),
       tickLife: (allowActivity?: boolean) => store.tickLife(allowActivity),
+      exploreTopicNow: (input?: Parameters<typeof store.exploreTopicNow>[0]) =>
+        store.exploreTopicNow(input),
       readHomeFile: (relativePath: string, maxChars?: number) =>
         store.readHomeFile(relativePath, maxChars),
       getIndividual: () => store.getIndividual(),

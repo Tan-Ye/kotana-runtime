@@ -1312,6 +1312,8 @@ export function createStandaloneMockResponder(
     webExploreEnabled: false,
     webFeedUrls: ["https://blog.nodejs.org/feed.xml"],
     webBookmarkUrls: ["https://example.com/reading-note"],
+    webTopicExploreEnabled: false,
+    maxTopicExplorationsPerDay: 3,
   };
 
   const lifeCheckpoint: LifeCheckpointView | null = null;
@@ -2690,6 +2692,48 @@ export function createStandaloneMockResponder(
         lifeActivities.push(activity);
         return { state: lifeState, activity, shared: false };
       }
+      case "life.explore.run": {
+        const topic = typeof args["topic"] === "string" ? args["topic"].trim() : "";
+        const goalId = typeof args["goalId"] === "string" ? args["goalId"].trim() : "";
+        const targetGoal = goalId
+          ? lifeGoals.find((g) => g.id === goalId)
+          : lifeGoals.find((g) => g.status === "open" || g.status === "in_progress");
+        const resolvedTopic = topic || targetGoal?.title || "";
+        if (!resolvedTopic) {
+          return {
+            state: lifeState,
+            shared: false,
+            skippedReason: "请指定探索主题或先建立一个待求证疑问目标",
+          };
+        }
+        const filePath = `Collection/explore-mock-${Date.now().toString(36)}.md`;
+        mockHomeFiles.push({
+          relativePath: filePath,
+          subdir: "Collection",
+          name: filePath.slice("Collection/".length),
+          modifiedAt: iso(),
+          previewable: true,
+          content: `# 主题探索简报：${resolvedTopic}\n\n## 核心总结\n已完成关于「${resolvedTopic}」的模拟只读资料查阅。\n`,
+        });
+        const activity: LifeActivityRecordView = {
+          schemaVersion: 1,
+          id: `life-explore-${Date.now()}`,
+          kind: "explore_topic",
+          status: "completed",
+          startedAt: iso(-30_000),
+          endedAt: iso(),
+          summary: `自主探索「${resolvedTopic}」（查阅 1 个来源），生成简报 ${filePath}`,
+          reason: `手动触发主题探索「${resolvedTopic}」`,
+          usedApi: true,
+          cognitionLevel: "L3",
+          ...(targetGoal === undefined ? {} : { goalId: targetGoal.id }),
+          outputFiles: [filePath],
+          evidenceIds: [`home:${filePath}`],
+          memoryIds: [],
+        };
+        lifeActivities.push(activity);
+        return { state: lifeState, activity, shared: false };
+      }
       case "life.settings.update": {
         const patch = args as UpdateLifeSettingsInput;
         const normalizeList = (
@@ -2733,6 +2777,15 @@ export function createStandaloneMockResponder(
 
         const nextFeeds = normalizeList(patch.webFeedUrls, "订阅源地址", 20);
         const nextBookmarks = normalizeList(patch.webBookmarkUrls, "待读网页地址", 30);
+        if (
+          patch.maxTopicExplorationsPerDay !== undefined &&
+          (typeof patch.maxTopicExplorationsPerDay !== "number" ||
+            !Number.isInteger(patch.maxTopicExplorationsPerDay) ||
+            patch.maxTopicExplorationsPerDay < 0 ||
+            patch.maxTopicExplorationsPerDay > 10)
+        ) {
+          throw new Error("每日自主主题探索上限必须是 0–10 之间的整数");
+        }
         lifeSettings = {
           ...lifeSettings,
           ...patch,
