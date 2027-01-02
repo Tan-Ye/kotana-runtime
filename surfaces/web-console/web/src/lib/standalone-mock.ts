@@ -5022,7 +5022,7 @@ export function createStandaloneMockResponder(
             format: "kotana-backup",
             schemaVersion: 1,
             dataSchemaVersion: 1,
-            appVersion: "1.0.0",
+            appVersion: "1.1.0",
             createdAt: iso(),
             fileCount: 6,
             totalBytes: 24_576,

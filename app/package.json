@@ -1,6 +1,6 @@
 {
   "name": "kotana-runtime",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A local-first, model-agnostic personal agent runtime.",
   "private": true,
   "license": "MIT",

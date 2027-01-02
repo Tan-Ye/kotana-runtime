@@ -1973,7 +1973,7 @@ function assembleOperationsServices(input: {
       },
       ...(now ? { now } : {}),
     });
-  const appVersion = process.env.KOTANA_VERSION?.trim() || "1.0.0";
+  const appVersion = process.env.KOTANA_VERSION?.trim() || "1.1.0";
   // 备份与恢复只作用于数据目录；归档格式、校验和与合并策略都在 data-backup 包内。
   const dataManagementService =
     options.dataManagementService ??

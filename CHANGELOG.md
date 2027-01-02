@@ -2,6 +2,41 @@
 
 All notable changes to Kotana Runtime are documented in this file.
 
+## [1.1.0] - 2027-01-02
+
+### 版本概览
+- **版本号**：`1.1.0`（8 处硬校验清单已全部同步：`package.json`、`app/package.json`、`launcher/package.json`、`surfaces/web-console/package.json`、`surfaces/web-console/src-tauri/tauri.conf.json`、`launcher/Cargo.toml`、`surfaces/web-console/src-tauri/Cargo.toml`、`surfaces/kotana-pet/Cargo.toml`）
+- **发布日期**：`2027-01-02`
+- **便携包产物**：`dist-portable-v1.1.0/`（`portable-manifest.json` 固定文件 `2,734` 个，总大小 `401.9 MB`，核心运行时依赖 `1.3 MB`）
+
+### 核心变更
+- **两级风控策略重构与统一询问审批闭环（V1.1-M1，`49d2a8c` / `8c4a6b7`）**：
+  - 将风险策略重构为两级：底层安全死线 `hard_block`（`system-files` / `system-settings`、明文凭据、`local_only` 记忆外发、不可信外部入站）与可审批 `require_approval`（`delete` / `payment` / `third-party-message` / `install-uninstall` / `shutdown-restart` 及显式许可的 GUI `T3`）；
+  - 经 `ApprovalService` 统一发起本机主人审批（支持 CLI 终端与主界面双向竞态收敛及急停取消），加固 `hard_block` `allowPattern`、同句多类别逐项审批与防重复写审计（详情见 `docs/v1.1-risk-policy-and-approval.md`）。
+- **受控 QQ 小号主动发消息闭环（V1.1-M2，`15d6a59` / `224f366` / `8b256ba`）**：
+  - 新增 `QqWindowBridgeService.sendMessage`（强制 `confirm=true`、急停/白名单/出站安全检查、发送前视觉 `activePeer` 防误发 fail-closed 核验、复用锁内 TOCTOU 复验与防回声投递管线）；
+  - 接入非阻塞单次审批工具 `propose_qqwin_send`（消除双重审批）、CLI `/qqwin send`、控制面 `DANGEROUS_METHODS` 与 Tauri `ALLOWED_METHODS` 白名单 `qqwin.send` 以及主界面观测面板「受控主动发送消息」表单；
+  - 主动发送达到 `proactive_sent` 后自动经 `ExperienceService` 写入 Kotana 自身确认经历记忆（证据 `qqwin:<exchangeId>`），并完成 Medium Integrity 测试小号真机联调（详情见 `docs/v1.1-qqwin-proactive-send.md`）。
+- **安全与边界审查加固（`53ebdfd`）**：
+  - 修复复合高风险语句防提案截胡、提案服务拦截 `origin="system"`、`qqwin:` 证据免 `guardExperienceWrite` 误降级，以及多段部分发送如实记录经历记忆。
+
+### 实测验证基线（2027-01-02）
+- `node launcher/scripts/release-preflight.mjs`：退出码 `0`（版本 `1.1.0` `8/8`、许可 `3/3` + MIT `2/2`、核心源码入口 `9/9`、产物 `8/8 READY`）
+- TypeScript 类型检查（`app` + `app/tsconfig.build.json` + `surfaces/web-console`）：`0` 错误
+- 核心运行时 `app/` Vitest（含 `user-facing-copy.test.ts` 与 `life-72h-simulation.test.ts`）：**149/149** 文件，**1,028/1,028** 用例通过（`27.92s`）
+- `surfaces/web-console`：Web 单测 **52/52** 通过；`vite build --config web/vite.config.ts` 通过
+- `launcher` JS 测试（`release-preflight.test.mjs` + `portable-manifest.test.mjs`）：**13/13** 通过
+- 3 个已变动原生 Rust 工程 `cargo build --release --offline` 与 `cargo test --offline`：`surfaces/web-console/src-tauri` **18/18**、`launcher` **54/54**（1 ignored）、`surfaces/kotana-pet` **23/23**
+- `dist-portable-v1.1.0/` 隔离无头烟测：`GET /status` HTTP `200`（`running: true`）、`POST /shutdown` HTTP `202`、`exitCode=0`、`stderr` 为空；`qqwin.get` 正常、`qqwin.send`（`confirm=false`）按预期拒绝、`assessRiskPolicy` 正确区分 `hard_block`（`system-files`）与 `require_approval`（`third-party-message`）；`portable-manifest.json` 校验通过（`2,734` 个固定文件）
+
+### 从 0.1.0 / 1.0.0 升级迁移
+1. 优雅退出旧版实例全部进程（保留原目录与 `data/` 作为备份）。
+2. 执行以下命令安全安装到全新目录并迁移旧数据：
+   ```powershell
+   node launcher/scripts/install-portable.mjs --source dist-portable-v1.1.0 --target <新安装目录> --data-from <旧实例目录>
+   ```
+3. 启动 `<新安装目录>\kotana-launcher.exe`，核验托盘、主界面 11 个观测页签（含 QQ 窗口主动发送表单）与旧数据完整性。
+
 ## [1.0.0] - 2027-01-01
 
 ### 版本概览
