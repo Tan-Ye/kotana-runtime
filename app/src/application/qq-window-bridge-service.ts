@@ -84,6 +84,7 @@ import type { ExecutionControl } from "../ports/execution-control.js";
 import type { QqWindowBridgeStore } from "../ports/qq-window-bridge-store.js";
 import type { ApprovalRequest } from "../domain/approval.js";
 import type { ApprovalService } from "./approval-service.js";
+import type { ExperienceService } from "./experience-service.js";
 import type { RuntimeService } from "./runtime-service.js";
 import type { SessionService } from "./session-service.js";
 
@@ -168,6 +169,7 @@ export interface QqWindowBridgeServiceOptions {
     "isPaused" | "registerRun"
   >;
   readonly approvalService?: Pick<ApprovalService, "request" | "expireRequest">;
+  readonly experienceService?: Pick<ExperienceService, "recordExperience">;
   readonly withGlobalWriteLock?: <T>(task: () => Promise<T>) => Promise<T>;
   readonly now?: () => string;
 }
@@ -240,6 +242,7 @@ export class QqWindowBridgeService {
   private readonly sessionService: QqWindowBridgeServiceOptions["sessionService"];
   private readonly executionControl: QqWindowBridgeServiceOptions["executionControl"];
   private readonly approvalService: QqWindowBridgeServiceOptions["approvalService"];
+  private readonly experienceService: QqWindowBridgeServiceOptions["experienceService"];
   private readonly withGlobalWriteLock: <T>(task: () => Promise<T>) => Promise<T>;
   private readonly now: () => string;
 
@@ -285,6 +288,7 @@ export class QqWindowBridgeService {
     this.sessionService = options.sessionService;
     this.executionControl = options.executionControl;
     this.approvalService = options.approvalService;
+    this.experienceService = options.experienceService;
     this.withGlobalWriteLock =
       options.withGlobalWriteLock ?? (async (task) => task());
     this.now = options.now ?? (() => new Date().toISOString());
@@ -1868,7 +1872,7 @@ export class QqWindowBridgeService {
         `${isProactive ? "已主动发送给" : "已自动回复"}「${pending.peerTitle}」（${pending.segments.length} 段，focusMode=${settings.focusMode}, activated=${outcome.activated}, restored=${String(outcome.focusRestored ?? "n/a")}${pending.approvalId ? `, approvalId=${pending.approvalId}` : ""}）：${outboundPreview.slice(0, 80)}`,
         binding.id,
       );
-      return this.recordExchange({
+      const record = await this.recordExchange({
         bindingId: binding.id,
         status: isProactive ? "proactive_sent" : "replied",
         peerTitle: pending.peerTitle,
@@ -1888,6 +1892,31 @@ export class QqWindowBridgeService {
         usedCloudApi,
         startedMs,
       });
+      if (isProactive && this.experienceService !== undefined) {
+        await this.experienceService
+          .recordExperience({
+            type: "event",
+            channelSource: "qq",
+            content: `我通过 QQ 窗口「${binding.label}」向「${pending.peerTitle}」发送了消息：${outboundPreview}`,
+            tags: ["qq", "qq-window-bridge", "proactive-send"],
+            subjectType: "self",
+            subjectId: "self",
+            source: "action_result",
+            confidence: 1,
+            importance: 0.55,
+            occurredAt: record.createdAt,
+            evidenceIds: [
+              `qqwin:${record.id}`,
+              ...(pending.approvalId === undefined
+                ? []
+                : [`approval:${pending.approvalId}`]),
+            ],
+            privacy: "private",
+            verification: "confirmed",
+          })
+          .catch(() => undefined);
+      }
+      return record;
     }
 
     if (outcome.status === "frame_changed") {

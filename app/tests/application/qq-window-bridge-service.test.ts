@@ -4,6 +4,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FileExecutionControlStore } from "../../src/adapters/persistence/file-execution-control-store.js";
 import { FileQqWindowBridgeStore } from "../../src/adapters/persistence/file-qq-window-bridge-store.js";
+import {
+  MemoryService,
+  MemoryWriter,
+} from "persistent-memory";
+import { FileMemoryStore } from "persistent-memory/adapters";
+import { ExperienceService } from "../../src/application/experience-service.js";
 import { ExecutionControlService } from "../../src/application/execution-control-service.js";
 import { QqWindowBridgeService } from "../../src/application/qq-window-bridge-service.js";
 import { RuntimeService } from "../../src/application/runtime-service.js";
@@ -1125,5 +1131,200 @@ describe("QqWindowBridgeService (Module 2A)", () => {
     expect(flushed.status).toBe("proactive_sent");
     expect(ctx.operatorPort.typeText).toHaveBeenCalledTimes(1);
     expect((await ctx.service.getSnapshot()).pendingReply).toBeNull();
+  });
+
+  it("proactive_sent 成功后写入 Kotana 自身经历记忆（含证据链），拦截/异常不影响发送结果", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "kotana-qqwin-mem-"));
+    dirs.push(dir);
+    const memoryStore = new FileMemoryStore({ dataDir: dir });
+    const memoryService = new MemoryService({ memoryStore });
+    const memoryWriter = new MemoryWriter({ memoryService });
+    const experienceService = new ExperienceService({
+      memoryService,
+      memoryWriter,
+    });
+    const recordSpy = vi.spyOn(experienceService, "recordExperience");
+
+    const store = new FileQqWindowBridgeStore({ dataDir: dir });
+    const executionControl = new ExecutionControlService({
+      store: new FileExecutionControlStore({ dataDir: dir }),
+    });
+    const observerPort = {
+      listWindows: vi.fn(async () => ({
+        schemaVersion: 1 as const,
+        windows: [WINDOW_INFO],
+        total: 1,
+        skippedInaccessible: 0,
+      })),
+      inspectWindow: vi.fn(async () => ({
+        schemaVersion: 1 as const,
+        window: WINDOW_INFO,
+        capturable: true,
+      })),
+      capture: vi.fn(async (_t, opts?: { outputPath?: string }) => {
+        if (opts?.outputPath) {
+          const { writeFile } = await import("node:fs/promises");
+          await writeFile(opts.outputPath, Buffer.from("png"));
+        }
+        return {
+          schemaVersion: 1 as const,
+          target: TARGET,
+          windowSize: { width: 1200, height: 800 },
+          coordinateSpace: "client" as const,
+          appliedCrop: { x: 396, y: 0, width: 804, height: 800 },
+          imageSize: { width: 804, height: 800 },
+          dpi: 120,
+          scaleFactor: 1.25,
+          outputPath: opts?.outputPath ?? null,
+          byteLength: 3,
+          fingerprint: {
+            sha256: "same-sha",
+            dHash: "0123456789abcdef",
+            meanLuma: 128,
+            lumaStdDev: 30,
+            isLikelyBlank: false,
+          },
+          capturedAt: "2027-01-02T00:00:00.000Z",
+          durationMs: 5,
+        };
+      }),
+      diff: vi.fn(),
+      ocrImage: vi.fn(async () => {
+        throw new Error("skip");
+      }),
+    };
+    const operatorPort: DesktopOperatorPort = {
+      preflight: vi.fn(async () => ({
+        schemaVersion: 1 as const,
+        checkedAt: "2027-01-02T00:00:00.000Z",
+        target: TARGET,
+        window: {
+          hwnd: TARGET.hwnd,
+          pid: TARGET.pid,
+          processStartTime: TARGET.processStartTime,
+          processName: "QQ.exe",
+          title: "QQ",
+          className: "Chrome_WidgetWin_1",
+          state: "normal" as const,
+          bounds: { x: 100, y: 100, width: 1200, height: 800 },
+          clientBounds: { x: 100, y: 100, width: 1200, height: 800 },
+          dpi: 120,
+          scaleFactor: 1.25,
+          isForeground: true,
+          isMinimized: false,
+          isVisible: true,
+          isCloaked: false,
+        },
+        operable: true,
+        blockers: [],
+        isForeground: true,
+      })),
+      click: vi.fn(async () => ({
+        schemaVersion: 1 as const,
+        executedAt: "2027-01-02T00:00:00.000Z",
+        action: "click" as const,
+        target: TARGET,
+        activated: false,
+        screenPoint: { x: 760, y: 740 },
+        localPoint: { x: 660, y: 640 },
+        button: "left" as const,
+        clickCount: 1 as const,
+        eventsInjected: 3,
+        postVerified: true as const,
+        durationMs: 5,
+      })),
+      scroll: vi.fn(),
+      typeText: vi.fn(async (_t, opts) => ({
+        schemaVersion: 1 as const,
+        executedAt: "2027-01-02T00:00:00.000Z",
+        action: "type_text" as const,
+        target: TARGET,
+        activated: false,
+        charCount: Array.from(opts.text).length,
+        utf16UnitCount: opts.text.length,
+        eventsInjected: 4,
+        postVerified: true as const,
+        durationMs: 5,
+      })),
+      pressKey: vi.fn(async (_t, opts) => ({
+        schemaVersion: 1 as const,
+        executedAt: "2027-01-02T00:00:00.000Z",
+        action: "press_key" as const,
+        target: TARGET,
+        activated: false,
+        key: opts.key,
+        eventsInjected: 2,
+        postVerified: true as const,
+        durationMs: 5,
+      })),
+    };
+    const service = new QqWindowBridgeService({
+      observerPort,
+      operatorPort,
+      store,
+      cacheDir: path.join(dir, "cache"),
+      cognitionGateway: {
+        runLocal: (_l, fn) => fn(),
+        evaluateAccess: async () => ({ allowed: true, waterline: "normal" as const }),
+        complete: async () => ({
+          content: makeVisionJson("夜,太朦胧", []),
+          finishReason: "stop" as const,
+          model: "vision",
+          toolCalls: [],
+        }),
+      },
+      getRuntimeService: () => ({ run: vi.fn() }),
+      sessionService: { getActive: async () => ({ id: "s1" }) as never },
+      executionControl,
+      experienceService,
+    });
+    await service.bindWindow({
+      label: "QQ测试小号",
+      target: TARGET,
+      allowedPeerTitles: ["夜,太朦胧"],
+      confirm: true,
+    });
+    await service.updateSettings({ enabled: true });
+
+    // 被拦截不写入记忆
+    const blocked = await service.sendMessage({
+      peerTitle: "陌生群",
+      text: "你好",
+      confirm: true,
+    });
+    expect(blocked.status).toBe("ignored_peer_not_whitelisted");
+    expect(recordSpy).not.toHaveBeenCalled();
+
+    // 发送成功写入 self + action_result + confirmed 经历记忆
+    const sent = await service.sendMessage({
+      peerTitle: "夜,太朦胧",
+      text: "记得喝水呀",
+      confirm: true,
+      approvalId: "ap-mem-1",
+    });
+    expect(sent.status).toBe("proactive_sent");
+    expect(recordSpy).toHaveBeenCalledTimes(1);
+    const memories = await memoryService.list({ status: "active" });
+    expect(memories).toHaveLength(1);
+    expect(memories[0]?.source).toBe("qq");
+    expect(memories[0]?.type).toBe("event");
+    expect(memories[0]?.content).toContain("记得喝水呀");
+    expect(memories[0]?.metadata?.["kotana"]).toMatchObject({
+      subjectType: "self",
+      subjectId: "self",
+      source: "action_result",
+      privacy: "private",
+      verification: "confirmed",
+      evidenceIds: [`qqwin:${sent.id}`, "approval:ap-mem-1"],
+    });
+
+    // 记忆写入抛错不影响主动发送结果
+    recordSpy.mockRejectedValueOnce(new Error("disk full"));
+    const sent2 = await service.sendMessage({
+      peerTitle: "夜,太朦胧",
+      text: "第二条消息",
+      confirm: true,
+    });
+    expect(sent2.status).toBe("proactive_sent");
   });
 });

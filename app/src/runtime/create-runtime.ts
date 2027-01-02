@@ -971,6 +971,7 @@ export function createRuntime(
       sessionService,
       executionControl: executionControlService,
       approvalService: execution.approvalService,
+      experienceService: memory.experienceService,
       withGlobalWriteLock: (task) =>
         desktopOperatorService.runWithGlobalWriteLock(task),
       ...(now ? { now } : {}),
