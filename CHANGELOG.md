@@ -2,6 +2,44 @@
 
 All notable changes to Kotana Runtime are documented in this file.
 
+## [1.2.0] - 2027-01-02
+
+### 版本概览
+- **版本号**：`1.2.0`（8 处硬校验清单已全部同步：`package.json`、`app/package.json`、`launcher/package.json`、`surfaces/web-console/package.json`、`surfaces/web-console/src-tauri/tauri.conf.json`、`launcher/Cargo.toml`、`surfaces/web-console/src-tauri/Cargo.toml`、`surfaces/kotana-pet/Cargo.toml`）
+- **发布日期**：`2027-01-02`
+- **便携包产物**：`dist-portable-v1.2.0/`（`portable-manifest.json` 固定文件 `2,750` 个，总大小 `402.1 MB`，核心运行时依赖 `1.3 MB`）
+
+### 核心变更
+- **深度文学阅读与个人书架（V1.2-M1，`4ed8ae1`）**：
+  - 零新增第三方依赖实现 `.epub` / `.txt` / `.md` 多格式与中文编码解析（`UTF-8 BOM` / `UTF-16` / 严格 `UTF-8` / `GB18030`），EPUB 解压配备条目数/单条目/总文本三层防 Zip-Bomb 与路径穿越防护；
+  - 新增跨章节文学记忆档案 `<dataDir>/life/book-dossiers.json`（同步导出 `home/Notes/book-dossier-<slug>-<hash6>.md` 与逐字核验原文摘录 `home/Collection/quotes-<slug>-<hash6>.md`），整书读完自动生成读后感写入 `home/Works/book-review-<slug>-<hash6>.md` 并注入共读对话上下文；
+  - 接入书架 4 个控制面与 Tauri 白名单接口 `life.books.{list,import,update,readNow}`（`import` 复核 `realpath` 防 symlink/Junction 绕过并拒绝 `origin="qq"` 远程触发）、CLI `/life books` 与主界面日常层「书架与阅读」视图（详情见 `docs/v1.2-literature-reading-bookshelf.md`）。
+- **好奇心驱动的自主主题探索（V1.2-M2，`11e6005`）**：
+  - 新增 `explore_topic` 自主探索活动闭环（默认关闭 `webTopicExploreEnabled: false`，每日上限 `0–10` 默认 `3`，`60 分钟`冷却且 `skipped`/`failed` 均入冷却），支持搜索源（`search`）与种子外链（`seed_links`）双模式，落盘简报至 `home/Collection/explore-*.md` 并联动 `LifeGoal` 与延伸疑问；
+  - 出站前严守 `local_only` 记忆零外发与敏感信息拦截，抓读正文与元数据统一清洗并包入 `<untrusted_web_content>` 围栏；`tick()` 与 `exploreTopicNow()` 通过 `runSerialized` 原子占位防并发竞态，并对带真实 `life:` 证据的 `source: "reading"` 豁免误降级；
+  - 接入控制面与 Tauri 白名单 `life.explore.run`、CLI `/life explore`（拒绝远程 `origin="qq"` 写操作与触发）以及主界面开关/限额/「立即探索一个主题」入口（详情见 `docs/v1.2-autonomous-topic-exploration.md`）。
+- **候选资料源发现推荐与日常层「探索轨迹」视图（V1.2-M3，`eb37691`）**：
+  - 新增 `<dataDir>/life/source-recommendations.json`（`schemaVersion: 1`，损坏抛 `STORAGE_CORRUPTED`）与强接地提取机制（仅接受本次探索实际抓取过的安全 HTTP/HTTPS URL，按规范化 URL 去重避免反复骚扰）；
+  - 单次裁决流转 `pending → approved / dismissed`，批准入列表前二次按规范化 URL 判重，写入端在 `runSerialized` 内重读最新磁盘记录防并发裁决丢失更新；
+  - 接入控制面与 Tauri 白名单 `life.sources.{list,decide}`、CLI `/life explore {sources,approve,dismiss}`（拒绝远程 `origin="qq"` 裁决）、日常层「探索轨迹」二级页签与开发者观测层「网络探索」页签审批面板（详情见 `docs/v1.2-source-discovery-and-explore-trail.md`）。
+
+### 实测验证基线（2027-01-02）
+- `node launcher/scripts/release-preflight.mjs`：退出码 `0`（版本 `1.2.0` `8/8`、许可 `3/3` + MIT `2/2`、核心源码入口 `9/9`、产物 `8/8 READY`）
+- TypeScript 类型检查（`app` + `app/tsconfig.build.json` + `surfaces/web-console`）：`0` 错误
+- 核心运行时 `app/` Vitest（含 `user-facing-copy.test.ts` 与 `life-72h-simulation.test.ts`）：**155/155** 文件，**1,068/1,068** 用例通过（`16.34s`）
+- `surfaces/web-console`：Web 单测 **55/55** 通过；`vite build --config web/vite.config.ts` 通过（`index-qZLuLmLi.js` `993.64 kB`）
+- `launcher` JS 测试（`release-preflight.test.mjs` + `portable-manifest.test.mjs`）：**13/13** 通过（`expectedVersion === "1.2.0"`）
+- 3 个已升版原生 Rust 工程 `cargo build --release --offline` 与 `cargo test --offline`：`surfaces/web-console/src-tauri` **18/18**、`launcher` **54/54**（1 ignored）、`surfaces/kotana-pet` **23/23**
+- `dist-portable-v1.2.0/` 隔离无头烟测：`GET /status` HTTP `200`（`running: true`）、`POST /shutdown` HTTP `202`、`exitCode=0`、`stderr` 为空；打包产物 RPC 校验通过（`life.books.list`、`life.sources.list`、`life.settings.update` 支持 `webTopicExploreEnabled` / `maxTopicExplorationsPerDay` 且越界值拒绝）；`portable-manifest.json` 校验通过（`2,750` 个固定文件，`data/` 为空）
+
+### 从 1.0.0 / 1.1.0 升级迁移
+1. 优雅退出旧版实例全部进程（保留原目录与 `data/` 作为备份）。
+2. 执行以下命令安全安装到全新目录并迁移旧数据：
+   ```powershell
+   node launcher/scripts/install-portable.mjs --source dist-portable-v1.2.0 --target <新安装目录> --data-from <旧实例目录>
+   ```
+3. 启动 `<新安装目录>\kotana-launcher.exe`，核验托盘、日常层「书架与阅读」/「探索轨迹」与观测层 11 个页签及旧数据完整性。
+
 ## [1.1.0] - 2027-01-02
 
 ### 版本概览

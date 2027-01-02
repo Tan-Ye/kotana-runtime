@@ -1,6 +1,6 @@
 [package]
 name = "kotana-web-console"
-version = "1.1.0"
+version = "1.2.0"
 description = "Kotana 值班台：分级权限本地控制台（Tauri 壳）"
 license = "MIT"
 authors = ["Kotana"]

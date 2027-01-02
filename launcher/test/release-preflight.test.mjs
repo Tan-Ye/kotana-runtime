@@ -183,7 +183,7 @@ test("缺少核心工具入口时校验失败", async () => {
 test("真实仓库根目录通过全部硬校验", () => {
   const report = checkReleasePreflight(currentRepoRoot);
   assert.equal(report.ok, true, `预检失败：${report.errors.join("; ")}`);
-  assert.equal(report.expectedVersion, "1.1.0");
+  assert.equal(report.expectedVersion, "1.2.0");
   assert.equal(report.versions.length, 8);
   assert.ok(report.versions.every((item) => item.ok));
   assert.ok(report.licenses.legalFiles.every((item) => item.ok));
