@@ -4,7 +4,11 @@ import type {
   ApprovalRequest,
   BookshelfItemView,
   BookshelfListView,
+  DecideSourceRecommendationInputView,
+  DecideSourceRecommendationResultView,
   ExploreTopicInputView,
+  SourceRecommendationStatus,
+  SourceRecommendationView,
   ImportBookInputView,
   UpdateBookStateInputView,
   ArchiveWithSummaryResultView,
@@ -902,6 +906,18 @@ export class KotanaStore {
 
   exploreTopicNow(input?: ExploreTopicInputView): Promise<LifeTickResultView> {
     return this.bridge.exploreTopicNow(input);
+  }
+
+  listSourceRecommendations(
+    status?: SourceRecommendationStatus,
+  ): Promise<readonly SourceRecommendationView[]> {
+    return this.bridge.listSourceRecommendations(status);
+  }
+
+  decideSourceRecommendation(
+    input: DecideSourceRecommendationInputView,
+  ): Promise<DecideSourceRecommendationResultView> {
+    return this.bridge.decideSourceRecommendation(input);
   }
 
   updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView> {

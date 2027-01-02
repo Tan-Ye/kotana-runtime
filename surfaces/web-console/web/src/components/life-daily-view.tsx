@@ -41,6 +41,8 @@ import {
 import type {
   BookshelfItemView,
   BookshelfListView,
+  DecideSourceRecommendationInputView,
+  DecideSourceRecommendationResultView,
   ExploreTopicInputView,
   HomeFileEntryView,
   HomeFileReadResultView,
@@ -53,6 +55,8 @@ import type {
   LifeSnapshotView,
   LifeTickResultView,
   PersonalWorkView,
+  SourceRecommendationStatus,
+  SourceRecommendationView,
   UpdateBookStateInputView,
 } from "@/lib/types";
 import type { LifeDailyTab } from "@/lib/views";
@@ -81,6 +85,12 @@ export interface LifeDailyActions {
   readonly exploreTopicNow: (
     input?: ExploreTopicInputView,
   ) => Promise<LifeTickResultView>;
+  readonly listSourceRecommendations: (
+    status?: SourceRecommendationStatus,
+  ) => Promise<readonly SourceRecommendationView[]>;
+  readonly decideSourceRecommendation: (
+    input: DecideSourceRecommendationInputView,
+  ) => Promise<DecideSourceRecommendationResultView>;
   readonly listWorks: () => Promise<readonly PersonalWorkView[]>;
   readonly listInterests: () => Promise<readonly InterestItemView[]>;
 }
@@ -117,6 +127,18 @@ export function LifeDailyView({
   const [works, setWorks] = useState<readonly PersonalWorkView[]>([]);
   const [interests, setInterests] = useState<readonly InterestItemView[]>([]);
   const [bookshelf, setBookshelf] = useState<BookshelfListView | null>(null);
+  const [recommendations, setRecommendations] = useState<
+    readonly SourceRecommendationView[]
+  >([]);
+  const [recFilter, setRecFilter] = useState<"pending" | "all">("pending");
+  const [recBusyId, setRecBusyId] = useState<string | null>(null);
+  const [exploreTopicDraft, setExploreTopicDraft] = useState("");
+  const [exploreQuestionDraft, setExploreQuestionDraft] = useState("");
+  const [exploreBusy, setExploreBusy] = useState(false);
+  const [exploreNotice, setExploreNotice] = useState<{
+    readonly tone: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
 
   // 书架操作状态
   const [importPath, setImportPath] = useState("");
@@ -157,6 +179,7 @@ export function LifeDailyView({
           nextWorks,
           nextInterests,
           nextBookshelf,
+          recsResult,
         ] = await Promise.all([
           actions.getIndividual(),
           actions.getLife(),
@@ -166,6 +189,10 @@ export function LifeDailyView({
           actions.listWorks(),
           actions.listInterests(),
           actions.listBookshelf(),
+          actions.listSourceRecommendations().then(
+            (value) => ({ ok: true as const, value }),
+            (reason: unknown) => ({ ok: false as const, reason }),
+          ),
         ]);
         setIndividual(nextIndividual);
         setLife(nextLife);
@@ -175,6 +202,11 @@ export function LifeDailyView({
         setWorks(nextWorks);
         setInterests(nextInterests);
         setBookshelf(nextBookshelf);
+        if (recsResult.ok) {
+          setRecommendations(recsResult.value);
+        } else {
+          setError(`读取候选资料源失败：${describeError(recsResult.reason)}`);
+        }
       } catch (cause) {
         setError(describeError(cause));
       } finally {
@@ -399,22 +431,107 @@ export function LifeDailyView({
     [actions, loadAll],
   );
 
+  const handleDecideRecommendation = useCallback(
+    async (
+      rec: SourceRecommendationView,
+      decision: "approve" | "dismiss",
+      kind?: "feed" | "bookmark",
+    ) => {
+      setRecBusyId(rec.id);
+      setExploreNotice(null);
+      try {
+        const result = await actions.decideSourceRecommendation({
+          id: rec.id,
+          decision,
+          ...(kind === undefined ? {} : { kind }),
+        });
+        setExploreNotice({
+          tone: "ok",
+          text:
+            decision === "approve"
+              ? `已将「${result.recommendation.title}」加入${result.addedToList === "feed" ? "订阅源" : "待读网页"}。`
+              : `已忽略「${result.recommendation.title}」，后续不会重复推荐。`,
+        });
+        await loadAll(true);
+      } catch (cause) {
+        setExploreNotice({ tone: "error", text: describeError(cause) });
+      } finally {
+        setRecBusyId(null);
+      }
+    },
+    [actions, loadAll],
+  );
+
+  const handleQuickExplore = useCallback(async () => {
+    const topic = exploreTopicDraft.trim();
+    const question = exploreQuestionDraft.trim();
+    setExploreBusy(true);
+    setExploreNotice(null);
+    try {
+      const result = await actions.exploreTopicNow({
+        ...(topic ? { topic } : {}),
+        ...(question ? { question } : {}),
+      });
+      if (result.activity && result.activity.status === "completed") {
+        setExploreTopicDraft("");
+        setExploreQuestionDraft("");
+        setExploreNotice({ tone: "ok", text: result.activity.summary });
+      } else {
+        setExploreNotice({
+          tone: "error",
+          text:
+            result.skippedReason ??
+            result.activity?.summary ??
+            "未能完成本次查资料。",
+        });
+      }
+      await loadAll(true);
+    } catch (cause) {
+      setExploreNotice({ tone: "error", text: describeError(cause) });
+    } finally {
+      setExploreBusy(false);
+    }
+  }, [actions, exploreTopicDraft, exploreQuestionDraft, loadAll]);
+
+  const exploreActivities = useMemo(
+    () =>
+      activities.filter(
+        (item) => item.kind === "explore_topic" || item.kind === "read_web",
+      ),
+    [activities],
+  );
+  const pendingRecsCount = useMemo(
+    () => recommendations.filter((item) => item.status === "pending").length,
+    [recommendations],
+  );
+  const visibleRecs = useMemo(
+    () =>
+      recFilter === "pending"
+        ? recommendations.filter((item) => item.status === "pending")
+        : recommendations,
+    [recommendations, recFilter],
+  );
+
   const pageTitle =
     tab === "books"
       ? "书架与阅读"
-      : tab === "home"
-        ? "个人空间"
-        : tab === "works"
-          ? "作品与兴趣"
-          : "近况与分享";
+      : tab === "explore"
+        ? "探索轨迹"
+        : tab === "home"
+          ? "个人空间"
+          : tab === "works"
+            ? "作品与兴趣"
+            : "近况与分享";
   const pageSummary =
     tab === "books"
       ? "管理下载到本地的 .epub、.txt 和 .md 文学作品，跨章节维护前情档案、人物印象、原文摘录与整书读后感。"
-      : tab === "home"
-        ? "只读浏览 Kotana 个人空间里的日记、书籍、笔记、作品与收藏，所有内容均经本机主程序校验后展示。"
-        : tab === "works"
-          ? "这里展示持续推进的个人作品与真实接触演化出的兴趣轨迹，每条记录都可追溯到实际经历。"
-          : "看看最近在做什么、读了什么、正在思考哪些问题，以及今天的主动轻分享情况。";
+      : tab === "explore"
+        ? "查看自主主题探索与网页阅读记录，并确认是否把发现的优质资料源加入长期订阅或待读网页。"
+        : tab === "home"
+          ? "只读浏览 Kotana 个人空间里的日记、书籍、笔记、作品与收藏，所有内容均经本机主程序校验后展示。"
+          : tab === "works"
+            ? "这里展示持续推进的个人作品与真实接触演化出的兴趣轨迹，每条记录都可追溯到实际经历。"
+            : "看看最近在做什么、读了什么、正在思考哪些问题，以及今天的主动轻分享情况。";
 
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -931,6 +1048,264 @@ export function LifeDailyView({
                         ) : null}
                       </div>
                     </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : tab === "explore" ? (
+        <div className="space-y-4">
+          {exploreNotice ? (
+            <NoticeBanner tone={exploreNotice.tone === "ok" ? "info" : "error"}>
+              {exploreNotice.text}
+            </NoticeBanner>
+          ) : null}
+
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+            <MetricCard
+              label="自主主题探索"
+              value={`${exploreActivities.filter((a) => a.kind === "explore_topic").length} 次`}
+              detail="围绕疑问查阅并沉淀简报"
+            />
+            <MetricCard
+              label="网页与订阅阅读"
+              value={`${exploreActivities.filter((a) => a.kind === "read_web").length} 次`}
+              detail="来自已确认的订阅与书签"
+            />
+            <MetricCard
+              label="待确认资料源"
+              value={`${pendingRecsCount} 条`}
+              detail="需你确认后才会长期关注"
+            />
+            <MetricCard
+              label="待求证疑问"
+              value={`${goals.filter((g) => g.status === "open" || g.status === "in_progress").length} 项`}
+              detail="可一键发起只读查资料"
+            />
+          </div>
+
+          <div
+            className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+            style={{ boxShadow: "var(--k-shadow-sm)" }}
+          >
+            <PanelHead
+              title="立即探索一个主题"
+              hint="发起一次只读资料查阅；留空时会自动挑选一个待求证疑问"
+            />
+            <div className="space-y-3 p-4 text-[12px]">
+              <div className="grid gap-2 md:grid-cols-2">
+                <input
+                  type="text"
+                  value={exploreTopicDraft}
+                  onChange={(e) => setExploreTopicDraft(e.target.value)}
+                  placeholder="主题关键词（例如：古代天文历法）"
+                  className="h-8 rounded-lg border border-desk-line bg-desk-surface-2 px-2.5 text-[12px] text-desk-ink outline-none focus:border-desk-teal"
+                />
+                <input
+                  type="text"
+                  value={exploreQuestionDraft}
+                  onChange={(e) => setExploreQuestionDraft(e.target.value)}
+                  placeholder="想求证的具体疑问（可选）"
+                  className="h-8 rounded-lg border border-desk-line bg-desk-surface-2 px-2.5 text-[12px] text-desk-ink outline-none focus:border-desk-teal"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-desk-muted">
+                  只使用本次实际抓到的安全网页，绝不把未读内容当成自身经历。
+                </span>
+                <button
+                  type="button"
+                  disabled={exploreBusy}
+                  onClick={() => void handleQuickExplore()}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl bg-desk-teal px-3.5 text-[12px] font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                >
+                  <Compass className="size-3.5" aria-hidden="true" />
+                  {exploreBusy ? "正在探索…" : "立即探索"}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div
+            className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+            style={{ boxShadow: "var(--k-shadow-sm)" }}
+          >
+            <PanelHead
+              title="发现的候选资料源（需你确认）"
+              hint="仅来自实际查阅过的安全网页，确认前不会自动加入订阅"
+              right={
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setRecFilter("pending")}
+                    className={
+                      recFilter === "pending"
+                        ? "rounded-md bg-desk-teal-soft px-2 py-0.5 text-[11px] font-medium text-desk-teal"
+                        : "rounded-md px-2 py-0.5 text-[11px] text-desk-muted hover:text-desk-ink"
+                    }
+                  >
+                    待确认 {pendingRecsCount}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRecFilter("all")}
+                    className={
+                      recFilter === "all"
+                        ? "rounded-md bg-desk-teal-soft px-2 py-0.5 text-[11px] font-medium text-desk-teal"
+                        : "rounded-md px-2 py-0.5 text-[11px] text-desk-muted hover:text-desk-ink"
+                    }
+                  >
+                    全部 {recommendations.length}
+                  </button>
+                </div>
+              }
+            />
+            {visibleRecs.length === 0 ? (
+              <EmptyState
+                title={
+                  recFilter === "pending"
+                    ? "当前没有待确认的候选资料源"
+                    : "还没有记录到候选资料源推荐"
+                }
+                hint="自主探索遇到值得长期查阅的公开资料时，会在这里等你确认。"
+              />
+            ) : (
+              <div className="divide-y divide-desk-line">
+                {visibleRecs.map((rec) => {
+                  const statusText =
+                    rec.status === "pending"
+                      ? "待确认"
+                      : rec.status === "approved"
+                        ? "已加入"
+                        : "已忽略";
+                  const kindText = rec.kind === "feed" ? "订阅源" : "待读网页";
+                  return (
+                    <article key={rec.id} className="space-y-2 px-4 py-3.5 text-[12px]">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-desk-ink">
+                              {rec.title}
+                            </span>
+                            <span className="rounded-md bg-desk-surface-2 px-1.5 py-0.5 text-[10.5px] text-desk-muted">
+                              建议：{kindText}
+                            </span>
+                            <span
+                              className={
+                                rec.status === "pending"
+                                  ? "rounded-md bg-desk-amber-soft px-1.5 py-0.5 text-[10.5px] font-medium text-desk-amber"
+                                  : rec.status === "approved"
+                                    ? "rounded-md bg-desk-teal-soft px-1.5 py-0.5 text-[10.5px] font-medium text-desk-teal"
+                                    : "rounded-md bg-desk-surface-2 px-1.5 py-0.5 text-[10.5px] text-desk-muted"
+                              }
+                            >
+                              {statusText}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 break-all font-mono text-[11px] text-desk-muted">
+                            {rec.url}
+                          </p>
+                        </div>
+                        <span className="shrink-0 text-[10.5px] text-desk-muted">
+                          来源主题：{rec.topic}
+                        </span>
+                      </div>
+                      <p className="leading-5 text-desk-ink-2">{rec.reason}</p>
+                      {rec.status === "pending" ? (
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            disabled={recBusyId !== null}
+                            onClick={() =>
+                              void handleDecideRecommendation(
+                                rec,
+                                "approve",
+                                "bookmark",
+                              )
+                            }
+                            className="inline-flex h-7 items-center rounded-lg border border-desk-teal bg-desk-teal-soft px-2.5 text-[11px] font-medium text-desk-teal transition hover:opacity-90 disabled:opacity-50"
+                          >
+                            加入待读网页
+                          </button>
+                          <button
+                            type="button"
+                            disabled={recBusyId !== null}
+                            onClick={() =>
+                              void handleDecideRecommendation(rec, "approve", "feed")
+                            }
+                            className="inline-flex h-7 items-center rounded-lg border border-desk-line-2 bg-desk-surface-2 px-2.5 text-[11px] font-medium text-desk-ink-2 transition hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
+                          >
+                            加入订阅源
+                          </button>
+                          <button
+                            type="button"
+                            disabled={recBusyId !== null}
+                            onClick={() =>
+                              void handleDecideRecommendation(rec, "dismiss")
+                            }
+                            className="inline-flex h-7 items-center rounded-lg border border-desk-line bg-desk-surface px-2.5 text-[11px] text-desk-muted transition hover:border-desk-red hover:text-desk-red disabled:opacity-50"
+                          >
+                            忽略
+                          </button>
+                        </div>
+                      ) : null}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div
+            className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+            style={{ boxShadow: "var(--k-shadow-sm)" }}
+          >
+            <PanelHead
+              title="自主探索与网页阅读轨迹"
+              hint="点击产物文件可直接跳转到个人空间预览简报与笔记"
+              right={<span>{exploreActivities.length} 条</span>}
+            />
+            {exploreActivities.length === 0 ? (
+              <EmptyState
+                title="还没有探索或网页阅读记录"
+                hint="可在上方输入主题立即探索，或在开发者观测层开启后台自主探索。"
+              />
+            ) : (
+              <div className="divide-y divide-desk-line">
+                {exploreActivities.map((item) => (
+                  <article key={item.id} className="px-4 py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded-md bg-desk-teal-soft px-2 py-0.5 text-[10.5px] font-semibold text-desk-teal">
+                          {LIFE_ACTIVITY_LABELS[item.kind]}
+                        </span>
+                        <span className="rounded-md bg-desk-surface-2 px-2 py-0.5 text-[10.5px] text-desk-ink-2">
+                          {LIFE_ACTIVITY_STATUS_LABELS[item.status]}
+                        </span>
+                      </div>
+                      <span className="font-mono text-[10.5px] text-desk-muted">
+                        {formatShortDateTime(item.endedAt)}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-[12.5px] leading-6 text-desk-ink">
+                      {item.summary}
+                    </p>
+                    {item.outputFiles.length > 0 ? (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {item.outputFiles.map((filePath) => (
+                          <button
+                            key={filePath}
+                            type="button"
+                            onClick={() => jumpToFile(filePath)}
+                            className="inline-flex items-center gap-1 rounded-md border border-desk-line bg-desk-surface-2 px-2 py-0.5 font-mono text-[10.5px] text-desk-teal transition hover:border-desk-teal"
+                          >
+                            <FileText className="size-3" aria-hidden="true" />
+                            {filePath}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
                   </article>
                 ))}
               </div>

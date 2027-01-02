@@ -766,3 +766,29 @@ test("离线桩支持自主主题探索配置校验与 life.explore.run", async 
   assert.equal(runRes.activity?.status, "completed");
   assert.ok(runRes.activity?.outputFiles[0]?.startsWith("Collection/explore-"));
 });
+
+test("离线桩支持候选资料源推荐查询、批准入列表、忽略与重复裁决拒绝", async () => {
+  const responder = createStandaloneMockResponder("D:/kotana-test-sources");
+  const invoke = createStandaloneMockInvoke(responder);
+  const transport = new TauriReadOnlyTransport({ invoke });
+  const store = new KotanaStore(transport as never);
+
+  const pending = await store.listSourceRecommendations("pending");
+  assert.equal(pending.length, 1);
+  const target = pending[0]!;
+
+  const decided = await store.decideSourceRecommendation({
+    id: target.id,
+    decision: "approve",
+    kind: "bookmark",
+  });
+  assert.equal(decided.recommendation.status, "approved");
+  assert.equal(decided.addedToList, "bookmark");
+  assert.ok(decided.settings.webBookmarkUrls?.includes(target.url));
+
+  await assert.rejects(
+    store.decideSourceRecommendation({ id: target.id, decision: "dismiss" }),
+  );
+  const afterPending = await store.listSourceRecommendations("pending");
+  assert.equal(afterPending.length, 0);
+});

@@ -1683,6 +1683,45 @@ export interface ExploreTopicInputView {
   readonly seedUrl?: string;
 }
 
+/** 推荐资料源目标列表类型。 */
+export type RecommendedSourceKind = "feed" | "bookmark";
+
+/** 推荐资料源审批状态。 */
+export type SourceRecommendationStatus = "pending" | "approved" | "dismissed";
+
+/** 一条经强接地校验的候选资料源推荐视图。 */
+export interface SourceRecommendationView {
+  readonly schemaVersion: 1;
+  readonly id: string;
+  readonly kind: RecommendedSourceKind;
+  readonly url: string;
+  readonly title: string;
+  readonly reason: string;
+  readonly topic: string;
+  readonly sourceActivityId: string;
+  readonly evidenceIds: readonly string[];
+  readonly status: SourceRecommendationStatus;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly decidedAt?: string;
+  readonly decisionNote?: string;
+}
+
+/** 裁决候选资料源的输入。 */
+export interface DecideSourceRecommendationInputView {
+  readonly id: string;
+  readonly decision: "approve" | "dismiss";
+  readonly kind?: RecommendedSourceKind;
+  readonly note?: string;
+}
+
+/** 裁决候选资料源的结果。 */
+export interface DecideSourceRecommendationResultView {
+  readonly recommendation: SourceRecommendationView;
+  readonly settings: LifeSettingsView;
+  readonly addedToList: RecommendedSourceKind | null;
+}
+
 /** 安全停机检查点视图。 */
 export interface LifeCheckpointView {
   readonly schemaVersion: 1;

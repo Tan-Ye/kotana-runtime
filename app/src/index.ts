@@ -251,8 +251,25 @@ export {
   type TopicExplorationBrief,
   type TopicExplorationCandidateLink,
   type TopicExplorationMode,
+  type TopicExplorationRecommendedSource,
   type TopicExplorationSource,
 } from "./domain/topic-exploration.js";
+export {
+  MAX_RECOMMENDATIONS_PER_ACTIVITY,
+  MAX_SOURCE_RECOMMENDATIONS,
+  SOURCE_RECOMMENDATION_SCHEMA_VERSION,
+  createSourceRecommendation,
+  decideSourceRecommendation,
+  extractCandidateSourcesFromExploration,
+  isSourceRecommendation,
+  mergeSourceRecommendations,
+  normalizeRecommendationUrl,
+  type CreateSourceRecommendationInput,
+  type DecideSourceRecommendationDomainInput,
+  type RecommendedSourceKind,
+  type SourceRecommendation,
+  type SourceRecommendationStatus,
+} from "./domain/source-recommendation.js";
 export {
   evaluateActivityDecision,
   pickExplorationBand,

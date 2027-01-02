@@ -233,6 +233,12 @@ export function App({
       readBookNow: (relativePath?: string) => store.readBookNow(relativePath),
       exploreTopicNow: (input?: Parameters<typeof store.exploreTopicNow>[0]) =>
         store.exploreTopicNow(input),
+      listSourceRecommendations: (
+        status?: Parameters<typeof store.listSourceRecommendations>[0],
+      ) => store.listSourceRecommendations(status),
+      decideSourceRecommendation: (
+        input: Parameters<typeof store.decideSourceRecommendation>[0],
+      ) => store.decideSourceRecommendation(input),
       listWorks: () => store.listGrowthWorks(),
       listInterests: () => store.listGrowthInterests(),
     }),
@@ -247,6 +253,12 @@ export function App({
       tickLife: (allowActivity?: boolean) => store.tickLife(allowActivity),
       exploreTopicNow: (input?: Parameters<typeof store.exploreTopicNow>[0]) =>
         store.exploreTopicNow(input),
+      listSourceRecommendations: (
+        status?: Parameters<typeof store.listSourceRecommendations>[0],
+      ) => store.listSourceRecommendations(status),
+      decideSourceRecommendation: (
+        input: Parameters<typeof store.decideSourceRecommendation>[0],
+      ) => store.decideSourceRecommendation(input),
       readHomeFile: (relativePath: string, maxChars?: number) =>
         store.readHomeFile(relativePath, maxChars),
       getIndividual: () => store.getIndividual(),
@@ -709,7 +721,9 @@ export function App({
   const layer = prefs.layer;
   const isDeveloperLayer = layer === "developer";
   const lifeTab: LifeDailyTab =
-    tab === "books" || tab === "home" || tab === "works" ? tab : "overview";
+    tab === "books" || tab === "explore" || tab === "home" || tab === "works"
+      ? tab
+      : "overview";
   const observerTab: ObserverTab =
     tab === "individual" ||
     tab === "experience" ||

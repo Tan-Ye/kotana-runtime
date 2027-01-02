@@ -2,7 +2,11 @@ import type {
   ApprovalRequest,
   BookshelfItemView,
   BookshelfListView,
+  DecideSourceRecommendationInputView,
+  DecideSourceRecommendationResultView,
   ExploreTopicInputView,
+  SourceRecommendationStatus,
+  SourceRecommendationView,
   ImportBookInputView,
   UpdateBookStateInputView,
   ArchiveWithSummaryResultView,
@@ -221,6 +225,12 @@ export interface ReadOnlyRuntimeTransport {
   updateBookState(input: UpdateBookStateInputView): Promise<BookshelfItemView>;
   readBookNow(relativePath?: string): Promise<LifeTickResultView>;
   exploreTopicNow(input?: ExploreTopicInputView): Promise<LifeTickResultView>;
+  listSourceRecommendations(
+    status?: SourceRecommendationStatus,
+  ): Promise<readonly SourceRecommendationView[]>;
+  decideSourceRecommendation(
+    input: DecideSourceRecommendationInputView,
+  ): Promise<DecideSourceRecommendationResultView>;
   updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView>;
   tickLife(allowActivity?: boolean): Promise<LifeTickResultView>;
   getWebStatus(): Promise<WebExplorerStatusView>;
@@ -549,6 +559,18 @@ export class TauriReadOnlyTransport implements ReadOnlyRuntimeTransport {
 
   exploreTopicNow(input?: ExploreTopicInputView): Promise<LifeTickResultView> {
     return this.request("life.explore.run", input ?? {});
+  }
+
+  listSourceRecommendations(
+    status?: SourceRecommendationStatus,
+  ): Promise<readonly SourceRecommendationView[]> {
+    return this.request("life.sources.list", status ? { status } : null);
+  }
+
+  decideSourceRecommendation(
+    input: DecideSourceRecommendationInputView,
+  ): Promise<DecideSourceRecommendationResultView> {
+    return this.request("life.sources.decide", input);
   }
 
   updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView> {

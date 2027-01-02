@@ -37,6 +37,14 @@ export interface TopicExplorationCandidateLink {
   readonly text?: string;
 }
 
+/** 模型在探索简报中提议长期关注的候选资料源。 */
+export interface TopicExplorationRecommendedSource {
+  readonly kind: "feed" | "bookmark";
+  readonly url: string;
+  readonly title: string;
+  readonly reason: string;
+}
+
 /** 模型提炼后的主题探索简报结构。 */
 export interface TopicExplorationBrief {
   readonly summary: string;
@@ -46,6 +54,7 @@ export interface TopicExplorationBrief {
   readonly followUpQuestion: string;
   readonly followUpTitle: string;
   readonly uncertainty: string;
+  readonly recommendedSources?: readonly TopicExplorationRecommendedSource[];
 }
 
 /** 明显的导航/账号/下载/隐私噪音链接模式。 */
@@ -211,9 +220,16 @@ export function parseTopicExplorationResponse(
   allowedSources: readonly TopicExplorationSource[],
 ): TopicExplorationBrief {
   const allowedUrlSet = new Set<string>();
+  const normalizedAllowedUrlSet = new Set<string>();
   for (const src of allowedSources) {
-    if (isSafeHttpUrl(src.finalUrl)) allowedUrlSet.add(src.finalUrl);
-    if (isSafeHttpUrl(src.url)) allowedUrlSet.add(src.url);
+    if (isSafeHttpUrl(src.finalUrl)) {
+      allowedUrlSet.add(src.finalUrl);
+      normalizedAllowedUrlSet.add(new URL(src.finalUrl.trim()).toString());
+    }
+    if (isSafeHttpUrl(src.url)) {
+      allowedUrlSet.add(src.url);
+      normalizedAllowedUrlSet.add(new URL(src.url.trim()).toString());
+    }
   }
   const fallbackUrls = allowedSources
     .map((src) => src.finalUrl || src.url)
@@ -297,6 +313,44 @@ export function parseTopicExplorationResponse(
       ? parsed["uncertainty"].trim().slice(0, 300)
       : "";
 
+  const recommendedSources: TopicExplorationRecommendedSource[] = [];
+  if (Array.isArray(parsed["recommendedSources"])) {
+    const seenRec = new Set<string>();
+    for (const rawItem of parsed["recommendedSources"]) {
+      if (recommendedSources.length >= MAX_EXPLORE_SOURCES_PER_RUN) break;
+      if (typeof rawItem !== "object" || rawItem === null || Array.isArray(rawItem)) {
+        continue;
+      }
+      const item = rawItem as Record<string, unknown>;
+      if (!isSafeHttpUrl(item["url"])) continue;
+      const normalizedUrl = new URL(item["url"].trim()).toString();
+      if (
+        normalizedAllowedUrlSet.size > 0 &&
+        !normalizedAllowedUrlSet.has(normalizedUrl)
+      ) {
+        continue;
+      }
+      if (seenRec.has(normalizedUrl)) continue;
+      seenRec.add(normalizedUrl);
+      const kind: "feed" | "bookmark" =
+        item["kind"] === "feed" ? "feed" : "bookmark";
+      const recTitle =
+        typeof item["title"] === "string"
+          ? stripControlAndBidi(item["title"]).slice(0, 100)
+          : "";
+      const recReason =
+        typeof item["reason"] === "string"
+          ? stripControlAndBidi(item["reason"]).slice(0, 220)
+          : "";
+      recommendedSources.push({
+        kind,
+        url: normalizedUrl,
+        title: recTitle || normalizedUrl,
+        reason: recReason || `探索「${topic}」时实际查阅过的参考资料`,
+      });
+    }
+  }
+
   return {
     summary,
     keyFindings,
@@ -305,6 +359,7 @@ export function parseTopicExplorationResponse(
     followUpQuestion,
     followUpTitle,
     uncertainty,
+    ...(recommendedSources.length > 0 ? { recommendedSources } : {}),
   };
 }
 
@@ -342,7 +397,7 @@ export function renderTopicExplorationBriefMarkdown(input: {
 
   lines.push("", "## 实际查阅来源");
   for (const src of input.sources) {
-    const title = src.title.trim() || src.finalUrl;
+    const title = escapeMarkdownLinkLabel(src.title.trim() || src.finalUrl);
     const note = src.truncated ? "（正文已截断）" : "";
     lines.push(`- [${title}](${src.finalUrl})${note}`);
   }
@@ -361,8 +416,34 @@ export function renderTopicExplorationBriefMarkdown(input: {
     );
   }
 
+  if (
+    input.brief.recommendedSources &&
+    input.brief.recommendedSources.length > 0
+  ) {
+    lines.push("", "## 推荐长期关注的来源（待确认）");
+    for (const rec of input.brief.recommendedSources) {
+      const kindLabel = rec.kind === "feed" ? "订阅源" : "待读网页";
+      lines.push(
+        `- [${kindLabel}] [${escapeMarkdownLinkLabel(rec.title)}](${rec.url}) — ${rec.reason}`,
+      );
+    }
+  }
+
   lines.push("");
   return lines.join("\n");
+}
+
+function stripControlAndBidi(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+function escapeMarkdownLinkLabel(label: string): string {
+  return stripControlAndBidi(label)
+    .replace(/\[/gu, "\\[")
+    .replace(/\]/gu, "\\]");
 }
 
 function extractKeywords(text: string): readonly string[] {

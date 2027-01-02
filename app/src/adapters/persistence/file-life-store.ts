@@ -14,6 +14,10 @@ import {
   type BookReadingDossier,
 } from "../../domain/book-reading.js";
 import {
+  isSourceRecommendation,
+  type SourceRecommendation,
+} from "../../domain/source-recommendation.js";
+import {
   LIFE_SCHEMA_VERSION,
   LifeDomainError,
   isLifeActivityRecord,
@@ -60,6 +64,7 @@ export class FileLifeStore implements LifeStore {
   private readonly goalsPath: string;
   private readonly readingProgressPath: string;
   private readonly bookDossiersPath: string;
+  private readonly sourceRecommendationsPath: string;
   private readonly checkpointPath: string;
   private readonly activityLogPath: string;
   private readonly writeQueue: FileWriteQueue;
@@ -79,6 +84,10 @@ export class FileLifeStore implements LifeStore {
     this.goalsPath = resolve(this.lifeDir, "goals.json");
     this.readingProgressPath = resolve(this.lifeDir, "reading-progress.json");
     this.bookDossiersPath = resolve(this.lifeDir, "book-dossiers.json");
+    this.sourceRecommendationsPath = resolve(
+      this.lifeDir,
+      "source-recommendations.json",
+    );
     this.checkpointPath = resolve(this.lifeDir, "checkpoint.json");
     this.activityLogPath = resolve(this.lifeDir, "activity-log.jsonl");
     this.writeQueue = options.writeQueue ?? new FileWriteQueue();
@@ -152,6 +161,27 @@ export class FileLifeStore implements LifeStore {
       "life-book-dossiers",
       this.bookDossiersPath,
       [...dossiers],
+    );
+  }
+
+  async loadSourceRecommendations(): Promise<readonly SourceRecommendation[]> {
+    const loaded = await this.readEnvelope(
+      "life-source-recommendations",
+      this.sourceRecommendationsPath,
+      (value): value is readonly SourceRecommendation[] =>
+        Array.isArray(value) &&
+        value.every((item) => isSourceRecommendation(item)),
+    );
+    return loaded ?? [];
+  }
+
+  async saveSourceRecommendations(
+    items: readonly SourceRecommendation[],
+  ): Promise<void> {
+    await this.writeEnvelope(
+      "life-source-recommendations",
+      this.sourceRecommendationsPath,
+      [...items],
     );
   }
 

@@ -1689,4 +1689,41 @@ describe("createWebConsoleService", () => {
     );
     expect(tauriSrc).toContain('"life.explore.run"');
   });
+
+  it("life.sources.* 控制面方法与 Tauri ALLOWED_METHODS 白名单对齐", async () => {
+    const dataDir = makeDataDir();
+    const { runtime } = fakeRuntime(dataDir);
+    const listSourceRecommendations = vi.fn(async () => []);
+    const decideSourceRecommendation = vi.fn(async (input: unknown) => ({ input }));
+    (runtime as unknown as Record<string, unknown>).lifeEngine = {
+      listSourceRecommendations,
+      decideSourceRecommendation,
+    };
+
+    const service = createWebConsoleService(runtime);
+    await service.handle("life.sources.list", { status: "pending" });
+    expect(listSourceRecommendations).toHaveBeenCalledWith({ status: "pending" });
+    await service.handle("life.sources.decide", {
+      id: "src-1",
+      decision: "approve",
+      kind: "feed",
+      note: "长期关注",
+    });
+    expect(decideSourceRecommendation).toHaveBeenCalledWith({
+      id: "src-1",
+      decision: "approve",
+      kind: "feed",
+      note: "长期关注",
+    });
+    await expect(
+      service.handle("life.sources.decide", { id: "src-1", decision: "bad" }),
+    ).rejects.toThrow();
+
+    const tauriSrc = readFileSync(
+      new URL("../../surfaces/web-console/src-tauri/src/lib.rs", import.meta.url),
+      "utf8",
+    );
+    expect(tauriSrc).toContain('"life.sources.list"');
+    expect(tauriSrc).toContain('"life.sources.decide"');
+  });
 });

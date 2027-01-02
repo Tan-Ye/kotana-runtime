@@ -61,6 +61,8 @@ import type {
   SelfCheckResultView,
   Session,
   SoftwareScanResult,
+  SourceRecommendationStatus,
+  SourceRecommendationView,
   StewardRecord,
   Task,
   UpdateExpressionStyleInput,
@@ -1452,6 +1454,44 @@ export function createStandaloneMockResponder(
     },
   ];
 
+  let sourceRecommendations: SourceRecommendationView[] = [
+    {
+      schemaVersion: 1,
+      id: "src-mock-pending-1",
+      kind: "bookmark",
+      url: "https://example.org/history-of-calendars",
+      title: "世界历法演进简史",
+      reason: "在探索置闰规则时查阅过，结构清晰且引用可靠，适合留作后续对照阅读。",
+      topic: "古代天文历法",
+      sourceActivityId: "act-1",
+      evidenceIds: [
+        "life:activity:act-1",
+        "web:url:https://example.org/history-of-calendars",
+      ],
+      status: "pending",
+      createdAt: iso(-7_200_000),
+      updatedAt: iso(-7_200_000),
+    },
+    {
+      schemaVersion: 1,
+      id: "src-mock-approved-1",
+      kind: "feed",
+      url: "https://blog.nodejs.org/feed.xml",
+      title: "Node.js 官方动态",
+      reason: "版本更新说明权威且稳定。",
+      topic: "本地优先运行时",
+      sourceActivityId: "act-1",
+      evidenceIds: [
+        "life:activity:act-1",
+        "web:url:https://blog.nodejs.org/feed.xml",
+      ],
+      status: "approved",
+      createdAt: iso(-86_400_000),
+      updatedAt: iso(-43_200_000),
+      decidedAt: iso(-43_200_000),
+    },
+  ];
+
   let growthInterests: InterestItemView[] = [
     {
       id: "int-1",
@@ -2733,6 +2773,78 @@ export function createStandaloneMockResponder(
         };
         lifeActivities.push(activity);
         return { state: lifeState, activity, shared: false };
+      }
+      case "life.sources.list": {
+        const statusRaw =
+          typeof args["status"] === "string" ? args["status"].trim() : "";
+        const filtered =
+          statusRaw === "pending" ||
+          statusRaw === "approved" ||
+          statusRaw === "dismissed"
+            ? sourceRecommendations.filter(
+                (item) => item.status === (statusRaw as SourceRecommendationStatus),
+              )
+            : sourceRecommendations;
+        return [...filtered].sort((a, b) => {
+          const ap = a.status === "pending" ? 0 : 1;
+          const bp = b.status === "pending" ? 0 : 1;
+          if (ap !== bp) return ap - bp;
+          return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+        });
+      }
+      case "life.sources.decide": {
+        const id = typeof args["id"] === "string" ? args["id"].trim() : "";
+        const decision =
+          args["decision"] === "approve" || args["decision"] === "dismiss"
+            ? args["decision"]
+            : null;
+        if (!id || !decision) {
+          throw new Error("缺少有效的 id 或 decision");
+        }
+        const idx = sourceRecommendations.findIndex((item) => item.id === id);
+        if (idx < 0) {
+          throw new Error(`未找到候选资料源记录：${id}`);
+        }
+        const current = sourceRecommendations[idx]!;
+        if (current.status !== "pending") {
+          throw new Error("该候选资料源已经处理过了。");
+        }
+        const kind =
+          args["kind"] === "feed" || args["kind"] === "bookmark"
+            ? args["kind"]
+            : current.kind;
+        const note =
+          typeof args["note"] === "string" ? args["note"].trim().slice(0, 160) : "";
+        const nowIso = iso();
+        const updated: SourceRecommendationView = {
+          ...current,
+          kind,
+          status: decision === "approve" ? "approved" : "dismissed",
+          decidedAt: nowIso,
+          updatedAt: nowIso,
+          ...(note ? { decisionNote: note } : {}),
+        };
+        let addedToList: "feed" | "bookmark" | null = null;
+        if (decision === "approve") {
+          if (kind === "feed") {
+            const feeds = [...new Set([...(lifeSettings.webFeedUrls ?? []), updated.url])];
+            if (feeds.length > 20) throw new Error("订阅源地址最多只能配置 20 条");
+            lifeSettings = { ...lifeSettings, webFeedUrls: feeds };
+          } else {
+            const bookmarks = [
+              ...new Set([...(lifeSettings.webBookmarkUrls ?? []), updated.url]),
+            ];
+            if (bookmarks.length > 30) {
+              throw new Error("待读网页地址最多只能配置 30 条");
+            }
+            lifeSettings = { ...lifeSettings, webBookmarkUrls: bookmarks };
+          }
+          addedToList = kind;
+        }
+        sourceRecommendations = sourceRecommendations.map((item, i) =>
+          i === idx ? updated : item,
+        );
+        return { recommendation: updated, settings: lifeSettings, addedToList };
       }
       case "life.settings.update": {
         const patch = args as UpdateLifeSettingsInput;

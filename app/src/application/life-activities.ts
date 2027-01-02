@@ -30,6 +30,11 @@ import {
 } from "../domain/chat-web-research.js";
 import { filterOutboundMemories, isLocalOnlyMemory } from "../domain/experience.js";
 import {
+  extractCandidateSourcesFromExploration,
+  mergeSourceRecommendations,
+  type SourceRecommendation,
+} from "../domain/source-recommendation.js";
+import {
   MAX_EXPLORE_SOURCES_PER_RUN,
   deriveFallbackExplorationQuery,
   isSafeHttpUrl,
@@ -162,6 +167,8 @@ export interface ExecutedLifeActivityResult {
   readonly updatedProgress?: readonly ReadingProgressEntry[];
   readonly updatedDossiers?: readonly BookReadingDossier[];
   readonly updatedGoals?: readonly LifeGoal[];
+  readonly updatedRecommendations?: readonly SourceRecommendation[];
+  readonly createdRecommendations?: readonly SourceRecommendation[];
   readonly createdGoal?: LifeGoal;
   /** 可选主动轻分享候选文案（仅在产生真实可分享成果时提供）。 */
   readonly shareCandidate?: string;
@@ -550,6 +557,8 @@ export async function executeReadWebActivity(
     readonly targetUrl: string;
     readonly progressList: readonly ReadingProgressEntry[];
     readonly goals: readonly LifeGoal[];
+    readonly existingSettingsUrls?: readonly string[];
+    readonly existingRecommendations?: readonly SourceRecommendation[];
     readonly signal: AbortSignal;
     readonly onCheckpoint?: (targetUrl: string) => Promise<void>;
   },
@@ -863,6 +872,8 @@ export async function executeExploreTopicActivity(
     readonly seedUrls?: readonly string[];
     readonly progressList: readonly ReadingProgressEntry[];
     readonly goals: readonly LifeGoal[];
+    readonly existingSettingsUrls?: readonly string[];
+    readonly existingRecommendations?: readonly SourceRecommendation[];
     readonly signal: AbortSignal;
     readonly manual?: boolean;
     readonly onCheckpoint?: (target: string) => Promise<void>;
@@ -1115,7 +1126,10 @@ export async function executeExploreTopicActivity(
     ) {
       continue;
     }
-    if (!isSafeHttpUrl(page.finalUrl)) {
+    if (
+      !isSafeHttpUrl(page.finalUrl) ||
+      containsSensitiveOutboundText(page.finalUrl)
+    ) {
       continue;
     }
     seenFinalUrls.add(page.finalUrl);
@@ -1170,8 +1184,9 @@ export async function executeExploreTopicActivity(
       "真实性原则：",
       "1. 只依据下方围栏内实际给出的正文做总结，严禁捏造未出现的网址、数字或结论。",
       "2. 资料不足以解答疑问时，answeredGoal 必须填 false，并在 uncertainty 中如实说明。",
-      "3. 输出必须是合法 JSON 对象：",
-      '   {"summary":"100~220字核心总结","keyFindings":["发现1","发现2"],"sourcesUsed":["实际参考的URL"],"answeredGoal":false,"followUpQuestion":"最多1个延伸疑问，没有则为空","followUpTitle":"若有疑问给6~20字标题","uncertainty":"不确定或待核实处"}',
+      "3. 仅当你认为本次实际抓取的来源值得长期订阅或收藏时，才填入 recommendedSources（最多 2 项，url 必须是上方真实抓取的 URL，绝不编造第三方网址；没有则填空数组 []）。",
+      "4. 输出必须是合法 JSON 对象：",
+      '   {"summary":"100~220字核心总结","keyFindings":["发现1","发现2"],"sourcesUsed":["实际参考的URL"],"answeredGoal":false,"followUpQuestion":"最多1个延伸疑问，没有则为空","followUpTitle":"若有疑问给6~20字标题","uncertainty":"不确定或待核实处","recommendedSources":[{"kind":"bookmark","url":"实际抓取的URL","title":"名称","reason":"值得长期关注的理由"}]}',
     ].join("\n"),
     messages: [
       {
@@ -1323,8 +1338,25 @@ export async function executeExploreTopicActivity(
     channelSource: "system",
   });
 
+  const createdRecommendations = extractCandidateSourcesFromExploration({
+    sources: briefSources,
+    recommended: brief.recommendedSources ?? [],
+    activityId: input.activityId,
+    topic: cleanTopic,
+    nowIso: finishedAt,
+    existingSettingsUrls: input.existingSettingsUrls ?? [],
+    existingRecommendations: input.existingRecommendations ?? [],
+  });
+  const updatedRecommendations =
+    createdRecommendations.length > 0
+      ? mergeSourceRecommendations(
+          input.existingRecommendations ?? [],
+          createdRecommendations,
+        )
+      : undefined;
+
   const sourceListText = fetchedSources.map((src) => src.title).slice(0, 2).join("、");
-  const summary = `自主探索「${cleanTopic}」（查阅 ${fetchedSources.length} 个来源：${sourceListText}），生成简报 ${written.relativePath}${brief.answeredGoal ? "，已解答关联疑问" : ""}${createdGoal ? "，并记下延伸疑问" : ""}`;
+  const summary = `自主探索「${cleanTopic}」（查阅 ${fetchedSources.length} 个来源：${sourceListText}），生成简报 ${written.relativePath}${brief.answeredGoal ? "，已解答关联疑问" : ""}${createdGoal ? "，并记下延伸疑问" : ""}${createdRecommendations.length > 0 ? `，并发现 ${createdRecommendations.length} 个待确认资料源` : ""}`;
   const shareCandidate = `刚才好奇查了查「${cleanTopic}」，看了 ${fetchedSources.length} 篇资料：${brief.summary.slice(0, 90)}${brief.followUpQuestion ? `；还冒出个新疑问：${brief.followUpQuestion.slice(0, 50)}` : ""}`;
 
   return {
@@ -1347,6 +1379,9 @@ export async function executeExploreTopicActivity(
     updatedProgress,
     updatedGoals,
     ...(createdGoal === undefined ? {} : { createdGoal }),
+    ...(updatedRecommendations === undefined
+      ? {}
+      : { updatedRecommendations, createdRecommendations }),
     shareCandidate,
   };
 }

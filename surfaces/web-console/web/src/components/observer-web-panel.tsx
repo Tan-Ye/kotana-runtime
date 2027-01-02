@@ -19,10 +19,14 @@ import {
   validateWebExploreUrl,
 } from "@/lib/observer-helpers";
 import type {
+  DecideSourceRecommendationInputView,
+  DecideSourceRecommendationResultView,
   ExploreTopicInputView,
   LifeSettingsView,
   LifeSnapshotView,
   LifeTickResultView,
+  SourceRecommendationStatus,
+  SourceRecommendationView,
   UpdateLifeSettingsInput,
   UpdateWebExplorerConfigInputView,
   WebExplorerConfigSnapshotView,
@@ -43,6 +47,12 @@ export interface ObserverWebActions {
   readonly exploreTopicNow: (
     input?: ExploreTopicInputView,
   ) => Promise<LifeTickResultView>;
+  readonly listSourceRecommendations: (
+    status?: SourceRecommendationStatus,
+  ) => Promise<readonly SourceRecommendationView[]>;
+  readonly decideSourceRecommendation: (
+    input: DecideSourceRecommendationInputView,
+  ) => Promise<DecideSourceRecommendationResultView>;
 }
 
 /**
@@ -76,6 +86,9 @@ export function WebExploreTab({
   const [bookmarkUrls, setBookmarkUrls] = useState<readonly string[]>([]);
   const [feedDraft, setFeedDraft] = useState("");
   const [bookmarkDraft, setBookmarkDraft] = useState("");
+  const [pendingSources, setPendingSources] = useState<
+    readonly SourceRecommendationView[]
+  >([]);
   const [loading, setLoading] = useState(true);
 
   const applyLifeSettings = useCallback((settings: LifeSettingsView) => {
@@ -89,9 +102,10 @@ export function WebExploreTab({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [statusResult, lifeResult] = await Promise.allSettled([
+      const [statusResult, lifeResult, recsResult] = await Promise.allSettled([
         actions.getWebStatus(),
         actions.getLife(),
+        actions.listSourceRecommendations("pending"),
       ]);
       const errors: string[] = [];
       if (statusResult.status === "fulfilled") {
@@ -110,6 +124,15 @@ export function WebExploreTab({
           lifeResult.reason instanceof Error
             ? lifeResult.reason.message
             : String(lifeResult.reason),
+        );
+      }
+      if (recsResult.status === "fulfilled") {
+        setPendingSources(recsResult.value);
+      } else {
+        errors.push(
+          recsResult.reason instanceof Error
+            ? recsResult.reason.message
+            : String(recsResult.reason),
         );
       }
       if (errors.length > 0) {
@@ -250,7 +273,60 @@ export function WebExploreTab({
       }
       const refreshedStatus = await actions.getWebStatus().catch(() => null);
       if (refreshedStatus) setStatus(refreshedStatus);
+      const refreshedRecs = await actions
+        .listSourceRecommendations("pending")
+        .catch(() => null);
+      if (refreshedRecs) setPendingSources(refreshedRecs);
       await onReload?.().catch(() => undefined);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function decidePendingSource(
+    rec: SourceRecommendationView,
+    decision: "approve" | "dismiss",
+    kind?: "feed" | "bookmark",
+  ): Promise<void> {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await actions.decideSourceRecommendation({
+        id: rec.id,
+        decision,
+        ...(kind === undefined ? {} : { kind }),
+      });
+      // 仅增量合并已确认加入的 URL，避免覆盖用户尚未点击「保存配置」的开关或草稿。
+      if (result.addedToList === "feed") {
+        const canonical = normalizeUrlForCompare(result.recommendation.url);
+        setFeedUrls((prev) =>
+          prev.some((u) => normalizeUrlForCompare(u) === canonical)
+            ? prev
+            : [...prev, result.recommendation.url],
+        );
+      } else if (result.addedToList === "bookmark") {
+        const canonical = normalizeUrlForCompare(result.recommendation.url);
+        setBookmarkUrls((prev) =>
+          prev.some((u) => normalizeUrlForCompare(u) === canonical)
+            ? prev
+            : [...prev, result.recommendation.url],
+        );
+      }
+      const refreshedRecs = await actions
+        .listSourceRecommendations("pending")
+        .catch(() => null);
+      if (refreshedRecs) setPendingSources(refreshedRecs);
+      const refreshedStatus = await actions.getWebStatus().catch(() => null);
+      if (refreshedStatus) setStatus(refreshedStatus);
+      await onReload?.().catch(() => undefined);
+      setNotice(
+        decision === "approve"
+          ? `已将「${result.recommendation.title}」加入${result.addedToList === "feed" ? "订阅源" : "待读网页"}。`
+          : `已忽略「${result.recommendation.title}」。`,
+      );
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -673,6 +749,86 @@ export function WebExploreTab({
           </div>
         </div>
       </div>
+
+      {/* 待确认候选资料源 */}
+      <div
+        className="overflow-hidden rounded-2xl border border-desk-line bg-desk-surface"
+        style={{ boxShadow: "var(--k-shadow-sm)" }}
+      >
+        <PanelHead
+          title="待确认候选资料源"
+          hint="来自自主探索实际查阅过的网页，确认后自动写入上方订阅源或待读网页"
+          right={<span className="font-mono">{pendingSources.length} 条</span>}
+        />
+        {pendingSources.length === 0 ? (
+          <EmptyState
+            title="当前没有待确认的候选资料源"
+            hint="探索过程中发现值得长期关注的来源时，会出现在这里。"
+          />
+        ) : (
+          <div className="divide-y divide-desk-line text-[12px]">
+            {pendingSources.map((rec) => (
+              <div
+                key={rec.id}
+                className="flex flex-wrap items-start justify-between gap-3 p-4"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-desk-ink">{rec.title}</span>
+                    <span className="rounded-md bg-desk-surface-2 px-1.5 py-0.5 text-[10.5px] text-desk-muted">
+                      {rec.kind === "feed" ? "订阅源" : "待读网页"}
+                    </span>
+                  </div>
+                  <p className="break-all font-mono text-[11px] text-desk-muted">
+                    {rec.url}
+                  </p>
+                  <p className="text-[11.5px] leading-5 text-desk-ink-2">
+                    {rec.reason}
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void decidePendingSource(rec, "approve", "bookmark")
+                    }
+                    className="inline-flex h-7 items-center rounded-lg border border-desk-teal bg-desk-teal-soft px-2.5 text-[11px] font-medium text-desk-teal transition hover:opacity-90 disabled:opacity-50"
+                  >
+                    加入待读网页
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void decidePendingSource(rec, "approve", "feed")
+                    }
+                    className="inline-flex h-7 items-center rounded-lg border border-desk-line-2 bg-desk-surface-2 px-2.5 text-[11px] font-medium text-desk-ink-2 transition hover:border-desk-teal hover:text-desk-teal disabled:opacity-50"
+                  >
+                    加入订阅源
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void decidePendingSource(rec, "dismiss")}
+                    className="inline-flex h-7 items-center rounded-lg border border-desk-line bg-desk-surface px-2.5 text-[11px] text-desk-muted transition hover:border-desk-red hover:text-desk-red disabled:opacity-50"
+                  >
+                    忽略
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
+}
+
+function normalizeUrlForCompare(raw: string): string {
+  try {
+    return new URL(raw.trim()).toString();
+  } catch {
+    return raw.trim();
+  }
 }

@@ -2,6 +2,7 @@
  * Life Engine 状态、目标、阅读进度、检查点与活动日志持久化端口。
  */
 import type { BookReadingDossier } from "../domain/book-reading.js";
+import type { SourceRecommendation } from "../domain/source-recommendation.js";
 import type {
   LifeActivityRecord,
   LifeCheckpoint,
@@ -33,6 +34,11 @@ export interface LifeStore {
 
   loadBookDossiers?(): Promise<readonly BookReadingDossier[]>;
   saveBookDossiers?(dossiers: readonly BookReadingDossier[]): Promise<void>;
+
+  loadSourceRecommendations?(): Promise<readonly SourceRecommendation[]>;
+  saveSourceRecommendations?(
+    items: readonly SourceRecommendation[],
+  ): Promise<void>;
 
   loadCheckpoint(): Promise<LifeCheckpoint | null>;
   saveCheckpoint(checkpoint: LifeCheckpoint): Promise<void>;

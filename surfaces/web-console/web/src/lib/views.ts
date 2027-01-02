@@ -20,7 +20,7 @@ export type ViewName =
   | "system";
 
 /** 日常生活与近况一级页下的二级页签。 */
-export type LifeDailyTab = "overview" | "books" | "home" | "works";
+export type LifeDailyTab = "overview" | "books" | "explore" | "home" | "works";
 
 /** 开发者生命观测一级页下的二级页签。 */
 export type ObserverTab =
@@ -134,6 +134,7 @@ export interface SubTab {
 const LIFE_TABS: readonly SubTab[] = [
   { value: "overview", label: "近况与分享" },
   { value: "books", label: "书架与阅读" },
+  { value: "explore", label: "探索轨迹" },
   { value: "home", label: "个人空间" },
   { value: "works", label: "作品与兴趣" },
 ];

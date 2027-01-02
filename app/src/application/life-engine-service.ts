@@ -56,6 +56,14 @@ import {
   type EnvironmentDecisionHint,
   type WebExploreTarget,
 } from "../domain/life-decision.js";
+import {
+  decideSourceRecommendation as applySourceRecommendationDecision,
+  mergeSourceRecommendations,
+  normalizeRecommendationUrl,
+  type RecommendedSourceKind,
+  type SourceRecommendation,
+  type SourceRecommendationStatus,
+} from "../domain/source-recommendation.js";
 import { isSafeHttpUrl } from "../domain/topic-exploration.js";
 import type { CognitionGateway } from "../ports/cognition-gateway.js";
 import type { ExecutionControl } from "../ports/execution-control.js";
@@ -219,6 +227,21 @@ export interface ExploreTopicNowInput {
   readonly question?: string;
   readonly goalId?: string;
   readonly seedUrl?: string;
+}
+
+/** 裁决候选资料源推荐的输入。 */
+export interface DecideSourceRecommendationInput {
+  readonly id: string;
+  readonly decision: "approve" | "dismiss";
+  readonly kind?: RecommendedSourceKind;
+  readonly note?: string;
+}
+
+/** 裁决候选资料源推荐的结果。 */
+export interface DecideSourceRecommendationResult {
+  readonly recommendation: SourceRecommendation;
+  readonly settings: LifeSettings;
+  readonly addedToList: RecommendedSourceKind | null;
 }
 
 /** Life Engine 应用服务。 */
@@ -825,6 +848,11 @@ export class LifeEngineService {
           this.lastTopicExploreAttemptAt.set(goal.id, Date.parse(phase1.nowIso));
         }
         const seedUrls = phase1.settings.webBookmarkUrls ?? [];
+        const existingSettingsUrls = [
+          ...(phase1.settings.webFeedUrls ?? []),
+          ...(phase1.settings.webBookmarkUrls ?? []),
+        ];
+        const existingRecommendations = await this.loadSourceRecommendationsSafe();
         executed = await executeExploreTopicActivity(activityDeps, {
           activityId,
           startedAt: phase1.nowIso,
@@ -836,6 +864,8 @@ export class LifeEngineService {
           seedUrls,
           progressList,
           goals,
+          existingSettingsUrls,
+          existingRecommendations,
           signal: controller.signal,
           onCheckpoint: async (currentTarget) => {
             if (this.activeActivityMeta !== null) {
@@ -887,6 +917,18 @@ export class LifeEngineService {
       }
       if (executed.updatedGoals !== undefined) {
         await this.lifeStore.saveGoals(executed.updatedGoals);
+      }
+      if (
+        executed.createdRecommendations !== undefined &&
+        executed.createdRecommendations.length > 0
+      ) {
+        const createdRecs = executed.createdRecommendations;
+        await this.runSerialized(async () => {
+          const latest = await this.loadSourceRecommendationsSafe();
+          await this.saveSourceRecommendationsSafe(
+            mergeSourceRecommendations(latest, createdRecs),
+          );
+        });
       }
       createdGoal = executed.createdGoal !== undefined;
       resultRecord = executed.record;
@@ -1563,9 +1605,10 @@ export class LifeEngineService {
         };
       }
 
-      const [goals, progressList] = await Promise.all([
+      const [goals, progressList, existingRecommendations] = await Promise.all([
         this.lifeStore.loadGoals(),
         this.lifeStore.loadReadingProgress(),
+        this.loadSourceRecommendationsSafe(),
       ]);
 
       const requestedGoal = input.goalId
@@ -1635,6 +1678,11 @@ export class LifeEngineService {
           seedUrls,
           progressList,
           goals,
+          existingSettingsUrls: [
+            ...(this.cachedSettings.webFeedUrls ?? []),
+            ...(this.cachedSettings.webBookmarkUrls ?? []),
+          ],
+          existingRecommendations,
           signal: controller.signal,
           manual: true,
           onCheckpoint: async (currentTarget) => {
@@ -1648,6 +1696,18 @@ export class LifeEngineService {
         }
         if (executed.updatedGoals !== undefined) {
           await this.lifeStore.saveGoals(executed.updatedGoals);
+        }
+        if (
+          executed.createdRecommendations !== undefined &&
+          executed.createdRecommendations.length > 0
+        ) {
+          const createdRecs = executed.createdRecommendations;
+          await this.runSerialized(async () => {
+            const latest = await this.loadSourceRecommendationsSafe();
+            await this.saveSourceRecommendationsSafe(
+              mergeSourceRecommendations(latest, createdRecs),
+            );
+          });
         }
         createdGoal = executed.createdGoal !== undefined;
         resultRecord = executed.record;
@@ -1732,6 +1792,87 @@ export class LifeEngineService {
       this.activeActivityMeta = null;
       this.activeInterruptReason = null;
     }
+  }
+
+  /** 列出自主探索发现的候选资料源推荐（pending 排在前面，其次按更新时间倒序）。 */
+  async listSourceRecommendations(
+    options: { readonly status?: SourceRecommendationStatus } = {},
+  ): Promise<readonly SourceRecommendation[]> {
+    const all = await this.loadSourceRecommendationsSafe();
+    const filtered =
+      options.status === undefined
+        ? all
+        : all.filter((item) => item.status === options.status);
+    return [...filtered].sort((a, b) => {
+      const aPending = a.status === "pending" ? 0 : 1;
+      const bPending = b.status === "pending" ? 0 : 1;
+      if (aPending !== bPending) return aPending - bPending;
+      return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+    });
+  }
+
+  /** 对待确认的候选资料源执行用户审批（批准后才写入常驻订阅源或待读网页）。 */
+  async decideSourceRecommendation(
+    input: DecideSourceRecommendationInput,
+  ): Promise<DecideSourceRecommendationResult> {
+    return this.runSerialized(async () => {
+      await this.ensureInitializedLocked();
+      const targetId = input.id.trim();
+      if (!targetId) {
+        throw new Error("候选资料源 ID 不能为空");
+      }
+      const list = await this.loadSourceRecommendationsSafe();
+      const index = list.findIndex((item) => item.id === targetId);
+      if (index < 0) {
+        throw new Error(`未找到候选资料源记录：${targetId}`);
+      }
+      const currentEntry = list[index]!;
+      const nowIso = this.now();
+      const updatedEntry = applySourceRecommendationDecision(currentEntry, {
+        decision: input.decision,
+        ...(input.kind === undefined ? {} : { kind: input.kind }),
+        ...(input.note === undefined ? {} : { note: input.note }),
+        nowIso,
+      });
+
+      let nextSettings = this.cachedSettings;
+      let addedToList: RecommendedSourceKind | null = null;
+      if (input.decision === "approve") {
+        const targetKind = updatedEntry.kind;
+        const canonicalUrl = normalizeRecommendationUrl(updatedEntry.url);
+        const existingList =
+          targetKind === "feed"
+            ? (this.cachedSettings.webFeedUrls ?? [])
+            : (this.cachedSettings.webBookmarkUrls ?? []);
+        const alreadyPresent = existingList.some((raw) => {
+          try {
+            return normalizeRecommendationUrl(raw) === canonicalUrl;
+          } catch {
+            return raw.trim() === updatedEntry.url.trim();
+          }
+        });
+        if (!alreadyPresent) {
+          const patch =
+            targetKind === "feed"
+              ? { webFeedUrls: [...existingList, updatedEntry.url] }
+              : { webBookmarkUrls: [...existingList, updatedEntry.url] };
+          nextSettings = mergeLifeSettings(this.cachedSettings, patch);
+          await this.lifeStore.saveSettings(nextSettings);
+          this.cachedSettings = nextSettings;
+        }
+        addedToList = targetKind;
+      }
+
+      const nextList = [...list];
+      nextList[index] = updatedEntry;
+      await this.saveSourceRecommendationsSafe(nextList);
+
+      return {
+        recommendation: updatedEntry,
+        settings: nextSettings,
+        addedToList,
+      };
+    });
   }
 
   /** 浏览个人空间 `<dataDir>/home/`。 */
@@ -2006,6 +2147,20 @@ export class LifeEngineService {
   ): Promise<void> {
     if (!this.lifeStore.saveBookDossiers) return;
     await this.lifeStore.saveBookDossiers(dossiers);
+  }
+
+  private async loadSourceRecommendationsSafe(): Promise<
+    readonly SourceRecommendation[]
+  > {
+    if (!this.lifeStore.loadSourceRecommendations) return [];
+    return this.lifeStore.loadSourceRecommendations();
+  }
+
+  private async saveSourceRecommendationsSafe(
+    items: readonly SourceRecommendation[],
+  ): Promise<void> {
+    if (!this.lifeStore.saveSourceRecommendations) return;
+    await this.lifeStore.saveSourceRecommendations(items);
   }
 
   /** 幂等初始化 `<dataDir>/home/`、`settings.json` 与 `state.json`。 */

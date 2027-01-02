@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryService, MemoryWriter } from "persistent-memory";
@@ -21,6 +21,7 @@ import { LifeEngineService } from "../../src/application/life-engine-service.js"
 import { WebExplorerService } from "../../src/application/web-explorer-service.js";
 import { readExperienceMetadata } from "../../src/domain/experience.js";
 import { createInitialLifeState, createLifeGoal } from "../../src/domain/life.js";
+import { createSourceRecommendation } from "../../src/domain/source-recommendation.js";
 import type { Provider, ProviderRequest, ProviderResponse } from "../../src/ports/provider.js";
 import type { WebExplorerPort } from "../../src/ports/web-explorer.js";
 
@@ -38,6 +39,12 @@ async function createExploreRig(options?: {
   readonly summary?: string;
   readonly answeredGoal?: boolean;
   readonly followUpQuestion?: string;
+  readonly recommendedSources?: readonly {
+    readonly kind: "feed" | "bookmark";
+    readonly url: string;
+    readonly title: string;
+    readonly reason: string;
+  }[];
 }) {
   const dataDir = await mkdtemp(join(tmpdir(), "kotana-life-explore-"));
   tempDirs.push(dataDir);
@@ -89,6 +96,9 @@ async function createExploreRig(options?: {
           followUpQuestion: options?.followUpQuestion ?? "格里高利历如何设定世纪闰年？",
           followUpTitle: "格里高利历世纪闰年",
           uncertainty: "",
+          ...(options?.recommendedSources !== undefined
+            ? { recommendedSources: options.recommendedSources }
+            : {}),
         }),
         toolCalls: [],
         finishReason: "stop",
@@ -740,5 +750,206 @@ describe("LifeEngineService 好奇心自主主题探索（explore_topic）", () 
     expect(rig.port.search).toHaveBeenCalledTimes(1);
 
     evalSpy.mockRestore();
+  });
+
+  it("候选资料源闭环：强接地入待确认列表、不自动改配置、批准写入书签/订阅、忽略后不再重复推荐且损坏文件抛错", async () => {
+    const rig = await createExploreRig({
+      recommendedSources: [
+        {
+          kind: "feed",
+          url: "https://hallucinated.example.net/rss",
+          title: "编造源",
+          reason: "应被强接地过滤",
+        },
+        {
+          kind: "bookmark",
+          url: "https://example.org/lunar-calendar",
+          title: "朔望月与置闰原理",
+          reason: "资料清晰，值得后续对照阅读",
+        },
+      ],
+    });
+
+    const first = await rig.engine.exploreTopicNow({
+      topic: "古代历法",
+      question: "置闰规则",
+    });
+    expect(first.activity?.status).toBe("completed");
+    expect(first.activity?.summary).toContain("发现 1 个待确认资料源");
+
+    // 推荐进入 pending，但尚未改动 LifeSettings
+    const pendingList = await rig.engine.listSourceRecommendations({ status: "pending" });
+    expect(pendingList).toHaveLength(1);
+    expect(pendingList[0]?.url).toBe("https://example.org/lunar-calendar");
+    const beforeSettings = (await rig.engine.getSnapshot()).settings;
+    expect(beforeSettings.webBookmarkUrls ?? []).toEqual([]);
+    expect(beforeSettings.webFeedUrls ?? []).toEqual([]);
+
+    // 批准为订阅源（feed）后持久化到 LifeSettings，且再次裁决抛错
+    const approved = await rig.engine.decideSourceRecommendation({
+      id: pendingList[0]!.id,
+      decision: "approve",
+      kind: "feed",
+      note: "长期关注",
+    });
+    expect(approved.addedToList).toBe("feed");
+    expect(approved.settings.webFeedUrls).toContain("https://example.org/lunar-calendar");
+    await expect(
+      rig.engine.decideSourceRecommendation({
+        id: pendingList[0]!.id,
+        decision: "dismiss",
+      }),
+    ).rejects.toThrow("已经处理过");
+
+    // 验证忽略路径：另一条推荐被忽略后不改配置且重复探索不会再次推荐
+    const secondRig = await createExploreRig({
+      recommendedSources: [
+        {
+          kind: "bookmark",
+          url: "https://example.org/lunar-calendar",
+          title: "朔望月与置闰原理",
+          reason: "二次测试忽略",
+        },
+      ],
+    });
+    await secondRig.engine.exploreTopicNow({ topic: "历法忽略测试" });
+    const pending2 = await secondRig.engine.listSourceRecommendations({ status: "pending" });
+    expect(pending2).toHaveLength(1);
+    const dismissed = await secondRig.engine.decideSourceRecommendation({
+      id: pending2[0]!.id,
+      decision: "dismiss",
+    });
+    expect(dismissed.addedToList).toBeNull();
+    expect(dismissed.settings.webBookmarkUrls ?? []).toEqual([]);
+    expect(
+      (await secondRig.engine.listSourceRecommendations({ status: "pending" })).length,
+    ).toBe(0);
+
+    // 损坏的 source-recommendations.json 必须抛 STORAGE_CORRUPTED，绝不静默吞错
+    await writeFile(
+      join(secondRig.dataDir, "life", "source-recommendations.json"),
+      "{not-json",
+      "utf8",
+    );
+    await expect(secondRig.lifeStore.loadSourceRecommendations()).rejects.toThrow();
+  });
+
+  it("审查回归：并发裁决不被旧快照覆盖、终跳敏感 URL 被过滤、批准按规范化 URL 判重", async () => {
+    // 1. P1-1 并发 Lost Update 保护
+    const raceRig = await createExploreRig({
+      recommendedSources: [
+        {
+          kind: "bookmark",
+          url: "https://example.org/lunar-calendar",
+          title: "新增推荐B",
+          reason: "并发期间新增",
+        },
+      ],
+    });
+    const recA = createSourceRecommendation({
+      kind: "bookmark",
+      url: "https://example.org/existing-a",
+      title: "现有推荐A",
+      reason: "等待用户裁决",
+      topic: "旧主题",
+      sourceActivityId: "life-old",
+      nowIso: raceRig.now(),
+    });
+    await raceRig.lifeStore.saveSourceRecommendations([recA]);
+
+    let markSearchEntered!: () => void;
+    let releaseSearch!: () => void;
+    const searchEntered = new Promise<void>((resolve) => {
+      markSearchEntered = resolve;
+    });
+    const searchGate = new Promise<void>((resolve) => {
+      releaseSearch = resolve;
+    });
+    vi.mocked(raceRig.port.search).mockImplementationOnce(async (query) => {
+      markSearchEntered();
+      await searchGate;
+      return {
+        schemaVersion: 1,
+        query,
+        provider: "searxng",
+        fetchedAt: raceRig.now(),
+        items: [
+          {
+            rank: 1,
+            title: "新增推荐B",
+            url: "https://example.org/lunar-calendar",
+            snippet: "b",
+            source: "searxng",
+          },
+        ],
+        durationMs: 2,
+      };
+    });
+
+    const explorePromise = raceRig.engine.exploreTopicNow({
+      topic: "并发推荐测试",
+    });
+    await searchEntered;
+    await raceRig.engine.decideSourceRecommendation({
+      id: recA.id,
+      decision: "dismiss",
+    });
+    releaseSearch();
+    await explorePromise;
+
+    const finalList = await raceRig.engine.listSourceRecommendations();
+    const finalA = finalList.find((item) => item.id === recA.id);
+    const finalB = finalList.find(
+      (item) => item.url === "https://example.org/lunar-calendar",
+    );
+    expect(finalA?.status).toBe("dismissed");
+    expect(finalB?.status).toBe("pending");
+
+    // 2. P2-2 重定向终跳含敏感参数时必须跳过
+    const leakRig = await createExploreRig();
+    vi.mocked(leakRig.port.readPage).mockResolvedValueOnce({
+      schemaVersion: 1,
+      requestedUrl: "https://example.org/lunar-calendar",
+      finalUrl: "https://example.org/p?api_key=sk-1234567890abcdefghijklmnop",
+      statusCode: 200,
+      contentType: "text/html",
+      fetchedAt: leakRig.now(),
+      title: "重定向带密钥",
+      byline: null,
+      publishedAt: null,
+      siteName: "Example",
+      language: "zh",
+      text: "不应被采纳的内容。",
+      excerpt: "不应被采纳",
+      truncated: false,
+      markdown: "不应被采纳",
+      links: [],
+      fromCache: false,
+      durationMs: 2,
+    });
+    const leakRes = await leakRig.engine.exploreTopicNow({ topic: "终跳敏感拦截" });
+    expect(leakRes.activity?.status).toBe("skipped");
+
+    // 3. P2-5 批准时按规范化 URL 判重（不重复追加尾斜杠变体）
+    const dedupRig = await createExploreRig();
+    await dedupRig.engine.updateSettings({
+      webBookmarkUrls: ["https://example.org"],
+    });
+    const slashRec = createSourceRecommendation({
+      kind: "bookmark",
+      url: "https://example.org/",
+      title: "尾斜杠重复测试",
+      reason: "测试等价 URL",
+      topic: "去重",
+      sourceActivityId: "life-dedup",
+      nowIso: dedupRig.now(),
+    });
+    await dedupRig.lifeStore.saveSourceRecommendations([slashRec]);
+    const approved = await dedupRig.engine.decideSourceRecommendation({
+      id: slashRec.id,
+      decision: "approve",
+      kind: "bookmark",
+    });
+    expect(approved.settings.webBookmarkUrls).toEqual(["https://example.org"]);
   });
 });

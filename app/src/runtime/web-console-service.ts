@@ -450,6 +450,37 @@ export function createWebConsoleService(
           ...(seedUrl === undefined ? {} : { seedUrl }),
         });
       }
+      case "life.sources.list": {
+        const statusRaw = readOptionalString(payload, "status");
+        const status =
+          statusRaw === "pending" ||
+          statusRaw === "approved" ||
+          statusRaw === "dismissed"
+            ? statusRaw
+            : undefined;
+        return runtime.lifeEngine.listSourceRecommendations(
+          status === undefined ? {} : { status },
+        );
+      }
+      case "life.sources.decide": {
+        const object = readObject(payload);
+        const id = readString(object, "id");
+        const decisionRaw = readString(object, "decision");
+        if (decisionRaw !== "approve" && decisionRaw !== "dismiss") {
+          throw new Error('decision 必须是 "approve" 或 "dismiss"');
+        }
+        const kindRaw = readOptionalString(object, "kind");
+        if (kindRaw !== undefined && kindRaw !== "feed" && kindRaw !== "bookmark") {
+          throw new Error('kind 必须是 "feed" 或 "bookmark"');
+        }
+        const note = readOptionalString(object, "note");
+        return runtime.lifeEngine.decideSourceRecommendation({
+          id,
+          decision: decisionRaw,
+          ...(kindRaw === undefined ? {} : { kind: kindRaw }),
+          ...(note === undefined ? {} : { note }),
+        });
+      }
       case "growth.get":
         return runtime.growthService.getSummary();
       case "growth.interests.list":

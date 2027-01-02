@@ -4,7 +4,11 @@ import type {
   ApprovalRequest,
   BookshelfItemView,
   BookshelfListView,
+  DecideSourceRecommendationInputView,
+  DecideSourceRecommendationResultView,
   ExploreTopicInputView,
+  SourceRecommendationStatus,
+  SourceRecommendationView,
   ImportBookInputView,
   UpdateBookStateInputView,
   ApprovalRespondResult,
@@ -272,6 +276,14 @@ export interface RuntimeBridge {
   readBookNow(relativePath?: string): Promise<LifeTickResultView>;
   /** 立即围绕指定主题或开放疑问执行一次自主资料探索。 */
   exploreTopicNow(input?: ExploreTopicInputView): Promise<LifeTickResultView>;
+  /** 列出自主探索发现的候选资料源推荐。 */
+  listSourceRecommendations(
+    status?: SourceRecommendationStatus,
+  ): Promise<readonly SourceRecommendationView[]>;
+  /** 确认加入或忽略一条候选资料源推荐。 */
+  decideSourceRecommendation(
+    input: DecideSourceRecommendationInputView,
+  ): Promise<DecideSourceRecommendationResultView>;
   /** 更新生命引擎设置。 */
   updateLifeSettings(patch: UpdateLifeSettingsInput): Promise<LifeSettingsView>;
   /** 触发一次 L0/L1 演进或自主调度。 */
@@ -616,6 +628,10 @@ export function createRuntimeBridge(customInvoke?: TauriInvoke): RuntimeBridge {
     updateBookState: (input) => transport.updateBookState(input),
     readBookNow: (relativePath) => transport.readBookNow(relativePath),
     exploreTopicNow: (input) => transport.exploreTopicNow(input),
+    listSourceRecommendations: (status) =>
+      transport.listSourceRecommendations(status),
+    decideSourceRecommendation: (input) =>
+      transport.decideSourceRecommendation(input),
     updateLifeSettings: (patch) => transport.updateLifeSettings(patch),
     tickLife: (allowActivity) => transport.tickLife(allowActivity),
     getWebStatus: () => transport.getWebStatus(),

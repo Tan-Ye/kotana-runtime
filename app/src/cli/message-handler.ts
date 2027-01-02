@@ -1840,14 +1840,102 @@ async function handleLifeCommand(
         [
           `好奇心自主主题探索：${settings.webTopicExploreEnabled ? "开启" : "关闭"}`,
           `每日上限：${settings.maxTopicExplorationsPerDay ?? 3} 次`,
-          "用法：/life explore [status|on|off|limit <0-10>|now [主题或疑问]]",
+          "用法：/life explore [status|on|off|limit <0-10>|now [主题]|sources [pending|approved|dismissed|all]|approve <id> [--feed|--bookmark]|dismiss <id> [原因]]",
         ].join("\n") + "\n",
       );
       return;
     }
 
+    if (action === "sources") {
+      const filterRaw = parts[1] ?? "pending";
+      const statusFilter =
+        filterRaw === "pending" ||
+        filterRaw === "approved" ||
+        filterRaw === "dismissed"
+          ? filterRaw
+          : filterRaw === "all"
+            ? undefined
+            : null;
+      if (statusFilter === null) {
+        throw new Error("用法：/life explore sources [pending|approved|dismissed|all]");
+      }
+      const list = await engine.listSourceRecommendations(
+        statusFilter === undefined ? {} : { status: statusFilter },
+      );
+      if (list.length === 0) {
+        write("当前没有匹配的候选资料源记录。\n");
+        return;
+      }
+      const statusLabels = {
+        pending: "待确认",
+        approved: "已加入",
+        dismissed: "已忽略",
+      } as const;
+      const lines = list.map((item) => {
+        const kindLabel = item.kind === "feed" ? "订阅源" : "待读网页";
+        return `  ${item.id.slice(0, 8)} [${statusLabels[item.status]}·${kindLabel}] ${item.title} — ${item.url}\n    理由：${item.reason}`;
+      });
+      write(`候选资料源（${list.length} 条）：\n${lines.join("\n")}\n`);
+      return;
+    }
+
     if (origin === "qq") {
       throw new Error("远程渠道不允许修改探索设置或触发自主探索，请在本机命令行或主界面操作。");
+    }
+
+    if (action === "approve" || action === "dismiss") {
+      const idPrefix = parts[1]?.trim();
+      if (!idPrefix) {
+        throw new Error(
+          action === "approve"
+            ? "用法：/life explore approve <id前缀> [--feed|--bookmark]"
+            : "用法：/life explore dismiss <id前缀> [原因]",
+        );
+      }
+      const pending = await engine.listSourceRecommendations({ status: "pending" });
+      const matches = pending.filter(
+        (item) => item.id === idPrefix || item.id.startsWith(idPrefix),
+      );
+      if (matches.length === 0) {
+        throw new Error(`未找到待确认的候选资料源：${idPrefix}`);
+      }
+      if (matches.length > 1) {
+        throw new Error(`前缀 ${idPrefix} 匹配到多条记录，请提供更长 ID。`);
+      }
+      const target = matches[0]!;
+      if (action === "approve") {
+        const flag = parts[2]?.trim();
+        if (
+          flag !== undefined &&
+          flag !== "" &&
+          flag !== "--feed" &&
+          flag !== "--bookmark"
+        ) {
+          throw new Error("用法：/life explore approve <id前缀> [--feed|--bookmark]");
+        }
+        const kind =
+          flag === "--feed"
+            ? "feed"
+            : flag === "--bookmark"
+              ? "bookmark"
+              : undefined;
+        const result = await engine.decideSourceRecommendation({
+          id: target.id,
+          decision: "approve",
+          ...(kind === undefined ? {} : { kind }),
+        });
+        const label = result.addedToList === "feed" ? "订阅源" : "待读网页";
+        write(`已确认加入${label}：${result.recommendation.title}（${result.recommendation.url}）\n`);
+        return;
+      }
+      const note = parts.slice(2).join(" ").trim();
+      const result = await engine.decideSourceRecommendation({
+        id: target.id,
+        decision: "dismiss",
+        ...(note ? { note } : {}),
+      });
+      write(`已忽略候选资料源：${result.recommendation.title}\n`);
+      return;
     }
 
     if (action === "on") {
@@ -1884,7 +1972,7 @@ async function handleLifeCommand(
     }
 
     throw new Error(
-      "用法：/life explore [status|on|off|limit <0-10>|now [主题或疑问]]",
+      "用法：/life explore [status|on|off|limit <0-10>|now [主题]|sources [pending|approved|dismissed|all]|approve <id> [--feed|--bookmark]|dismiss <id> [原因]]",
     );
   }
 
