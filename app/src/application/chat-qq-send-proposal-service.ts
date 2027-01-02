@@ -59,7 +59,12 @@ export class ChatQqSendProposalService {
   async prepareForTurn(
     input: PrepareChatQqSendProposalInput,
   ): Promise<PreparedChatQqSendProposal | undefined> {
-    if (input.isExternalContact === true || input.origin === "qq") {
+    if (
+      input.isExternalContact === true ||
+      (input.origin !== undefined &&
+        input.origin !== "cli" &&
+        input.origin !== "web")
+    ) {
       return undefined;
     }
     const service = this.getQqWindowBridgeService();
@@ -125,12 +130,16 @@ export class ChatQqSendProposalService {
       };
     }
 
-    if (input.origin === "qq") {
+    if (
+      input.origin !== undefined &&
+      input.origin !== "cli" &&
+      input.origin !== "web"
+    ) {
       return {
         status: "blocked",
         toolCallId: toolCall.id,
         code: "REMOTE_ORIGIN_FORBIDDEN",
-        reason: "QQ 小号主动发送提案仅支持本机入口，不允许从 QQ 远程发起。",
+        reason: "QQ 小号主动发送提案仅支持本机 cli/web 入口，不允许从外部或系统后台发起。",
       };
     }
 

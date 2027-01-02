@@ -374,6 +374,12 @@ export function guardExperienceWrite(
     (id) => id.startsWith("collector:") || id.startsWith("env:"),
   );
   const hasSelfLifeEvidence = evidenceIds.some((id) => id.startsWith("life:"));
+  // 带真实 qqwin: 证据的主动发送记录本身属于 Kotana 已执行的自身动作事实；
+  // 其引用的发送正文可能包含「明天/计划/用户喜欢」等字样，不应降级为 unverified 或归入 owner。
+  const hasVerifiedQqWinSendEvidence =
+    !hasEnvOrCollectorEvidence &&
+    source === "action_result" &&
+    evidenceIds.some((id) => id.startsWith("qqwin:"));
 
   if (
     (input.channelSource === "collector" || hasEnvOrCollectorEvidence) &&
@@ -398,6 +404,7 @@ export function guardExperienceWrite(
 
   if (
     !isBirthRecord &&
+    !hasVerifiedQqWinSendEvidence &&
     subjectType === "self" &&
     OWNER_SUBJECT_PATTERN.test(text)
   ) {
@@ -418,6 +425,7 @@ export function guardExperienceWrite(
     }
   } else if (
     !isBirthRecord &&
+    !hasVerifiedQqWinSendEvidence &&
     subjectType === "self" &&
     IMAGINATION_PATTERN.test(text) &&
     (source === "observed" || source === "action_result" || source === "reading")
@@ -435,7 +443,11 @@ export function guardExperienceWrite(
       confidence = 0.6;
       reasons.push("推断内容置信度上限已钳制为 0.6");
     }
-  } else if (!isBirthRecord && NON_CONFIRMED_PATTERN.test(text)) {
+  } else if (
+    !isBirthRecord &&
+    !hasVerifiedQqWinSendEvidence &&
+    NON_CONFIRMED_PATTERN.test(text)
+  ) {
     if (verification === "confirmed") {
       verification = "unverified";
       reasons.push("检测到计划/推测/未完成表述，已标为 unverified");

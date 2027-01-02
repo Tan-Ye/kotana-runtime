@@ -1326,5 +1326,58 @@ describe("QqWindowBridgeService (Module 2A)", () => {
       confirm: true,
     });
     expect(sent2.status).toBe("proactive_sent");
+
+    // 引用正文含「明天/计划/用户喜欢」时，带 qqwin: 证据的主动发送记录仍保持 self + action_result + confirmed
+    const sentFuture = await service.sendMessage({
+      peerTitle: "夜,太朦胧",
+      text: "明天计划提醒用户喜欢喝乌龙茶",
+      confirm: true,
+    });
+    expect(sentFuture.status).toBe("proactive_sent");
+    const afterFuture = await memoryService.list({ status: "active" });
+    const futureMem = afterFuture.find((m) =>
+      m.content.includes("明天计划提醒用户喜欢喝乌龙茶"),
+    );
+    expect(futureMem?.metadata?.["kotana"]).toMatchObject({
+      subjectType: "self",
+      subjectId: "self",
+      source: "action_result",
+      verification: "confirmed",
+      evidenceIds: [`qqwin:${sentFuture.id}`],
+    });
+
+    // 多段主动发送部分发出后第 2 段失焦失败：如实记录前 1/2 段经历记忆
+    await service.updateSettings({ maxReplyChars: 40, maxSegments: 2 });
+    let clickCalls = 0;
+    const origClick = operatorPort.click;
+    operatorPort.click = vi.fn(async (target, opts) => {
+      clickCalls += 1;
+      if (clickCalls === 2) {
+        throw new DesktopOperatorPortError(
+          DESKTOP_OPERATOR_PORT_ERROR_CODES.WINDOW_NOT_FOREGROUND,
+          "失焦中断",
+        );
+      }
+      return origClick(target, opts);
+    });
+    const longText =
+      "这是第一段故意写得足够长的测试消息，用来确保肯定会超过单段四十个字的上限并拆成两段。这是第二段同样很长的测试消息，用来验证在第二段发送前失焦失败时也能记录已发段。";
+    const partial = await service.sendMessage({
+      peerTitle: "夜,太朦胧",
+      text: longText,
+      confirm: true,
+    });
+    expect(partial.status).toBe("failed");
+    const afterPartial = await memoryService.list({ status: "active" });
+    const partialMem = afterPartial.find((m) =>
+      m.content.includes("部分发送了前 1/2 段消息"),
+    );
+    expect(partialMem).toBeDefined();
+    expect(partialMem?.metadata?.["kotana"]).toMatchObject({
+      subjectType: "self",
+      source: "action_result",
+      verification: "confirmed",
+      evidenceIds: [`qqwin:${partial.id}`],
+    });
   });
 });

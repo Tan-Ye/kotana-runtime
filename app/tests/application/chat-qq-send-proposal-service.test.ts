@@ -208,7 +208,7 @@ describe("ChatQqSendProposalService", () => {
     return { bridge, proposalService, approvalService, executionControl, operatorPort };
   }
 
-  it("硬拒外部联系人与 origin=qq，仅主人本机可挂载 propose_qqwin_send", async () => {
+  it("硬拒外部联系人与 origin=qq/system，仅主人本机 cli/web 可挂载和提交 propose_qqwin_send", async () => {
     const h = await setup();
     expect(
       await h.proposalService.prepareForTurn({
@@ -220,10 +220,37 @@ describe("ChatQqSendProposalService", () => {
     expect(
       await h.proposalService.prepareForTurn({
         userText: "帮我用 QQ 小号给夜,太朦胧发一句晚上好",
+        origin: "system",
+        isExternalContact: false,
+      }),
+    ).toBeUndefined();
+    expect(
+      await h.proposalService.prepareForTurn({
+        userText: "帮我用 QQ 小号给夜,太朦胧发一句晚上好",
         origin: "cli",
         isExternalContact: true,
       }),
     ).toBeUndefined();
+
+    const sysSubmit = await h.proposalService.submitToolProposal({
+      toolCall: {
+        id: "tc-sys",
+        name: CHAT_QQ_SEND_PROPOSAL_TOOL_NAME,
+        arguments: {
+          peerTitle: "夜,太朦胧",
+          text: "后台不应发送",
+          intentSummary: "系统来源拦截测试",
+        },
+      },
+      userText: "帮我发消息",
+      origin: "system",
+      sessionId: "s1",
+      runId: "rsys",
+    });
+    expect(sysSubmit).toMatchObject({
+      status: "blocked",
+      code: "REMOTE_ORIGIN_FORBIDDEN",
+    });
 
     const prepared = await h.proposalService.prepareForTurn({
       userText: "帮我用 QQ 小号给夜,太朦胧发一句晚上好",

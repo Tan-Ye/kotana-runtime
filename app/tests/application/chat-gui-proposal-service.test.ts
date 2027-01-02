@@ -512,5 +512,31 @@ describe("Module 5 application: ChatGuiProposalService & non-blocking queue", ()
       runId: "r4",
     });
     expect(qq).toMatchObject({ status: "blocked", code: "REMOTE_ORIGIN_FORBIDDEN" });
+
+    expect(
+      await h.proposalService.prepareForTurn({
+        userText: "帮我在 QQ测试小号 里点击输入框 (0.5, 0.8)",
+        origin: "system",
+        isExternalContact: false,
+      }),
+    ).toBeUndefined();
+
+    const sys = await h.proposalService.submitToolProposal({
+      toolCall: {
+        id: "tc-sys",
+        name: "propose_gui_action",
+        arguments: {
+          grantId: h.grant.id,
+          actionKind: "click",
+          point: { unit: "normalized", x: 0.5, y: 0.8 },
+          intentSummary: "系统来源点击",
+        },
+      },
+      userText: "点击",
+      origin: "system",
+      sessionId: "s1",
+      runId: "r5",
+    });
+    expect(sys).toMatchObject({ status: "blocked", code: "REMOTE_ORIGIN_FORBIDDEN" });
   });
 });

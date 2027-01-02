@@ -1892,29 +1892,13 @@ export class QqWindowBridgeService {
         usedCloudApi,
         startedMs,
       });
-      if (isProactive && this.experienceService !== undefined) {
-        await this.experienceService
-          .recordExperience({
-            type: "event",
-            channelSource: "qq",
-            content: `我通过 QQ 窗口「${binding.label}」向「${pending.peerTitle}」发送了消息：${outboundPreview}`,
-            tags: ["qq", "qq-window-bridge", "proactive-send"],
-            subjectType: "self",
-            subjectId: "self",
-            source: "action_result",
-            confidence: 1,
-            importance: 0.55,
-            occurredAt: record.createdAt,
-            evidenceIds: [
-              `qqwin:${record.id}`,
-              ...(pending.approvalId === undefined
-                ? []
-                : [`approval:${pending.approvalId}`]),
-            ],
-            privacy: "private",
-            verification: "confirmed",
-          })
-          .catch(() => undefined);
+      if (isProactive) {
+        await this.recordProactiveExperience(
+          binding,
+          pending,
+          record,
+          `我通过 QQ 窗口「${binding.label}」向「${pending.peerTitle}」发送了消息：${outboundPreview}`,
+        );
       }
       return record;
     }
@@ -2032,7 +2016,7 @@ export class QqWindowBridgeService {
       `${isProactive ? "主动发送失败" : "自动发送失败"}（${outcome.errorCode ?? "FAILED"}，已发 ${outcome.sentSegmentsCount}/${pending.segments.length} 段）：${outcome.reason ?? ""}`,
       binding.id,
     );
-    return this.recordExchange({
+    const failRecord = await this.recordExchange({
       bindingId: binding.id,
       status:
         outcome.status === "blocked_circuit_open"
@@ -2057,6 +2041,51 @@ export class QqWindowBridgeService {
       ...(outcome.reason === undefined ? {} : { diagnostic: outcome.reason }),
       startedMs,
     });
+    if (isProactive && outcome.sentSegmentsCount > 0) {
+      const sentPreview = sanitizeQqBridgePreview(
+        pending.segments.slice(0, outcome.sentSegmentsCount).join(" "),
+      );
+      await this.recordProactiveExperience(
+        binding,
+        pending,
+        failRecord,
+        `我通过 QQ 窗口「${binding.label}」向「${pending.peerTitle}」部分发送了前 ${outcome.sentSegmentsCount}/${pending.segments.length} 段消息：${sentPreview}`,
+      );
+    }
+    return failRecord;
+  }
+
+  private async recordProactiveExperience(
+    binding: QqWindowBinding,
+    pending: QqWindowPendingReply,
+    record: QqWindowExchangeRecord,
+    content: string,
+  ): Promise<void> {
+    if (this.experienceService === undefined) {
+      return;
+    }
+    await this.experienceService
+      .recordExperience({
+        type: "event",
+        channelSource: "qq",
+        content,
+        tags: ["qq", "qq-window-bridge", "proactive-send"],
+        subjectType: "self",
+        subjectId: "self",
+        source: "action_result",
+        confidence: 1,
+        importance: 0.55,
+        occurredAt: record.createdAt,
+        evidenceIds: [
+          `qqwin:${record.id}`,
+          ...(pending.approvalId === undefined
+            ? []
+            : [`approval:${pending.approvalId}`]),
+        ],
+        privacy: "private",
+        verification: "confirmed",
+      })
+      .catch(() => undefined);
   }
 
   /** 在全局 GUI 写锁内执行「TOCTOU 帧核验 -> 预检 -> 点击输入区 -> 逐段输入并回车 -> finally 切回原前台」。 */

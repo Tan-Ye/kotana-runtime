@@ -655,9 +655,10 @@ async function dispatchMessage(
     }
   }
 
-  // 主人本机明确请求操作已许可桌面窗口时，在双开关开启的前提下分流到对话提案层，
-  // 由原生工具生成待审批 T1/T2 提案，避免被派活分类器直接拒绝。
+  // 主人本机明确请求操作已许可桌面窗口时，在双开关开启且未进入复合风险审批放行流程的前提下分流到对话提案层，
+  // 由原生工具生成待审批提案，避免被派活分类器直接拒绝或截胡已审批派活。
   if (
+    approvedRiskCategories.length === 0 &&
     !isExternalPerson &&
     options.origin !== "qq" &&
     runtime.desktopOperatorService !== undefined
@@ -679,14 +680,16 @@ async function dispatchMessage(
     }
   }
 
-  // 主人本机明确请求通过已启用 QQ 小号发消息时，直通对话提案层（防止未命中通用风控正则的表达被误派活）。
+  // 主人本机明确请求通过已启用 QQ 小号发消息时，直通对话提案层（防止未命中通用风控正则的表达被误派活；
+  // 复合高风险已经走完通用审批放行时不再截胡，避免丢弃原派活并二次弹审批）。
   if (
-    await shouldRouteToChatQqSendProposal(
+    approvedRiskCategories.length === 0 &&
+    (await shouldRouteToChatQqSendProposal(
       runtime,
       line,
       options,
       isExternalPerson,
-    )
+    ))
   ) {
     if (runtime.executionControlService?.isPaused() === true) {
       write("已急停：当前已暂停 QQ 窗口主动发送，请先用 /resume 恢复。\n");

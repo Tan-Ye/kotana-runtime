@@ -277,4 +277,34 @@ describe("message-handler QQ send single-approval routing", () => {
     expect(out.join("")).toContain("已急停");
     expect(h.providerComplete).not.toHaveBeenCalled();
   });
+
+  it("复合高风险（delete + third-party-message）全部批准后不被 QQ 提案分流截胡", async () => {
+    const h = await createHarness();
+    const out: string[] = [];
+    const approvedIds: string[] = [];
+    const detach = h.approvalService.onPendingChange((count) => {
+      if (count > 0) {
+        const pending = h.approvalService.list()[0];
+        if (pending && !approvedIds.includes(pending.id)) {
+          approvedIds.push(pending.id);
+          void h.approvalService.respond(pending.id, true, { origin: "cli" });
+        }
+      }
+    });
+    try {
+      await handleMessage({
+        line: "删除本地旧照片并给夜,太朦胧用 QQ 发消息",
+        runtime: h.runtime,
+        sessionId: h.sessionId,
+        origin: "cli",
+        write: (t) => out.push(t),
+      });
+    } finally {
+      detach();
+    }
+
+    // 仅走完 delete 与 third-party-message 两次通用审批，未被 shouldRouteToChatQqSendProposal 截胡进入对话层
+    expect(approvedIds.length).toBeGreaterThanOrEqual(2);
+    expect(h.providerComplete).not.toHaveBeenCalled();
+  });
 });

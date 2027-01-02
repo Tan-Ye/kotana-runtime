@@ -68,7 +68,12 @@ export class ChatGuiProposalService {
   async prepareForTurn(
     input: PrepareChatGuiProposalInput,
   ): Promise<PreparedChatGuiProposal | undefined> {
-    if (input.isExternalContact === true || input.origin === "qq") {
+    if (
+      input.isExternalContact === true ||
+      (input.origin !== undefined &&
+        input.origin !== "cli" &&
+        input.origin !== "web")
+    ) {
       return undefined;
     }
     const service = this.getDesktopOperatorService();
@@ -130,15 +135,21 @@ export class ChatGuiProposalService {
       };
     }
 
-    if (input.origin === "qq") {
+    if (
+      input.origin !== undefined &&
+      input.origin !== "cli" &&
+      input.origin !== "web"
+    ) {
       await service
-        ?.recordChatProposalBlocked("拒绝来自 QQ 的对话 GUI 提案")
+        ?.recordChatProposalBlocked(
+          `拒绝来自非本机入口（${input.origin}）的对话 GUI 提案`,
+        )
         .catch(() => undefined);
       return {
         status: "blocked",
         toolCallId: toolCall.id,
         code: "REMOTE_ORIGIN_FORBIDDEN",
-        reason: "日常对话 GUI 提案仅支持本机入口，不允许从 QQ 发起。",
+        reason: "日常对话 GUI 提案仅支持本机 cli/web 入口，不允许从外部或系统后台发起。",
       };
     }
 
